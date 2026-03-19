@@ -1,0 +1,73 @@
+variables:
+  APIDOC_PROJECT: "test_code_review"
+  app: "test_code_review"
+  # 是否使用相同镜像部署异步任务
+  asyncjob: "true"
+
+# 用来AI代码评审
+claude-code-review:
+  stage: code_review
+  image: ccr.ccs.tenyun.com/your-namespace/claude-review:node22-alpine
+  rules:
+    # 规则 1：直接推送到 feature/test_claude_code_review 分支时触发
+    - if: $CI_COMMIT_BRANCH == "feature/test_claude_code_review"
+    # 规则 2：任何合并请求目标分支为 release/* 时触发
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^release\/.*/
+  variables:
+    GIT_STRATEGY: clone
+    ANTHROPIC_AUTH_TOKEN: "ah-b96ca0ed171bb6fa5729e0695d69c4654fa4b598b2b4ebc1ec9b7b109f9bc658"
+    ANTHROPIC_BASE_URL: "https://aigateway.guanmai.cn/anthropic"
+    GITLAB_TOKEN: "Srt_gk1di1VgwoPQWRHm"
+    REVIEW_OUTPUT: "review_result.md"          # 审查结果文件
+  before_script:
+    # 获取目标分支（MR 场景）
+    - |
+      if [ -n "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" ]; then
+        TARGET_BRANCH="$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      else
+        TARGET_BRANCH="origin/master"
+      fi
+    - git fetch origin $TARGET_BRANCH
+    # 生成 diff 文件（供 Claude 参考）
+    - git diff $TARGET_BRANCH...HEAD > ./mr_diff.diff
+    # 生成改动文件列表（每行一个文件）
+    - git diff --name-only $TARGET_BRANCH...HEAD > ./changed_files.txt
+    - echo "改动的文件列表已保存到 changed_files.txt"
+  script:
+    - |
+      claude -p "
+      请对本次代码变更进行深度审查。
+
+      ### 指导步骤：
+      1. 首先阅读 'mr_diff.diff' 文件，了解本次改动的具体内容。
+      2. 查看 'changed_files.txt'，获取所有改动的文件列表。
+      3. 对于每个改动文件，打开并阅读其**完整当前内容**（文件已在当前目录下）。
+      4. 结合 diff 和完整文件内容,审查代码质量,审查规范位于当前目录下的CLAUDE.md中的代码开发和审查规范。
+      5. 对于发现的问题，给出具体的修改建议，并引用文件名和行号。
+
+      请以 Markdown 格式输出审查报告，不要包含额外解释。
+      " --permission-mode acceptEdits > $REVIEW_OUTPUT
+    # 2. 检查是否在 MR 环境中，且报告非空
+    - |
+      if [ -n "$CI_MERGE_REQUEST_IID" ] && [ -s "$REVIEW_OUTPUT" ]; then
+        echo "准备提交评论到 MR !$CI_MERGE_REQUEST_IID"
+        
+        # 将多行报告内容转为 JSON 字符串（转义换行和引号）
+        REPORT_JSON=$(jq -Rs . < $REVIEW_OUTPUT)
+        
+        # 调用 GitLab API 创建评论
+        curl --fail --request POST \
+          --header "PRIVATE-TOKEN: $GITLAB_TOKEN" \
+          --header "Content-Type: application/json" \
+          --data "{\"body\": $REPORT_JSON}" \
+          "https://gitlab.com/api/v4/projects/$CI_PROJECT_ID/merge_requests/$CI_MERGE_REQUEST_IID/notes"
+      else
+        echo "非 MR 环境或报告为空，跳过评论提交"
+      fi
+  artifacts:
+    paths:
+      - mr_diff.diff
+      - changed_files.txt
+      - $REVIEW_OUTPUT
+    expire_in: 1 days
+  allow_failure: true

@@ -1,0 +1,122 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuth } from '@/composables/useAuth'
+
+// 公开页面白名单 (无需登录即可访问)
+const PUBLIC_PATHS = ['/login', '/register']
+
+// 占位页面组件 (开发中提示)
+const Placeholder = () => import('@/views/PlaceholderView.vue')
+
+const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+  routes: [
+    // ── 公开页面 (无侧边栏布局) ──────────────────────
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('@/views/auth/LoginView.vue'),
+    },
+    {
+      path: '/register',
+      name: 'register',
+      component: () => import('@/views/auth/RegisterView.vue'),
+    },
+    // ── 受保护页面 (带侧边栏布局) ──────────────────────
+    {
+      path: '/',
+      component: () => import('@/layouts/DefaultLayout.vue'),
+      children: [
+        { path: '', redirect: '/home' },
+        // 首页
+        {
+          path: 'home',
+          name: 'home',
+          component: () => import('@/views/HomeView.vue'),
+        },
+        // 系统中心
+        {
+          path: 'users',
+          name: 'users',
+          meta: { title: '用户管理' },
+          component: () => import('@/views/users/UserListView.vue'),
+        },
+        {
+          path: 'roles',
+          name: 'roles',
+          meta: { title: '角色权限' },
+          component: () => import('@/views/roles/RoleListView.vue'),
+        },
+        {
+          path: 'registration-codes',
+          name: 'registration-codes',
+          meta: { title: '授权码管理' },
+          component: () => import('@/views/registration-codes/RegistrationCodeListView.vue'),
+        },
+        // 会话挖掘
+        {
+          path: 'conversations',
+          name: 'conversations',
+          meta: { title: '对话浏览器', keepAlive: true },
+          component: () => import('@/views/conversations/ConversationTestView.vue'),
+        },
+        {
+          path: 'pending-qa',
+          name: 'pending-qa',
+          meta: { title: '待提炼问答' },
+          component: Placeholder,
+        },
+        {
+          path: 'knowledge',
+          name: 'knowledge',
+          meta: { title: '已入库知识' },
+          component: Placeholder,
+        },
+        // 租户洞察
+        {
+          path: 'tenant-profile',
+          name: 'tenant-profile',
+          meta: { title: '画像总览' },
+          component: Placeholder,
+        },
+        {
+          path: 'tone-config',
+          name: 'tone-config',
+          meta: { title: '语气配置' },
+          component: Placeholder,
+        },
+        // 评测工坊
+        {
+          path: 'simulate',
+          name: 'simulate',
+          meta: { title: '模拟对话' },
+          component: Placeholder,
+        },
+        {
+          path: 'test-records',
+          name: 'test-records',
+          meta: { title: '测试记录' },
+          component: Placeholder,
+        },
+      ],
+    },
+    // ── 兜底 ──────────────────────────────────────────
+    {
+      path: '/:pathMatch(.*)*',
+      redirect: '/home',
+    },
+  ],
+})
+
+// 全局前置守卫: 未登录访问受保护页面时重定向到登录页
+router.beforeEach((to) => {
+  const { isAuthenticated } = useAuth()
+  if (PUBLIC_PATHS.includes(to.path)) {
+    return true
+  }
+  if (!isAuthenticated.value) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  return true
+})
+
+export default router

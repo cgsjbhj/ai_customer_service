@@ -1,0 +1,59 @@
+# ── Python (backend) ─────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+.coverage
+
+# ── Node / 前端 ──────────────────────────────────
+node_modules/
+dist/
+dist-ssr/
+coverage/
+*.tsbuildinfo
+
+# Yarn (Berry) —— 忽略缓存/产物，保留 patches/releases/plugins
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+.pnp.*
+.yarn-cache/
+
+# ── 环境配置（只保留模板 .env.example，真实环境文件不进 git）──
+.env
+.env.*
+!.env.example
+*.local
+
+# ── 日志 ─────────────────────────────────────────
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ── 系统 / 编辑器 ────────────────────────────────
+.DS_Store
+.idea/
+*.swp
+*.sw?
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# ── 其它 ─────────────────────────────────────────
+.codegraph
+.reasonix
+.autoplan-runtime
+.crush
+docs
+CLAUDE.local.md
+reasonix.toml

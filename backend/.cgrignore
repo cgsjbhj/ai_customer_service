@@ -1,0 +1,11 @@
+__pycache__
+.pytest_cache
+.ruff_cache
+.venv
+*.md
+*.ini
+*.toml
+*.lock
+*.env
+*.sh
+tests

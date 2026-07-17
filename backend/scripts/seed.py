@@ -23,34 +23,35 @@ async def seed() -> None:
         user_repo = UserRepository(db)
 
         # ── 1. 创建管理员角色 ──────────────────────────────────
-        role = await role_repo.get_by_code('admin')
+        role = await role_repo.get_by_code("admin")
         if role is None:
-            role = Role(name='管理员', code='admin', description='系统管理员，拥有全部权限', is_admin=True)
+            role = Role(name="管理员", code="admin", description="系统管理员，拥有全部权限", is_admin=True)
             role = await role_repo.add(role)
-            print(f'✅ 管理员角色已创建: id={role.id}')
+            print(f"✅ 管理员角色已创建: id={role.id}")
         else:
-            print(f'⏭️  管理员角色已存在: id={role.id}')
+            print(f"⏭️  管理员角色已存在: id={role.id}")
 
         # ── 2. 创建 admin 用户 ─────────────────────────────────
-        user = await user_repo.get_by_username('admin')
+        user = await user_repo.get_by_username("admin")
         if user is None:
             user_data = {
-                'username': 'admin',
-                'password_hash': hash_password('gm_123456'),
-                'is_active': True,
-                'role_id': role.id,
+                "username": "admin",
+                "password_hash": hash_password("gm_123456"),
+                "is_active": True,
+                "role_id": role.id,
             }
             from app.models.user import User
+
             user = User(**user_data)
             user = await user_repo.add(user)
-            print(f'✅ admin 用户已创建: id={user.id}')
+            print(f"✅ admin 用户已创建: id={user.id}")
         else:
-            print(f'⏭️  admin 用户已存在: id={user.id}')
+            print(f"⏭️  admin 用户已存在: id={user.id}")
 
         await db.commit()
 
-    print('🎉 种子数据初始化完成')
+    print("🎉 种子数据初始化完成")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     asyncio.run(seed())

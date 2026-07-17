@@ -111,7 +111,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     :rtype: JSONResponse
     """
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content=build_error_body(ErrorCode.INVALID_REQUEST, "请求参数校验失败", data=exc.errors()),
     )
 

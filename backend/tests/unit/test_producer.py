@@ -34,7 +34,11 @@ class TestTaskPayload:
     def test_build_omit_request_id(self) -> None:
         """验证不传 request_id 时使用空字符串默认值"""
         payload = TaskPayload.build(
-            session_id="s1", agent_id="a1", user_id=1,
-            question_seq_id=1, question="q", question_at=100,
+            session_id="s1",
+            agent_id="a1",
+            user_id=1,
+            question_seq_id=1,
+            question="q",
+            question_at=100,
         )
         assert isinstance(payload.request_id, str)

@@ -66,8 +66,8 @@ async def call_agent(
         return "抱歉，我暂时无法回复这个问题。"
 
     except ValueError as exc:
-        logger.error("Agent 调用失败: %s", exc)
+        logger.error("Agent 调用失败: {}", exc, exc_info=True)
         return f"系统错误: {exc}"
     except Exception as exc:
-        logger.error("Agent 调用异常: %s", exc, exc_info=True)
+        logger.error("Agent 调用异常: {}", exc, exc_info=True)
         return "系统繁忙，请稍后再试。"

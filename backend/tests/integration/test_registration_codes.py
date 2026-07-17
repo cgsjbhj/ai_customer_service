@@ -37,10 +37,13 @@ class TestCreateRegistrationCode:
 
     async def test_create_code_with_custom_value(self, auth_client: AsyncClient) -> None:
         """验证指定注册码值创建成功"""
-        resp = await auth_client.post("/registration-codes", json={
-            "code": "my-custom-code-001",
-            "quantity": 10,
-        })
+        resp = await auth_client.post(
+            "/registration-codes",
+            json={
+                "code": "my-custom-code-001",
+                "quantity": 10,
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
@@ -49,9 +52,12 @@ class TestCreateRegistrationCode:
 
     async def test_create_code_auto_generate(self, auth_client: AsyncClient) -> None:
         """验证不传 code 时自动生成"""
-        resp = await auth_client.post("/registration-codes", json={
-            "quantity": 5,
-        })
+        resp = await auth_client.post(
+            "/registration-codes",
+            json={
+                "quantity": 5,
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
@@ -60,12 +66,20 @@ class TestCreateRegistrationCode:
 
     async def test_create_code_duplicate(self, auth_client: AsyncClient) -> None:
         """验证重复注册码返回 400"""
-        await auth_client.post("/registration-codes", json={
-            "code": "dup-reg-code", "quantity": 1,
-        })
-        resp = await auth_client.post("/registration-codes", json={
-            "code": "dup-reg-code", "quantity": 1,
-        })
+        await auth_client.post(
+            "/registration-codes",
+            json={
+                "code": "dup-reg-code",
+                "quantity": 1,
+            },
+        )
+        resp = await auth_client.post(
+            "/registration-codes",
+            json={
+                "code": "dup-reg-code",
+                "quantity": 1,
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == 5101  # CODE_DUPLICATE
@@ -76,9 +90,13 @@ class TestDeleteRegistrationCode:
 
     async def test_delete_code_success(self, auth_client: AsyncClient) -> None:
         """验证删除注册码成功"""
-        create = await auth_client.post("/registration-codes", json={
-            "code": "to-delete-code", "quantity": 3,
-        })
+        create = await auth_client.post(
+            "/registration-codes",
+            json={
+                "code": "to-delete-code",
+                "quantity": 3,
+            },
+        )
         cid = create.json()["data"]["id"]
 
         resp = await auth_client.delete(f"/registration-codes/{cid}")

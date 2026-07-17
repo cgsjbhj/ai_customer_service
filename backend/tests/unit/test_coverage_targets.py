@@ -13,9 +13,9 @@ from app.models.role import Role
 from app.models.user import User
 from app.repositories.base import BaseRepository
 from app.repositories.user import UserRepository
+from app.schemas.auth import ChangePasswordRequest
 from app.schemas.user import UserUpdate
 from app.services import password_service, user_service
-from app.schemas.auth import ChangePasswordRequest
 from app.utils.security import hash_password, verify_password
 
 
@@ -31,7 +31,9 @@ class TestUserServiceSuccess:
         await db_session.refresh(user)
 
         updated = await user_service.update_user(
-            db_session, user.id, UserUpdate(email="new@test.com"),
+            db_session,
+            user.id,
+            UserUpdate(email="new@test.com"),
         )
         assert updated.email == "new@test.com"
 
@@ -67,9 +69,12 @@ class TestPasswordServiceChangePassword:
         await db_session.commit()
 
         updated = await password_service.change_own_password(
-            db_session, user,
+            db_session,
+            user,
             ChangePasswordRequest(
-                old_password="OldPass1", new_password="NewPass123", confirm_password="NewPass123",
+                old_password="OldPass1",
+                new_password="NewPass123",
+                confirm_password="NewPass123",
             ),
         )
         assert verify_password("NewPass123", updated.password_hash)

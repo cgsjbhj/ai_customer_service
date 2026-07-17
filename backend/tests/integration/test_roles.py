@@ -34,11 +34,14 @@ class TestCreateRole:
 
     async def test_create_role_success(self, auth_client: AsyncClient) -> None:
         """验证创建角色成功"""
-        resp = await auth_client.post("/roles", json={
-            "name": "测试角色",
-            "code": "test-role",
-            "description": "集成测试创建的角色",
-        })
+        resp = await auth_client.post(
+            "/roles",
+            json={
+                "name": "测试角色",
+                "code": "test-role",
+                "description": "集成测试创建的角色",
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
@@ -65,9 +68,14 @@ class TestCreateRole:
 
     async def test_create_admin_role_twice(self, auth_client: AsyncClient) -> None:
         """验证创建第二个管理员角色返回 400"""
-        resp = await auth_client.post("/roles", json={
-            "name": "管理员1", "code": "admin-1", "is_admin": True,
-        })
+        resp = await auth_client.post(
+            "/roles",
+            json={
+                "name": "管理员1",
+                "code": "admin-1",
+                "is_admin": True,
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.ADMIN_ROLE_EXISTS
@@ -78,9 +86,13 @@ class TestUpdateRole:
 
     async def test_update_role_name(self, auth_client: AsyncClient) -> None:
         """验证编辑角色名称成功"""
-        create = await auth_client.post("/roles", json={
-            "name": "原名", "code": "update-role",
-        })
+        create = await auth_client.post(
+            "/roles",
+            json={
+                "name": "原名",
+                "code": "update-role",
+            },
+        )
         rid = create.json()["data"]["id"]
 
         resp = await auth_client.patch(f"/roles/{rid}", json={"name": "新名称"})
@@ -98,9 +110,13 @@ class TestDeleteRole:
 
     async def test_delete_role_without_users(self, auth_client: AsyncClient) -> None:
         """验证删除无关联用户的角色成功"""
-        create = await auth_client.post("/roles", json={
-            "name": "待删角色", "code": "to-delete",
-        })
+        create = await auth_client.post(
+            "/roles",
+            json={
+                "name": "待删角色",
+                "code": "to-delete",
+            },
+        )
         rid = create.json()["data"]["id"]
 
         resp = await auth_client.delete(f"/roles/{rid}")
@@ -108,16 +124,22 @@ class TestDeleteRole:
 
     async def test_delete_admin_role(self, auth_client: AsyncClient, db_session) -> None:
         """验证删除管理员角色返回 403"""
-        from app.models.role import Role
         from sqlalchemy import select
+
+        from app.models.role import Role
 
         result = await db_session.execute(select(Role).where(Role.code == "admin"))
         admin_role = result.scalar_one_or_none()
         if admin_role is None:
             # 无 admin role，先创建一个
-            create = await auth_client.post("/roles", json={
-                "name": "管理员角色", "code": "admin", "is_admin": True,
-            })
+            create = await auth_client.post(
+                "/roles",
+                json={
+                    "name": "管理员角色",
+                    "code": "admin",
+                    "is_admin": True,
+                },
+            )
             rid = create.json()["data"]["id"]
         else:
             rid = admin_role.id

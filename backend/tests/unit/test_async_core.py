@@ -12,8 +12,6 @@ from utils.constants import (
     CONSUMER_GROUP,
     DEFAULT_REDIS_URL,
     TASK_STREAM,
-    UNREAD_KEY_PREFIX,
-    UNREAD_TTL,
 )
 from utils.serializers import deserialize_task_message, serialize_task_message
 
@@ -27,24 +25,20 @@ def test_constants_values() -> None:
     assert TASK_STREAM == "task_stream"
     assert CONSUMER_GROUP == "gm-workers"
     assert DEFAULT_REDIS_URL == "redis://:foobared@127.0.0.1:6379/1"
-    assert UNREAD_KEY_PREFIX == "answer:unread:"
-    assert UNREAD_TTL == 600
 
 
 def test_constants_consumer_producer_agreement() -> None:
     """验证 consumer.py 和 producer.py 导入的是同一份常量"""
     from utils.consumer import (
         CONSUMER_GROUP as C_CONSUMER_GROUP,
+    )
+    from utils.consumer import (
         TASK_STREAM as C_TASK_STREAM,
-        UNREAD_KEY_PREFIX as C_UNREAD_KEY_PREFIX,
-        UNREAD_TTL as C_UNREAD_TTL,
     )
     from utils.producer import TASK_STREAM as P_TASK_STREAM
 
     assert C_TASK_STREAM is TASK_STREAM
     assert C_CONSUMER_GROUP is CONSUMER_GROUP
-    assert C_UNREAD_KEY_PREFIX is UNREAD_KEY_PREFIX
-    assert C_UNREAD_TTL is UNREAD_TTL
     assert P_TASK_STREAM is TASK_STREAM
 
 
@@ -115,9 +109,7 @@ def test_protobuf_wire_size() -> None:
     proto_size = len(raw_proto)
     json_size = len(raw_json)
     # protobuf 应明显小于 JSON
-    assert proto_size < json_size, (
-        f"Protobuf {proto_size}B 应小于 JSON {json_size}B"
-    )
+    assert proto_size < json_size, f"Protobuf {proto_size}B 应小于 JSON {json_size}B"
 
 
 def test_empty_fields_roundtrip() -> None:

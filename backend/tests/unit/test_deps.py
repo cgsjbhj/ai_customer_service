@@ -6,15 +6,12 @@
 # @Date: 2026/7/6
 # @Desc: 依赖注入单元测试 (get_current_user/require_admin 各异常分支)
 
-from unittest.mock import AsyncMock, MagicMock
 
 import jwt
-import pytest
-from fastapi import status
 from httpx import AsyncClient
 
 from app.core.config import settings
-from app.utils.security import create_access_token, hash_password
+from app.utils.security import create_access_token
 
 
 class TestGetCurrentUser:
@@ -58,12 +55,15 @@ class TestGetCurrentUser:
         await db_session.flush()
 
         # 注册一个用户, 然后构造 token 篡改 sub
-        reg_resp = await db_client.post("/register", json={
-            "username": "nonnumuser",
-            "nickname": "非数字sub",
-            "password": "Pass@123456",
-            "registration_code": "non-num-sub-code",
-        })
+        reg_resp = await db_client.post(
+            "/register",
+            json={
+                "username": "nonnumuser",
+                "nickname": "非数字sub",
+                "password": "Pass@123456",
+                "registration_code": "non-num-sub-code",
+            },
+        )
         assert reg_resp.status_code == 200
 
         # 用合法密钥签发但不合法 sub
@@ -82,12 +82,15 @@ class TestGetCurrentUser:
         db_session.add(code)
         await db_session.flush()
 
-        reg_resp = await db_client.post("/register", json={
-            "username": "founduser",
-            "nickname": "将被删除",
-            "password": "Pass@123456",
-            "registration_code": "not-found-code",
-        })
+        reg_resp = await db_client.post(
+            "/register",
+            json={
+                "username": "founduser",
+                "nickname": "将被删除",
+                "password": "Pass@123456",
+                "registration_code": "not-found-code",
+            },
+        )
         uid = reg_resp.json()["data"]["id"]
 
         # 签发合法 token
@@ -95,8 +98,10 @@ class TestGetCurrentUser:
         db_client.headers["Authorization"] = f"Bearer {token}"
 
         # 从 DB 删除用户 (绕过逻辑删除直接用原始 delete)
-        from app.models.user import User
         from sqlalchemy import delete
+
+        from app.models.user import User
+
         await db_session.execute(delete(User).where(User.id == uid))
         await db_session.commit()
 
@@ -122,10 +127,13 @@ class TestRequireAdmin:
     async def test_non_admin_forbidden(self, auth_client: AsyncClient) -> None:
         """验证非管理员访问管理端点返回 403"""
         # reset-password 有 require_admin 依赖
-        resp = await auth_client.post("/users/1/reset-password", json={
-            "new_password": "AdminPass123",
-            "confirm_password": "AdminPass123",
-        })
+        resp = await auth_client.post(
+            "/users/1/reset-password",
+            json={
+                "new_password": "AdminPass123",
+                "confirm_password": "AdminPass123",
+            },
+        )
         assert resp.status_code == 403
         body = resp.json()
         assert body["code"] == 1003  # FORBIDDEN
@@ -136,15 +144,18 @@ class TestExtractBearerToken:
 
     def test_valid_token(self) -> None:
         from app.api.deps import _extract_bearer_token
+
         result = _extract_bearer_token("Bearer my-token-123")
         assert result == "my-token-123"
 
     def test_no_header(self) -> None:
         from app.api.deps import _extract_bearer_token
+
         assert _extract_bearer_token(None) is None
         assert _extract_bearer_token("") is None
 
     def test_malformed_header(self) -> None:
         from app.api.deps import _extract_bearer_token
+
         assert _extract_bearer_token("NotBearer token") is None
         assert _extract_bearer_token("Bearer") is None  # 只有 Bearer 没有 token

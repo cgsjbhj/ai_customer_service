@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     # ---- 安全 ----
     SECRET_KEY: str = Field(...)  # 必填, 无默认值
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 180
 
     # ---- LLM ----
     LLM_API_KEY: str = Field(...)  # 必填, 无默认值
@@ -79,7 +79,36 @@ class Settings(BaseSettings):
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]
 
-    @field_validator("SECRET_KEY", "LLM_API_KEY")
+    # ---- 对话 WebSocket ----
+    WELCOME_MESSAGE: str = "您好，我是智能客服，很高兴为您服务，请问有什么可以帮您？"
+
+    # ---- 企微会话存档 ----
+    WEWORK_CORPID: str = ""
+    # SDK密钥(会话内容存档解密)
+    WEWORK_CONTACT_SECRET: str = ""
+    # 获取外部群详情的access_token密钥
+    WEWORK_CORP_SECRET: str = ""
+    WEWORK_RSA_PRIVATE_KEY_PATH: str = ""
+    WEWORK_SDK_LIB_PATH: str = "./lib/libWeWorkFinanceSdk_C.so"
+    WEWORK_TIMEOUT: int = 30
+    WEWORK_TARGET_USERID: str = "jiedanzhuli6"
+
+    # ---- 知识库 (Qdrant) ----
+    QDRANT_URL: str = "http://localhost:6333"
+    QDRANT_API_KEY: str = ""
+    QDRANT_COLLECTION: str = "knowledge"
+
+    # ---- 向量化模型 (阿里百炼) ----
+    EMBEDDING_API_KEY: str = Field(...)  # 必填, 无默认值
+    EMBEDDING_BASE_URL: str = "https://ws-j8rtwq3dnmt08gip.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    EMBEDDING_MODEL: str = "text-embedding-v3"
+    EMBEDDING_DIMENSIONS: int = 1024
+
+    # ---- 文件上传 ----
+    KNOWLEDGE_MAX_FILE_SIZE_MB: int = 10
+    KNOWLEDGE_UPLOAD_DIR: str = "uploads/knowledge"
+
+    @field_validator("SECRET_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY")
     @classmethod
     def _check_non_empty(cls, value: str) -> str:
         """

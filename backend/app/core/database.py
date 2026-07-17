@@ -21,7 +21,9 @@ from app.core.config import settings
 engine = create_async_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,
-    echo=settings.DEBUG,
+    # 设置 echo=False, SQLAlchemy 日志由 utils.logging_intercept 的 InterceptHandler
+    # 桥接到 loguru 统一输出, 避免 engine 原生 echo 与 InterceptHandler 双重打印
+    echo=False,
     connect_args={"server_settings": {"TimeZone": "Asia/Shanghai"}},
 )
 

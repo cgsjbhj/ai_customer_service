@@ -29,9 +29,7 @@ class UserRepository(BaseRepository[User]):
         :return: 用户实例, 不存在或已删除则 None
         :rtype: Optional[User]
         """
-        result = await self.db.execute(
-            self.query.select().where(User.username == username)
-        )
+        result = await self.db.execute(self.query.select().where(User.username == username))
         return result.scalar_one_or_none()
 
     async def list_paginated(

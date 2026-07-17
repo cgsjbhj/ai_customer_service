@@ -33,9 +33,8 @@ import {
   getAgents,
   getConversations,
   getMessages,
-  pollMessages,
-  sendMessage,
 } from '@/api/modules/conversation'
+import { useChatWs } from '@/composables/useChatWs'
 
 const ICON_MAP: Record<string, Component> = {
   Robot: RobotOutlined,
@@ -63,6 +62,40 @@ const loadingAgents = ref(false)
 const selectedFiles = ref<File[]>([])
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
+// ── WebSocket 对话通道 ──
+const TOKEN_KEY = 'token'
+// msg_id → 占位消息的 question_at, 用于 onReply 配对更新占位项
+const pendingByMsgId = new Map<string, number>()
+const { connect: wsConnect, sendMessage: wsSend, disconnect: wsDisconnect, authenticated } = useChatWs({
+  onWelcome: (welcome) => { if (welcome) message.info(welcome) },
+  onReply: (reply) => {
+    const { msg_id: replyMsgId, session_id: replySid, ...pair } = reply
+    const time = pendingByMsgId.get(replyMsgId)
+    pendingByMsgId.delete(replyMsgId)
+    const idx = time !== undefined ? messages.value.findIndex((m) => m.question_at === time) : -1
+    if (idx !== -1) messages.value[idx] = pair
+    // session_id 首次出现 (第2条消息) → 绑定当前会话并刷新会话列表
+    if (replySid && replySid !== currentSessionId.value) {
+      currentSessionId.value = replySid
+      fetchConversations()
+    }
+    nextTick(() => scrollToBottom())
+  },
+  onError: (_code, msg, msgId) => {
+    if (msgId) {
+      const time = pendingByMsgId.get(msgId)
+      pendingByMsgId.delete(msgId)
+      const idx = time !== undefined ? messages.value.findIndex((m) => m.question_at === time) : -1
+      if (idx !== -1) messages.value[idx].answer = `发送失败: ${msg}`
+    }
+    message.error(msg)
+  },
+  onAuthFail: () => {
+    message.error('认证失败,请重新登录')
+    setTimeout(() => { window.location.href = '/login' }, 1500)
+  },
+})
+
 function triggerFilePicker() { fileInputRef.value?.click() }
 function handleFileSelect(e: Event) {
   const target = e.target as HTMLInputElement
@@ -73,7 +106,11 @@ function handleFileSelect(e: Event) {
 }
 function removeFile(index: number) { selectedFiles.value.splice(index, 1) }
 
-onMounted(async () => { await Promise.all([fetchAgents(), fetchConversations()]) })
+onMounted(async () => {
+  await Promise.all([fetchAgents(), fetchConversations()])
+  const token = localStorage.getItem(TOKEN_KEY)
+  if (token) wsConnect(token)
+})
 
 async function fetchAgents() {
   loadingAgents.value = true
@@ -88,18 +125,18 @@ async function fetchConversations() {
 }
 
 async function handleCreateConversation() {
-  stopPolling()
-  const sessionId = crypto.randomUUID()
-  currentSessionId.value = sessionId; messages.value = []; inputText.value = ''
+  messages.value = []; inputText.value = ''
+  currentSessionId.value = null
+  const token = localStorage.getItem(TOKEN_KEY)
+  if (token) wsConnect(token) // 重连, 新建会话 (不带 session_id, 懒持久化)
 }
 
 async function handleSelectConversation(sessionId: string) {
   if (sessionId === currentSessionId.value) return
-  stopPolling()
   currentSessionId.value = sessionId; messages.value = []; inputText.value = ''
   await fetchMessages(sessionId)
-  // 新会话若存在未补全消息, 启动轮询
-  if (messages.value.some(m => !m.answer)) startPolling()
+  const token = localStorage.getItem(TOKEN_KEY)
+  if (token) wsConnect(token, sessionId) // 重连, 续聊历史会话
 }
 
 async function fetchMessages(sessionId: string) {
@@ -110,21 +147,16 @@ async function fetchMessages(sessionId: string) {
 
 async function handleSendMessage() {
   const text = inputText.value.trim()
-  if (!text || !currentSessionId.value) return
+  if (!text) return
+  if (!authenticated.value) { message.warning('正在建立连接,请稍候'); return }
   const now = Date.now(); sending.value = true
   try {
     const localPair: MessagePair = { question_seq_id: 0, question: text, question_at: now, answer_seq_id: 0, answer: '', answer_at: 0, duration_ms: 0 }
     messages.value.push(localPair)
     inputText.value = ''; selectedFiles.value = []
     await nextTick(); scrollToBottom()
-    const pair = await sendMessage({ session_id: currentSessionId.value, agent_id: selectedAgentId.value || undefined, content: text, type: 'text' })
-    const idx = messages.value.findIndex(m => m.question_at === now)
-    if (idx !== -1) messages.value[idx] = pair
-    const existing = conversations.value.find(c => c.session_id === currentSessionId.value)
-    if (existing) { existing.preview = text; existing.updated_at = new Date(pair.answer_at).toISOString() }
-    else await fetchConversations()
-    await nextTick(); scrollToBottom()
-    startPolling()
+    const msgId = wsSend(text, selectedAgentId.value || undefined)
+    pendingByMsgId.set(msgId, now)
   } catch (err: any) { message.error(err?.message || '发送失败'); console.error(err) }
   finally { sending.value = false }
 }
@@ -135,7 +167,7 @@ async function handleDeleteConversation(sessionId: string) {
   try {
     await deleteConversation({ session_id: sessionId })
     conversations.value = conversations.value.filter(c => c.session_id !== sessionId)
-    if (currentSessionId.value === sessionId) { stopPolling(); currentSessionId.value = null; messages.value = [] }
+    if (currentSessionId.value === sessionId) { currentSessionId.value = null; messages.value = [] }
     message.success('会话已删除')
   } catch { /* handled by interceptor */ }
 }
@@ -143,43 +175,7 @@ async function handleDeleteConversation(sessionId: string) {
 const scrollbarRef = ref<InstanceType<typeof NScrollbar> | null>(null)
 function scrollToBottom() { scrollbarRef.value?.scrollTo({ top: 999999 }) }
 
-// ── 消息轮询 (异步任务补全) ──
-let pollTimer: ReturnType<typeof setInterval> | null = null
-
-/** 启动轮询 (幂等: 已在轮询则不重复) */
-function startPolling() {
-  if (pollTimer !== null) return
-  pollTimer = setInterval(pollOnce, 5000)
-}
-
-/** 停止轮询, 清除定时器 */
-function stopPolling() {
-  if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null }
-}
-
-/** 单次轮询: 拉取补全消息并更新占位项, 全部补全后停止 */
-async function pollOnce() {
-  if (!currentSessionId.value) return
-  // after_seq_id = 已补全消息的最大 answer_seq_id
-  const afterSeqId = messages.value.reduce(
-    (max, m) => (m.answer ? Math.max(max, m.answer_seq_id) : max),
-    0,
-  )
-  try {
-    const fetched = await pollMessages({ session_id: currentSessionId.value, after_seq_id: afterSeqId })
-    if (fetched.length) {
-      for (const np of fetched) {
-        const idx = messages.value.findIndex(m => m.question_seq_id === np.question_seq_id)
-        if (idx !== -1) messages.value[idx] = np
-      }
-      await nextTick(); scrollToBottom()
-    }
-    // 全部消息已补全则停止轮询
-    if (messages.value.every(m => m.answer)) stopPolling()
-  } catch {
-    /* 轮询失败静默, 等待下次重试 */
-  }
-}
+// 轮询已移除: 对话消息改用 WebSocket 实时推送 (见 composables/useChatWs)
 
 function formatTime(ms: number): string {
   if (!ms) return ''; const d = new Date(ms)
@@ -301,7 +297,7 @@ function destroyStarrySky() {
 }
 
 onMounted(() => { initStarrySky() })
-onUnmounted(() => { destroyStarrySky(); stopPolling() })
+onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
 </script>
 
 <template>
@@ -355,7 +351,7 @@ onUnmounted(() => { destroyStarrySky(); stopPolling() })
       <!-- 右侧聊天区 -->
       <div class="chat-area">
         <canvas ref="skyCanvas" class="sky-canvas"></canvas>
-        <div v-if="!currentSessionId" class="welcome">
+        <div v-if="!authenticated" class="welcome">
           <div class="welcome-inner">
             <n-icon size="72" color="#2d8cf0"><MessageOutlined /></n-icon>
             <n-text tag="h2" class="welcome-title">欢迎使用智能客服</n-text>
@@ -397,7 +393,7 @@ onUnmounted(() => { destroyStarrySky(); stopPolling() })
               type="textarea"
               :autosize="{minRows:1,maxRows:5}"
               placeholder="输入消息..."
-              :disabled="!currentSessionId"
+              :disabled="!authenticated"
               @keydown="handleKeydown"
               class="input-field"
             />

@@ -54,11 +54,6 @@ export interface SendMessageRequest {
   type: 'text'
 }
 
-export interface PollMessagesRequest {
-  session_id: string
-  after_seq_id: number
-}
-
 // ── API 函数 (全部 POST) ──────────────────────────────────
 
 export function getAgents(): Promise<Agent[]> {
@@ -84,11 +79,6 @@ export function getMessages(data: ListMessagesRequest): Promise<MessagePair[]> {
 /** 发送消息 (返回 MessagePair: question + answer) */
 export function sendMessage(data: SendMessageRequest): Promise<MessagePair> {
   return request.post('/conversations/messages/send', data) as unknown as Promise<MessagePair>
-}
-
-/** 轮询新消息 (返回 answer_seq_id > after_seq_id 的补全消息) */
-export function pollMessages(data: PollMessagesRequest): Promise<MessagePair[]> {
-  return request.post('/conversations/messages/poll', data) as unknown as Promise<MessagePair[]>
 }
 
 /** 删除会话 */

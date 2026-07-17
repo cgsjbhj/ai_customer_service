@@ -45,8 +45,12 @@ class ActiveQuery[ModelT: Base]:
         :param whereclause: 可选, 额外 WHERE 条件
         :return: Select[Tuple[int]]
         """
-        stmt = select(func.count()).select_from(self.model).where(
-            self.model.is_deleted == 0  # type: ignore[arg-type]
+        stmt = (
+            select(func.count())
+            .select_from(self.model)
+            .where(
+                self.model.is_deleted == 0  # type: ignore[arg-type]
+            )
         )
         if whereclause:
             stmt = stmt.where(*whereclause)

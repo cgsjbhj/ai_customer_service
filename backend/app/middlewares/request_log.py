@@ -22,6 +22,7 @@ def setup_request_log_middleware(app: FastAPI) -> None:
     :return: None
     :rtype: None
     """
+
     @app.middleware("http")
     async def log_request(request: Request, call_next):
         uri = request.url.path

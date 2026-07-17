@@ -25,19 +25,36 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     session_id: Mapped[str] = mapped_column(
-        String(36), unique=True, nullable=False, index=True, comment="前端生成的 UUID v4",
+        String(36),
+        unique=True,
+        nullable=False,
+        index=True,
+        comment="前端生成的 UUID v4",
     )
     user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id"), nullable=False, index=True, comment="所属用户",
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+        comment="所属用户",
     )
     agent_id: Mapped[str] = mapped_column(
-        String(64), default="", nullable=False, index=True, comment="使用的 Agent 标识",
+        String(64),
+        default="",
+        nullable=False,
+        index=True,
+        comment="使用的 Agent 标识",
     )
     title: Mapped[str] = mapped_column(
-        String(255), default="新对话", nullable=False, comment="会话标题",
+        String(255),
+        default="新对话",
+        nullable=False,
+        comment="会话标题",
     )
     messages_json: Mapped[dict] = mapped_column(
-        JSON, default=list, nullable=False,
+        JSON,
+        default=list,
+        nullable=False,
         comment="消息 JSON 数组, 每项含 question/question_at/answer/answer_at/duration_ms",
     )
 

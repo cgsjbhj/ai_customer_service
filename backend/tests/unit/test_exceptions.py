@@ -6,11 +6,8 @@
 # @Date: 2026/7/6
 # @Desc: 异常模块单元测试 (AppException、统一响应体构造、异常处理器)
 
-from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-from fastapi import FastAPI, Request, status
-from fastapi.exceptions import RequestValidationError
+from fastapi import FastAPI, status
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.constants import ErrorCode

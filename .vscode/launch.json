@@ -16,9 +16,9 @@
             "justMyCode": true
         },
         {
-            // 运行 scheduler/main.py 的 main() 块, APScheduler 自动连接 Redis + 定时执行维护任务
+            // 运行 scheduler/main.py 的 main() 块, Asyncz 自动连接 Redis + 定时执行维护任务
             // 调试器附加时可断点设在 utils/scheduler.py 中的任务回调函数里
-            "name": "Scheduler: scheduler (debug)",
+            "name": "Scheduler: scheduler (定时任务)",
             "type": "debugpy",
             "request": "launch",
             "module": "scheduler.main",
@@ -69,12 +69,12 @@
             ]
         },
         {
-            "name": "FastAPI + Vite + Consumer + Scheduler (全栈+消费者+调度器)",
+            "name": "FastAPI + Vite + Consumer + Scheduler (全栈+消费者+定时任务)",
             "configurations": [
                 "FastAPI: app.main (debug)",
                 "Vite: frontend dev",
                 "FastStream: consumer (debug)",
-                "Scheduler: scheduler (debug)"
+                "Scheduler: scheduler (定时任务)"
             ]
         }
     ]

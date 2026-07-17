@@ -58,14 +58,13 @@ async def llm_call_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
     # 部分 API 网关不支持 system role, 用 HumanMessage 承载系统指令
     has_system = any(
-        getattr(m, "type", None) == "system"
-        or (isinstance(m, HumanMessage) and m.content.startswith("【系统指令】"))
+        getattr(m, "type", None) == "system" or (isinstance(m, HumanMessage) and m.content.startswith("【系统指令】"))
         for m in messages
     )
     if not has_system:
         messages = [HumanMessage(content=SYSTEM_PROMPT)] + messages
 
-    logger.debug("LLM call: messages count=%d", len(messages))
+    logger.debug(f"LLM call: messages count={len(messages)}")
 
     # 调用 LLM
     response = await llm.ainvoke(messages)

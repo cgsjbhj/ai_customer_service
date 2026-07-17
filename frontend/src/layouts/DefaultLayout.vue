@@ -39,6 +39,7 @@ import {
   ExperimentOutlined,
   WechatOutlined,
   UnorderedListOutlined,
+  UserOutlined,
 } from '@vicons/antd'
 import { message } from '@/plugins/naive-ui'
 import { useAuth } from '@/composables/useAuth'
@@ -89,9 +90,11 @@ const menuOptions: MenuOption[] = [
     key: 'conversation',
     icon: renderIcon(MessageOutlined),
     children: [
+      { label: '群聊记录', key: 'chat-records', icon: renderIcon(WechatOutlined) },
       { label: '对话浏览器', key: 'conversations', icon: renderIcon(SearchOutlined) },
       { label: '待提炼问答', key: 'pending-qa', icon: renderIcon(EditOutlined) },
       { label: '已入库知识', key: 'knowledge', icon: renderIcon(BookOutlined) },
+      { label: '外部用户', key: 'wecom-users', icon: renderIcon(UserOutlined) },
     ],
   },
   {
@@ -251,13 +254,19 @@ async function submitProfile() {
       <n-layout-header bordered class="layout-header">
         <div class="header-left">
           <!-- 页面标题 -->
-          <span class="page-title">{{ activeKey === 'home' ? '首页' : (menuOptions.flatMap(o => (o as any).children || [o]).find((o: any) => o.key === activeKey)?.label || '') }}</span>
+          <span class="page-title">{{
+            activeKey === 'home'
+              ? '首页'
+              : menuOptions
+                  .flatMap((o) => (o as any).children || [o])
+                  .find((o: any) => o.key === activeKey)?.label || ''
+          }}</span>
         </div>
 
         <div class="header-right">
           <n-dropdown trigger="hover" :options="userDropdownOptions" @select="handleUserDropdown">
             <div class="user-trigger">
-              <n-avatar round :size="32" style="background: #2d8cf0; color: #fff; font-weight: 600;">
+              <n-avatar round :size="32" style="background: #2d8cf0; color: #fff; font-weight: 600">
                 {{ username.charAt(0).toUpperCase() }}
               </n-avatar>
               <n-text class="user-name-text">{{ username }}</n-text>
@@ -274,15 +283,33 @@ async function submitProfile() {
 
     <!-- 个人设置 / 修改密码弹窗 -->
     <n-modal v-model:show="showProfile" :mask-closable="false">
-      <n-card class="profile-card" title="个人设置" :bordered="false" role="dialog" style="width: 520px;">
-        <n-descriptions label-placement="left" bordered :column="1" size="small" class="profile-desc">
+      <n-card
+        class="profile-card"
+        title="个人设置"
+        :bordered="false"
+        role="dialog"
+        style="width: 520px"
+      >
+        <n-descriptions
+          label-placement="left"
+          bordered
+          :column="1"
+          size="small"
+          class="profile-desc"
+        >
           <n-descriptions-item label="用户名">{{ user?.username ?? '—' }}</n-descriptions-item>
           <n-descriptions-item label="昵称">{{ user?.nickname ?? '—' }}</n-descriptions-item>
           <n-descriptions-item label="邮箱">{{ user?.email ?? '—' }}</n-descriptions-item>
           <n-descriptions-item label="角色">{{ user?.role?.name ?? '—' }}</n-descriptions-item>
         </n-descriptions>
 
-        <n-form ref="formRef" :model="profileForm" :rules="profileRules" label-placement="top" class="profile-form">
+        <n-form
+          ref="formRef"
+          :model="profileForm"
+          :rules="profileRules"
+          label-placement="top"
+          class="profile-form"
+        >
           <n-form-item label="旧密码" path="old_password">
             <n-input
               v-model:value="profileForm.old_password"
@@ -313,7 +340,9 @@ async function submitProfile() {
         <template #footer>
           <n-space justify="end">
             <n-button @click="showProfile = false">取消</n-button>
-            <n-button type="primary" round :loading="submitting" @click="submitProfile">保存</n-button>
+            <n-button type="primary" round :loading="submitting" @click="submitProfile"
+              >保存</n-button
+            >
           </n-space>
         </template>
       </n-card>

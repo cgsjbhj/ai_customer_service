@@ -29,6 +29,7 @@ from utils.logger_setup import logger
 #   -- 新增用途时请在此注释 --
 # ============================================================
 
+
 # 解析 REDIS_URL 提取 host / port / password, 移除 db 部分 (由具体实例指定)
 def _parse_redis_url(url: str) -> Tuple[str, int, str]:
     """
@@ -62,9 +63,9 @@ def _async_reconnect_decorator(func):
         for i in range(self.retry_times + 1):
             try:
                 if not self._conn and not await self._init_pool():
-                        logger.warning(f"Redis 连接异常, 正在进行第 {i + 1} 次重试")
-                        await asyncio.sleep(self.retry_interval)
-                        continue
+                    logger.warning(f"Redis 连接异常, 正在进行第 {i + 1} 次重试")
+                    await asyncio.sleep(self.retry_interval)
+                    continue
                 await self._conn.ping()
                 result = await func(self, *args, **kwargs)
                 return result
@@ -100,9 +101,7 @@ class RedisClient:
     _instance_lock = threading.Lock()
     _lua_scripts: Dict[str, str] = {}
 
-    def __new__(
-        cls, host: str, port: int, db: int, password: str, **kwargs
-    ) -> "RedisClient":
+    def __new__(cls, host: str, port: int, db: int, password: str, **kwargs) -> "RedisClient":
         key = (host, port, db)
         if key not in cls._instances:
             with cls._instance_lock:
@@ -148,9 +147,7 @@ class RedisClient:
         self._pool_lock = asyncio.Lock()
 
         # Lua 脚本目录: backend/app/core/lua_scripts/
-        self._lua_scripts_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "lua_scripts"
-        )
+        self._lua_scripts_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lua_scripts")
 
     async def _init_pool(self) -> bool:
         """
@@ -311,9 +308,7 @@ class RedisClient:
         self.__class__._lua_scripts[script_name] = content_sha1
 
     @_async_reconnect_decorator
-    async def execute_lua_script(
-        self, script_name: str, _key: str, *args: Any
-    ) -> Any:
+    async def execute_lua_script(self, script_name: str, _key: str, *args: Any) -> Any:
         """
         执行已注册的 Lua 脚本
 
@@ -380,10 +375,7 @@ class RedisClient:
         if isinstance(result, bytes):
             return result.decode("utf-8")
         elif isinstance(result, list):
-            return [
-                r.decode("utf-8") if isinstance(r, bytes) else r
-                for r in result
-            ]
+            return [r.decode("utf-8") if isinstance(r, bytes) else r for r in result]
         elif isinstance(result, bool):
             return result
         return result
@@ -430,6 +422,3 @@ async def get_redis(db: int = 0) -> AIORedis:
     """
     client = await get_redis_client(db)
     return await client.get_conn()
-
-
-

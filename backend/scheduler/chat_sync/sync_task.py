@@ -1,0 +1,247 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: sync_task.py
+# @Author: 金松
+# @Date: 2026/7/13
+# @Desc: 企微群聊聊天记录每日采集任务
+#        由 Asyncz 调度器触发（每日凌晨 1:00）
+#        主流程：
+#        1. 初始化 SDK + API + Decryptor + Fetcher + Persister
+#        2. 查询 last_seq（断点续拉）
+#        3. 计算目标日期（前一天 + 补拉缺失日期）
+#        4. 拉取 → 解密 → 验证群成员 → 过滤 → 分组
+#        5. 按天+群维度 upsert → 标记采集完成
+
+import os
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import List, Optional
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import AsyncSessionLocal
+from app.repositories.chat_record import CollectionTrackerRepository
+from scheduler.chat_sync.crypto import RSADecryptor
+from scheduler.chat_sync.decryptor import MessageDecryptor
+from scheduler.chat_sync.fetcher import ChatFetcher
+from scheduler.chat_sync.persister import ChatPersister
+from scheduler.chat_sync.sdk_wrapper import SDKManager
+from scheduler.chat_sync.wework_api import WeworkAPI
+from utils.logger_setup import logger
+
+# ── 配置 ──────────────────────────────────────────
+
+
+@dataclass
+class _Config:
+    """企微群聊采集配置"""
+
+    corpid: str = ""
+    contact_secret: str = ""
+    corp_secret: str = ""
+    rsa_key_path: str = ""
+    sdk_lib_path: str = ""
+    target_userid: str = "jiedanzhuli6"
+
+
+_config = _Config()
+
+# 补拉窗口（天）
+_BACKFILL_WINDOW_START = 5  # 往前检查到今天-5
+_BACKFILL_WINDOW_END = 2  # 到今天-2
+
+
+def _load_config() -> None:
+    """
+    从环境变量加载配置（惰性加载，首次使用时初始化）
+
+    :return: None
+    """
+    _config.corpid = os.getenv("WEWORK_CORPID", "")
+    _config.contact_secret = os.getenv("WEWORK_CONTACT_SECRET", "")
+    _config.corp_secret = os.getenv("WEWORK_CORP_SECRET", "")
+    _config.rsa_key_path = os.getenv("WEWORK_RSA_PRIVATE_KEY_PATH", "")
+    _config.sdk_lib_path = os.getenv("WEWORK_SDK_LIB_PATH", "")
+    _config.target_userid = os.getenv("WEWORK_TARGET_USERID", "jiedanzhuli6")
+
+    if not _config.corpid:
+        logger.warning("企微配置未完全设置: WEWORK_CORPID 缺失")
+    if not _config.rsa_key_path:
+        logger.warning("RSA 私钥路径未设置: WEWORK_RSA_PRIVATE_KEY_PATH 缺失")
+
+
+# ── 任务入口 ─────────────────────────────────────────
+
+
+async def daily_chat_sync() -> None:
+    """
+    每日群聊记录采集任务（Asyncz 入口）
+
+    流程：
+    1. 加载配置、初始化依赖
+    2. 查询 last_seq 和缺失日期
+    3. 拉取+解密+过滤+分组
+    4. 持久化
+    5. 异常捕获保证 task 不因单次失败而崩溃
+
+    :return: None
+    """
+    logger.info("=" * 60)
+    logger.info("开始每日群聊记录采集任务")
+    logger.info("=" * 60)
+
+    # ── 1. 加载配置 ──
+    _load_config()
+
+    if not _verify_config():
+        logger.error("配置验证失败，跳过本次采集")
+        return
+
+    # ── 2. 初始化依赖 ──
+    session: AsyncSession
+    try:
+        session = AsyncSessionLocal()
+    except Exception:
+        logger.exception("无法创建数据库 session")
+        return
+
+    # 预声明 api，供 finally 安全引用
+    api: Optional[WeworkAPI] = None
+
+    try:
+        # SDK Manager — 可能因 macOS .so 不可用而优雅降级
+        sdk = SDKManager(
+            lib_path=_config.sdk_lib_path,
+            corpid=_config.corpid,
+            secret=_config.contact_secret,
+        )
+        if not sdk.load():
+            logger.warning("C-SDK .so 加载失败，跳过本次采集")
+            await session.close()
+            return
+        ret = sdk.init_sdk()
+        if ret != 0 or not sdk.is_available:
+            logger.error("C-SDK Init 失败 (errcode=%d)，跳过本次采集", ret)
+            await session.close()
+            return
+
+        # RSA 解密器
+        rsa_decryptor = RSADecryptor(private_key_path=_config.rsa_key_path)
+        try:
+            rsa_decryptor.load_private_key()
+        except FileNotFoundError:
+            logger.error("RSA 私钥文件不存在: %s", _config.rsa_key_path)
+            await session.close()
+            return
+
+        decryptor = MessageDecryptor(sdk=sdk, rsa_decryptor=rsa_decryptor)
+
+        api = WeworkAPI(corpid=_config.corpid, corp_secret=_config.corp_secret)
+        if not api.is_configured:
+            logger.warning("企微 API 未配置，群验证将跳过")
+
+        fetcher = ChatFetcher(
+            sdk=sdk,
+            decryptor=decryptor,
+            api=api,
+            target_userid=_config.target_userid,
+            session=session,
+        )
+
+        persister = ChatPersister(session)
+
+        # ── 3. 查询 last_seq 和缺失日期 ──
+        tracker_repo = CollectionTrackerRepository(session)
+        last_seq = await tracker_repo.get_last_seq()
+        logger.info(f"当前 last_seq={last_seq}")
+
+        today = date.today()
+        target_dates = await _build_target_dates_async(today, tracker_repo)
+
+        if not target_dates:
+            logger.info("没有需要采集的日期")
+            return
+
+        logger.info(f"目标日期: {[d.isoformat() for d in target_dates]}")
+
+        # ── 4. 拉取 + 处理 ──
+        messages_by_date, latest_seq = await fetcher.fetch_day(
+            last_seq=last_seq,
+            collect_targets=target_dates,
+        )
+
+        # ── 5. 持久化 ──
+        if messages_by_date:
+            date_counts = await persister.persist_by_date(
+                messages_by_date=messages_by_date,
+                last_seq=latest_seq,
+            )
+
+            logger.info(f"采集完成: {len(date_counts)} 个日期, 共 {sum(date_counts.values())} 条消息")
+
+        # ── 6. 全量外部群成员同步 ──
+        try:
+            await fetcher.sync_all_known_members()
+        except Exception:
+            logger.exception("全量成员同步异常，不影响采集主流程")
+
+    except Exception:
+        logger.exception("采集任务异常终止")
+    finally:
+        await session.close()
+        if api is not None:
+            await api.close()
+
+    logger.info("=" * 60)
+    logger.info("每日群聊记录采集任务结束")
+    logger.info("=" * 60)
+
+
+# ── 辅助函数 ─────────────────────────────────────────
+
+
+def _verify_config() -> bool:
+    """
+    验证必要配置是否齐全
+
+    :return: True 表示配置可用
+    :rtype: bool
+    """
+    if not _config.corpid:
+        logger.error("缺少配置: WEWORK_CORPID")
+        return False
+
+    # RSA 私钥在 C-SDK 层面必须
+    if not _config.rsa_key_path:
+        logger.error("缺少配置: WEWORK_RSA_PRIVATE_KEY_PATH")
+        return False
+    return True
+
+
+async def _build_target_dates_async(today: date, tracker_repo: CollectionTrackerRepository) -> List[date]:
+    """
+    构建需要采集的目标日期列表（异步版本）
+
+    :param today: 今天的日期
+    :param tracker_repo: 采集进度 repository
+    :return: 目标日期列表（升序）
+    :rtype: list[date]
+    """
+    targets: List[date] = []
+
+    # 前一天
+    yesterday = today - timedelta(days=1)
+    targets.append(yesterday)
+    logger.debug(f"_build_target_dates: yesterday={yesterday}")
+
+    # 补拉窗口
+    missing_dates = await tracker_repo.get_missing_dates(today)
+    logger.debug(f"_build_target_dates: missing_dates={missing_dates}")
+    for d in missing_dates:
+        if d not in targets:
+            targets.append(d)
+
+    targets.sort()
+    logger.debug(f"_build_target_dates: final targets={targets}")
+    return targets

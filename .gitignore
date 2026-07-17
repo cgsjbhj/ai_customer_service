@@ -57,3 +57,7 @@ pnpm-debug.log*
 docs
 CLAUDE.local.md
 reasonix.toml
+.playwright-mcp
+.vite
+test-results/
+uploads/

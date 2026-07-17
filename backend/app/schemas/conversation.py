@@ -12,57 +12,59 @@ from app.schemas.common import CSTBaseModel
 
 # ── 请求体 ────────────────────────────────────────────────
 
+
 class AgentListRequest(CSTBaseModel):
     """Agent 列表请求 (保留扩展)"""
+
     pass
 
 
 class ListConversationsRequest(CSTBaseModel):
     """会话列表请求"""
+
     limit: int = 10
     agent_id: Optional[str] = None
 
 
 class CreateConversationRequest(CSTBaseModel):
     """创建会话请求"""
+
     session_id: str
     agent_id: Optional[str] = None
 
 
 class ListMessagesRequest(CSTBaseModel):
     """消息历史请求"""
+
     session_id: str
     agent_id: Optional[str] = None
 
 
 class SendMessageRequest(CSTBaseModel):
-    """发送消息请求"""
+    """发送消息请求
+
+    :ivar callback_url: webhook 回调 URL (外部系统异步取回答; 为空则消费者不回调)
+    """
+
     session_id: str
     agent_id: Optional[str] = None
     content: str
     type: str = "text"
-
-
-class PollMessagesRequest(CSTBaseModel):
-    """
-    消息轮询请求
-    :ivar session_id: 会话 ID
-    :ivar after_seq_id: 仅返回 answer_seq_id 大于此值的消息 (客户端上次已读最大 seq)
-    """
-
-    session_id: str
-    after_seq_id: int = 0
+    callback_url: Optional[str] = None
 
 
 class DeleteConversationRequest(CSTBaseModel):
     """删除会话请求"""
+
     session_id: str
 
 
 # ── 响应体 ────────────────────────────────────────────────
 
+
 class AgentPublic(CSTBaseModel):
     """Agent 公开信息"""
+
     id: str
     name: str
     icon: Optional[str] = None
@@ -80,6 +82,7 @@ class MessagePair(CSTBaseModel):
     :ivar answer_at: LLM 回答时间 (毫秒级时间戳)
     :ivar duration_ms: LLM 回答耗时 (毫秒)
     """
+
     question_seq_id: int
     question: str
     question_at: int
@@ -91,6 +94,7 @@ class MessagePair(CSTBaseModel):
 
 class ConversationPublic(CSTBaseModel):
     """会话公开信息"""
+
     id: int
     session_id: str
     agent_id: Optional[str] = None

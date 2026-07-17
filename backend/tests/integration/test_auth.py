@@ -22,12 +22,15 @@ class TestRegister:
         db_session.add(code)
         await db_session.flush()
 
-        resp = await db_client.post("/register", json={
-            "username": "newuser",
-            "nickname": "新用户",
-            "password": "Pass@123456",
-            "registration_code": "reg-test-code",
-        })
+        resp = await db_client.post(
+            "/register",
+            json={
+                "username": "newuser",
+                "nickname": "新用户",
+                "password": "Pass@123456",
+                "registration_code": "reg-test-code",
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
@@ -39,12 +42,15 @@ class TestRegister:
 
     async def test_register_invalid_code(self, db_client: AsyncClient) -> None:
         """验证无效注册码返回 400"""
-        resp = await db_client.post("/register", json={
-            "username": "badcodeuser",
-            "nickname": "坏码用户",
-            "password": "Pass@123456",
-            "registration_code": "non-existent-code",
-        })
+        resp = await db_client.post(
+            "/register",
+            json={
+                "username": "badcodeuser",
+                "nickname": "坏码用户",
+                "password": "Pass@123456",
+                "registration_code": "non-existent-code",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.REGISTRATION_CODE_INVALID
@@ -57,12 +63,15 @@ class TestRegister:
         db_session.add(code)
         await db_session.flush()
 
-        resp = await db_client.post("/register", json={
-            "username": "exhausted_user",
-            "nickname": "耗尽",
-            "password": "Pass@123456",
-            "registration_code": "exhausted-code",
-        })
+        resp = await db_client.post(
+            "/register",
+            json={
+                "username": "exhausted_user",
+                "nickname": "耗尽",
+                "password": "Pass@123456",
+                "registration_code": "exhausted-code",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.REGISTRATION_CODE_USED
@@ -75,24 +84,30 @@ class TestRegister:
         db_session.add(code)
         await db_session.flush()
 
-        resp = await auth_client.post("/register", json={
-            "username": "testuser",  # auth_client 已注册此用户
-            "nickname": "重复用户",
-            "password": "Pass@123456",
-            "registration_code": "another-code",
-        })
+        resp = await auth_client.post(
+            "/register",
+            json={
+                "username": "testuser",  # auth_client 已注册此用户
+                "nickname": "重复用户",
+                "password": "Pass@123456",
+                "registration_code": "another-code",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.USERNAME_ALREADY_EXISTS
 
     async def test_register_validation_error(self, db_client: AsyncClient) -> None:
         """验证参数校验失败返回 422"""
-        resp = await db_client.post("/register", json={
-            "username": "",
-            "nickname": "短",
-            "password": "123",  # 少于 6 位
-            "registration_code": "x",
-        })
+        resp = await db_client.post(
+            "/register",
+            json={
+                "username": "",
+                "nickname": "短",
+                "password": "123",  # 少于 6 位
+                "registration_code": "x",
+            },
+        )
         assert resp.status_code == 422
         body = resp.json()
         assert body["code"] == ErrorCode.INVALID_REQUEST
@@ -104,10 +119,13 @@ class TestLogin:
     async def test_login_success(self, auth_client: AsyncClient) -> None:
         """验证登录成功返回 token + 用户"""
         # auth_client fixture 已创建用户, 用相同凭证再次登录
-        resp = await auth_client.post("/login", json={
-            "username": "testuser",
-            "password": "Test@123456",
-        })
+        resp = await auth_client.post(
+            "/login",
+            json={
+                "username": "testuser",
+                "password": "Test@123456",
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
@@ -117,20 +135,26 @@ class TestLogin:
 
     async def test_login_wrong_password(self, db_client: AsyncClient) -> None:
         """验证密码错误返回 401"""
-        resp = await db_client.post("/login", json={
-            "username": "testuser",
-            "password": "wrong-password",
-        })
+        resp = await db_client.post(
+            "/login",
+            json={
+                "username": "testuser",
+                "password": "wrong-password",
+            },
+        )
         assert resp.status_code == 401
         body = resp.json()
         assert body["code"] == ErrorCode.INVALID_CREDENTIALS
 
     async def test_login_nonexistent_user(self, db_client: AsyncClient) -> None:
         """验证不存在的用户返回 401"""
-        resp = await db_client.post("/login", json={
-            "username": "nonexistent",
-            "password": "Pass@123456",
-        })
+        resp = await db_client.post(
+            "/login",
+            json={
+                "username": "nonexistent",
+                "password": "Pass@123456",
+            },
+        )
         assert resp.status_code == 401
 
     async def test_login_disabled_account(self, auth_client: AsyncClient, db_session) -> None:
@@ -143,10 +167,13 @@ class TestLogin:
         user.is_active = False
         await db_session.flush()
 
-        resp = await auth_client.post("/login", json={
-            "username": "testuser",
-            "password": "Test@123456",
-        })
+        resp = await auth_client.post(
+            "/login",
+            json={
+                "username": "testuser",
+                "password": "Test@123456",
+            },
+        )
         assert resp.status_code == 403
         body = resp.json()
         assert body["code"] == ErrorCode.ACCOUNT_DISABLED
@@ -185,49 +212,64 @@ class TestChangePassword:
 
     async def test_change_password_success(self, auth_client: AsyncClient) -> None:
         """验证改密成功"""
-        resp = await auth_client.post("/change-password", json={
-            "old_password": "Test@123456",
-            "new_password": "NewPass@789",
-            "confirm_password": "NewPass@789",
-        })
+        resp = await auth_client.post(
+            "/change-password",
+            json={
+                "old_password": "Test@123456",
+                "new_password": "NewPass@789",
+                "confirm_password": "NewPass@789",
+            },
+        )
         assert resp.status_code == 200
         body = resp.json()
         assert body["code"] == 0
 
         # 用新密码登录验证
-        login_resp = await auth_client.post("/login", json={
-            "username": "testuser",
-            "password": "NewPass@789",
-        })
+        login_resp = await auth_client.post(
+            "/login",
+            json={
+                "username": "testuser",
+                "password": "NewPass@789",
+            },
+        )
         assert login_resp.status_code == 200
 
     async def test_change_password_wrong_old(self, auth_client: AsyncClient) -> None:
         """验证旧密码错误返回 400"""
-        resp = await auth_client.post("/change-password", json={
-            "old_password": "wrong-old",
-            "new_password": "NewPass@789",
-            "confirm_password": "NewPass@789",
-        })
+        resp = await auth_client.post(
+            "/change-password",
+            json={
+                "old_password": "wrong-old",
+                "new_password": "NewPass@789",
+                "confirm_password": "NewPass@789",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.OLD_PASSWORD_INCORRECT
 
     async def test_change_password_mismatch(self, auth_client: AsyncClient) -> None:
         """验证两次密码不一致返回 400"""
-        resp = await auth_client.post("/change-password", json={
-            "old_password": "Test@123456",
-            "new_password": "NewPass@789",
-            "confirm_password": "Different789",
-        })
+        resp = await auth_client.post(
+            "/change-password",
+            json={
+                "old_password": "Test@123456",
+                "new_password": "NewPass@789",
+                "confirm_password": "Different789",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.PASSWORD_MISMATCH
 
     async def test_change_password_unauthorized(self, db_client: AsyncClient) -> None:
         """验证未认证改密返回 401"""
-        resp = await db_client.post("/change-password", json={
-            "old_password": "x",
-            "new_password": "y",
-            "confirm_password": "y",
-        })
+        resp = await db_client.post(
+            "/change-password",
+            json={
+                "old_password": "x",
+                "new_password": "y",
+                "confirm_password": "y",
+            },
+        )
         assert resp.status_code == 401

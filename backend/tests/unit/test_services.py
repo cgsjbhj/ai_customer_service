@@ -11,18 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
-from app.models.registration_code import RegistrationCode
 from app.models.role import Role
 from app.models.user import User
-from app.repositories.registration_code import RegistrationCodeRepository
-from app.repositories.role import RoleRepository
-from app.repositories.user import UserRepository
-from app.schemas.auth import ChangePasswordRequest, RegisterRequest
+from app.schemas.auth import ChangePasswordRequest
 from app.schemas.registration_code import RegistrationCodeCreate
 from app.schemas.role import RoleCreate, RoleUpdate
 from app.schemas.user import UserUpdate
 from app.services import (
-    auth_service,
     password_service,
     registration_code_service,
     role_service,
@@ -30,17 +25,22 @@ from app.services import (
 )
 from app.utils.security import hash_password, verify_password
 
-
 # ── Role Service ─────────────────────────────────────────
+
 
 class TestRoleService:
     """role_service 业务逻辑"""
 
     async def test_create_role_success(self, db_session: AsyncSession) -> None:
         """验证创建角色成功"""
-        role = await role_service.create_role(db_session, RoleCreate(
-            name="测试角色", code="unit-test-role", description="单元测试",
-        ))
+        role = await role_service.create_role(
+            db_session,
+            RoleCreate(
+                name="测试角色",
+                code="unit-test-role",
+                description="单元测试",
+            ),
+        )
         assert role.id > 0
         assert role.name == "测试角色"
         assert role.code == "unit-test-role"
@@ -62,9 +62,14 @@ class TestRoleService:
     async def test_create_admin_role_twice(self, db_session: AsyncSession) -> None:
         """验证创建第二个管理员角色抛 ADMIN_ROLE_EXISTS"""
         with pytest.raises(AppException) as exc:
-            await role_service.create_role(db_session, RoleCreate(
-                name="Admin Dup Test", code="admin-dup", is_admin=True,
-            ))
+            await role_service.create_role(
+                db_session,
+                RoleCreate(
+                    name="Admin Dup Test",
+                    code="admin-dup",
+                    is_admin=True,
+                ),
+            )
         assert exc.value.code == ErrorCode.ADMIN_ROLE_EXISTS
 
     async def test_update_role_name_conflict(self, db_session: AsyncSession) -> None:
@@ -91,6 +96,7 @@ class TestRoleService:
         """验证删除管理员角色抛 ADMIN_ROLE_NOT_DELETABLE"""
         # dev DB 已有 admin 角色, 直接找到它并尝试删除
         from sqlalchemy import select
+
         result = await db_session.execute(select(Role).where(Role.code == "admin"))
         admin = result.scalar_one_or_none()
         if admin is not None:
@@ -99,18 +105,27 @@ class TestRoleService:
             assert exc.value.code == ErrorCode.ADMIN_ROLE_NOT_DELETABLE
         else:
             # 没有 admin 角色则创建后删除
-            role = await role_service.create_role(db_session, RoleCreate(
-                name="管理员", code="admin-del-test", is_admin=True,
-            ))
+            role = await role_service.create_role(
+                db_session,
+                RoleCreate(
+                    name="管理员",
+                    code="admin-del-test",
+                    is_admin=True,
+                ),
+            )
             with pytest.raises(AppException) as exc:
                 await role_service.delete_role(db_session, role.id)
             assert exc.value.code == ErrorCode.ADMIN_ROLE_NOT_DELETABLE
 
     async def test_delete_role_in_use(self, db_session: AsyncSession) -> None:
         """验证删除关联用户的角色抛 IN_USE"""
-        role = await role_service.create_role(db_session, RoleCreate(
-            name="被关联角色", code="in-use-role",
-        ))
+        role = await role_service.create_role(
+            db_session,
+            RoleCreate(
+                name="被关联角色",
+                code="in-use-role",
+            ),
+        )
         # 创建关联用户
         user = User(username="test-in-use", nickname="测试", password_hash=hash_password("x"))
         user.role_id = role.id
@@ -137,34 +152,50 @@ class TestRoleService:
 
 # ── Registration Code Service ────────────────────────────
 
+
 class TestRegistrationCodeService:
     """registration_code_service 业务逻辑"""
 
     async def test_create_code_with_custom(self, db_session: AsyncSession) -> None:
         """验证指定注册码值创建成功"""
-        code = await registration_code_service.create_code(db_session, RegistrationCodeCreate(
-            code="custom-svc-code", quantity=5,
-        ))
+        code = await registration_code_service.create_code(
+            db_session,
+            RegistrationCodeCreate(
+                code="custom-svc-code",
+                quantity=5,
+            ),
+        )
         assert code.code == "custom-svc-code"
         assert code.quantity == 5
 
     async def test_create_code_auto_generate(self, db_session: AsyncSession) -> None:
         """验证自动生成注册码"""
-        code = await registration_code_service.create_code(db_session, RegistrationCodeCreate(
-            quantity=3,
-        ))
+        code = await registration_code_service.create_code(
+            db_session,
+            RegistrationCodeCreate(
+                quantity=3,
+            ),
+        )
         assert len(code.code) > 0
         assert code.quantity == 3
 
     async def test_create_code_duplicate(self, db_session: AsyncSession) -> None:
         """验证重复注册码抛 CODE_DUPLICATE"""
-        await registration_code_service.create_code(db_session, RegistrationCodeCreate(
-            code="dup-svc-code", quantity=1,
-        ))
+        await registration_code_service.create_code(
+            db_session,
+            RegistrationCodeCreate(
+                code="dup-svc-code",
+                quantity=1,
+            ),
+        )
         with pytest.raises(AppException) as exc:
-            await registration_code_service.create_code(db_session, RegistrationCodeCreate(
-                code="dup-svc-code", quantity=1,
-            ))
+            await registration_code_service.create_code(
+                db_session,
+                RegistrationCodeCreate(
+                    code="dup-svc-code",
+                    quantity=1,
+                ),
+            )
         assert exc.value.code == 5101
 
     async def test_delete_code_not_found(self, db_session: AsyncSession) -> None:
@@ -180,15 +211,20 @@ class TestRegistrationCodeService:
 
     async def test_list_codes_filter_by_status(self, db_session: AsyncSession) -> None:
         """验证按状态过滤"""
-        await registration_code_service.create_code(db_session, RegistrationCodeCreate(
-            code="active-filter-code", quantity=5,
-        ))
+        await registration_code_service.create_code(
+            db_session,
+            RegistrationCodeCreate(
+                code="active-filter-code",
+                quantity=5,
+            ),
+        )
         # 过滤可用状态 (status=0)
         items, total = await registration_code_service.list_codes(db_session, 1, 20, code_status=0)
         assert isinstance(items, list)
 
 
 # ── Password Service ─────────────────────────────────────
+
 
 class TestPasswordService:
     """password_service 业务逻辑"""
@@ -201,7 +237,8 @@ class TestPasswordService:
         await db_session.commit()
 
         updated = await password_service.reset_user_password(
-            db_session, user.id,
+            db_session,
+            user.id,
             ChangePasswordRequest(new_password="NewPass1", confirm_password="NewPass1"),
         )
         assert verify_password("NewPass1", updated.password_hash)
@@ -210,7 +247,8 @@ class TestPasswordService:
         """验证两次密码不一致抛 PASSWORD_MISMATCH (无需真实用户)"""
         with pytest.raises(AppException) as exc:
             await password_service.reset_user_password(
-                db_session, 1,
+                db_session,
+                1,
                 ChangePasswordRequest(new_password="NewPass@789", confirm_password="Different789"),
             )
         assert exc.value.code == ErrorCode.PASSWORD_MISMATCH
@@ -219,7 +257,8 @@ class TestPasswordService:
         """验证重置不存在的用户密码抛 NOT_FOUND"""
         with pytest.raises(AppException) as exc:
             await password_service.reset_user_password(
-                db_session, 99999,
+                db_session,
+                99999,
                 ChangePasswordRequest(new_password="NewPass1", confirm_password="NewPass1"),
             )
         assert exc.value.code == ErrorCode.NOT_FOUND
@@ -233,15 +272,19 @@ class TestPasswordService:
 
         with pytest.raises(AppException) as exc:
             await password_service.change_own_password(
-                db_session, user,
+                db_session,
+                user,
                 ChangePasswordRequest(
-                    old_password="WrongOld", new_password="NewPass1", confirm_password="NewPass1",
+                    old_password="WrongOld",
+                    new_password="NewPass1",
+                    confirm_password="NewPass1",
                 ),
             )
         assert exc.value.code == ErrorCode.OLD_PASSWORD_INCORRECT
 
 
 # ── User Service ─────────────────────────────────────────
+
 
 class TestUserService:
     """user_service 业务逻辑"""

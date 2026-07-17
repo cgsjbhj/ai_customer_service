@@ -149,3 +149,4 @@ logger.info("消息")  # 自动 JSON 输出（含 level/timestamp/file_path/loca
 - 新 `.py` 文件必须带项目注释头：包含 `# @Project: GMCustomerService`、`# @File: <文件名>`、`# @Author: 作者名`、`# @Date: <日期>`、`# @Desc: <说明>`
 - 所有函数必须写 Sphinx 风格文档字符串：包含 `:param`、`:type`、`:return`、`:rtype` 标签，参见现有代码
 - 所有函数必须写名类型注解，且必须使用typing包中的类型注解，禁止list、dict、tuple类型注解
+- 字符串格式化只能选择f-format或者join拼接的方式

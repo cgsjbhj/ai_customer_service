@@ -64,18 +64,22 @@ class TestSetUserActive:
     async def test_set_active_success(self, admin_auth_client: AsyncClient, db_session) -> None:
         """验证切换启用状态成功"""
         from uuid import uuid4
+
         from app.models.registration_code import RegistrationCode
 
         reg_code = RegistrationCode(code=f"act-{uuid4().hex[:8]}", quantity=5)
         db_session.add(reg_code)
         await db_session.flush()
 
-        reg_resp = await admin_auth_client.post("/register", json={
-            "username": f"act-user-{uuid4().hex[:6]}",
-            "nickname": "目标用户",
-            "password": "Pass@123456",
-            "registration_code": reg_code.code,
-        })
+        reg_resp = await admin_auth_client.post(
+            "/register",
+            json={
+                "username": f"act-user-{uuid4().hex[:6]}",
+                "nickname": "目标用户",
+                "password": "Pass@123456",
+                "registration_code": reg_code.code,
+            },
+        )
         assert reg_resp.status_code == 200
         uid = reg_resp.json()["data"]["id"]
 
@@ -107,10 +111,13 @@ class TestDeleteUser:
         assert body["data"]["id"] == uid
 
         # 验证被删用户无法登录
-        login_resp = await auth_client.post("/login", json={
-            "username": "testuser",
-            "password": "Test@123456",
-        })
+        login_resp = await auth_client.post(
+            "/login",
+            json={
+                "username": "testuser",
+                "password": "Test@123456",
+            },
+        )
         assert login_resp.status_code == 401
 
     async def test_delete_user_not_found(self, auth_client: AsyncClient) -> None:
@@ -125,6 +132,7 @@ class TestResetPassword:
     async def test_reset_password_by_admin(self, admin_auth_client: AsyncClient, db_session) -> None:
         """验证管理员可重置其他用户密码"""
         from uuid import uuid4
+
         from app.models.registration_code import RegistrationCode
 
         reg_code = RegistrationCode(code=f"rst-pwd-{uuid4().hex[:8]}", quantity=5)
@@ -132,12 +140,15 @@ class TestResetPassword:
         await db_session.flush()
 
         target_name = f"target-{uuid4().hex[:6]}"
-        reg_resp = await admin_auth_client.post("/register", json={
-            "username": target_name,
-            "nickname": "目标用户",
-            "password": "OrigPass123",
-            "registration_code": reg_code.code,
-        })
+        reg_resp = await admin_auth_client.post(
+            "/register",
+            json={
+                "username": target_name,
+                "nickname": "目标用户",
+                "password": "OrigPass123",
+                "registration_code": reg_code.code,
+            },
+        )
         assert reg_resp.status_code == 200
         target_uid = reg_resp.json()["data"]["id"]
 
@@ -153,42 +164,55 @@ class TestResetPassword:
         assert body["code"] == 0
 
         # 用新密码验证可登录
-        login_resp = await admin_auth_client.post("/login", json={
-            "username": target_name,
-            "password": "AdminReset123",
-        })
+        login_resp = await admin_auth_client.post(
+            "/login",
+            json={
+                "username": target_name,
+                "password": "AdminReset123",
+            },
+        )
         assert login_resp.status_code == 200
 
     async def test_reset_password_non_admin(self, auth_client: AsyncClient) -> None:
         """验证非管理员重置其他用户密码返回 403"""
-        resp = await auth_client.post("/users/1/reset-password", json={
-            "new_password": "NewPass123",
-            "confirm_password": "NewPass123",
-        })
+        resp = await auth_client.post(
+            "/users/1/reset-password",
+            json={
+                "new_password": "NewPass123",
+                "confirm_password": "NewPass123",
+            },
+        )
         assert resp.status_code == 403
 
     async def test_reset_password_mismatch(self, admin_auth_client: AsyncClient, db_session) -> None:
         """验证两次密码不一致返回 400"""
         from uuid import uuid4
+
         from app.models.registration_code import RegistrationCode
 
         reg_code = RegistrationCode(code=f"msm-{uuid4().hex[:8]}", quantity=5)
         db_session.add(reg_code)
         await db_session.flush()
 
-        reg_resp = await admin_auth_client.post("/register", json={
-            "username": f"msm-user-{uuid4().hex[:6]}",
-            "nickname": "目标",
-            "password": "Pass123456",
-            "registration_code": reg_code.code,
-        })
+        reg_resp = await admin_auth_client.post(
+            "/register",
+            json={
+                "username": f"msm-user-{uuid4().hex[:6]}",
+                "nickname": "目标",
+                "password": "Pass123456",
+                "registration_code": reg_code.code,
+            },
+        )
         assert reg_resp.status_code == 200
         target_uid = reg_resp.json()["data"]["id"]
 
-        resp = await admin_auth_client.post(f"/users/{target_uid}/reset-password", json={
-            "new_password": "NewPass123",
-            "confirm_password": "Different456",
-        })
+        resp = await admin_auth_client.post(
+            f"/users/{target_uid}/reset-password",
+            json={
+                "new_password": "NewPass123",
+                "confirm_password": "Different456",
+            },
+        )
         assert resp.status_code == 400
         body = resp.json()
         assert body["code"] == ErrorCode.PASSWORD_MISMATCH

@@ -1,0 +1,131 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { decode, encode } from '@msgpack/msgpack'
+import { useChatWs } from '@/composables/useChatWs'
+
+// 捕获最新 WS 实例, 供测试断言发送内容与模拟服务端消息
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let mockWs: any
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+class MockWebSocket {
+  static OPEN = 1
+  static CLOSED = 3
+  readyState = 1
+  binaryType = 'arraybuffer' as BinaryType
+  onopen: ((ev: Event) => void) | null = null
+  onmessage: ((ev: MessageEvent) => void) | null = null
+  onclose: ((ev: CloseEvent) => void) | null = null
+  onerror: ((ev: Event) => void) | null = null
+  sent: Uint8Array[] = []
+  closed = false
+  constructor(public url: string) {
+    mockWs = this
+    setTimeout(() => this.onopen?.(new Event('open')), 0)
+  }
+  send(data: Uint8Array): void {
+    this.sent.push(data)
+  }
+  close(): void {
+    this.closed = true
+    this.readyState = 3
+    this.onclose?.(new CloseEvent('close'))
+  }
+  // 模拟服务端发送 msgpack 帧 (复制独立 ArrayBuffer, 避免 msgpack 池化 buffer 尾部垃圾干扰 decode)
+  receive(msg: Record<string, unknown>): void {
+    const u8 = encode(msg)
+    const ab = new ArrayBuffer(u8.byteLength)
+    new Uint8Array(ab).set(u8)
+    this.onmessage?.({ data: ab } as MessageEvent)
+  }
+}
+
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('useChatWs', () => {
+  beforeEach(() => {
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    vi.stubEnv('VITE_WS_URL', 'ws://test/ws/chat')
+    mockWs = null
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+
+  it('connect 后发送 auth 帧 (含 token 与协议版本)', async () => {
+    const { connect } = useChatWs()
+    connect('tok-123')
+    await flush()
+    expect(mockWs.sent.length).toBe(1)
+    const sent = decode(mockWs.sent[0]) as { type: string; token: string; v: number }
+    expect(sent.type).toBe('auth')
+    expect(sent.token).toBe('tok-123')
+    expect(sent.v).toBe(1)
+  })
+
+  it('收到 auth_ok 后 authenticated=true 并触发 onWelcome', async () => {
+    const onWelcome = vi.fn()
+    const { connect, authenticated } = useChatWs({ onWelcome })
+    connect('tok')
+    await flush()
+    mockWs.receive({ type: 'auth', code: 0, msg: 'ok', data: { welcome: '你好' }, v: 1 })
+    await flush()
+    expect(authenticated.value).toBe(true)
+    expect(onWelcome).toHaveBeenCalledWith('你好', undefined)
+  })
+
+  it('收到 auth 失败 (code!=0) 触发 onAuthFail 并关闭连接', async () => {
+    const onAuthFail = vi.fn()
+    const { connect, authenticated } = useChatWs({ onAuthFail })
+    connect('bad')
+    await flush()
+    mockWs.receive({ type: 'auth', code: 1002, msg: '认证失败', data: null, v: 1 })
+    await flush()
+    expect(onAuthFail).toHaveBeenCalled()
+    expect(authenticated.value).toBe(false)
+  })
+
+  it('sendMessage 发送 message 帧并返回 msg_id', async () => {
+    const { connect, sendMessage } = useChatWs()
+    connect('tok')
+    await flush()
+    mockWs.sent.length = 0
+    const msgId = sendMessage('hello', 'agent1')
+    expect(msgId).toBeTruthy()
+    const sent = decode(mockWs.sent[0]) as { type: string; content: string; agent_id: string; msg_id: string }
+    expect(sent.type).toBe('message')
+    expect(sent.content).toBe('hello')
+    expect(sent.agent_id).toBe('agent1')
+    expect(sent.msg_id).toBe(msgId)
+  })
+
+  it('收到 reply (code=0) 触发 onReply 携带 data (msg_id/session_id)', async () => {
+    const onReply = vi.fn()
+    const { connect, sendMessage } = useChatWs({ onReply })
+    connect('tok')
+    await flush()
+    const msgId = sendMessage('hi')
+    mockWs.receive({
+      type: 'reply', code: 0, msg: 'ok',
+      data: { msg_id: msgId, question: 'hi', answer: 'hey', session_id: 'sid-1' },
+      v: 1,
+    })
+    await flush()
+    expect(onReply).toHaveBeenCalledTimes(1)
+    const reply = onReply.mock.calls[0][0]
+    expect(reply.msg_id).toBe(msgId)
+    expect(reply.answer).toBe('hey')
+    expect(reply.session_id).toBe('sid-1')
+  })
+
+  it('收到 reply 错误 (code!=0) 触发 onError (code, msg, msgId)', async () => {
+    const onError = vi.fn()
+    const { connect, sendMessage } = useChatWs({ onError })
+    connect('tok')
+    await flush()
+    const msgId = sendMessage('hi')
+    mockWs.receive({ type: 'reply', code: 1000, msg: '系统繁忙', data: { msg_id: msgId }, v: 1 })
+    await flush()
+    expect(onError).toHaveBeenCalledWith(1000, '系统繁忙', msgId)
+  })
+})

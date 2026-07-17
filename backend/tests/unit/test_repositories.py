@@ -6,9 +6,7 @@
 # @Date: 2026/7/6
 # @Desc: Repository 层单元测试 (各 repo 关键方法)
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
 from app.models.registration_code import RegistrationCode
 from app.models.role import Role

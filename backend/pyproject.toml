@@ -11,20 +11,25 @@ dependencies = [
     "loguru>=0.7.3",
     "langchain-core>=0.3.0",
     "langchain-openai>=0.3.0",
+    "langchain-text-splitters>=1.1.0",
     "langgraph>=1.2.7",
+    "openpyxl>=3.1.0",
     "passlib[bcrypt]>=1.7.4",
     # passlib 未跟新 bcrypt>=5.0 的 API 变更, 显式锁定
     "bcrypt>=4.1,<5.0",
     "pydantic-settings>=2.14.2",
     "pyjwt>=2.10.0",
+    "qdrant-client>=1.18.0",
     # 上界 <8.0.0: faststream[redis] 全版本要求 redis<8.0.0, 收紧上界以兼容 FastStream RedisBroker
     "redis>=5.0.0,<8.0.0",
     "faststream[redis]>=0.5.0",
     "protobuf>=5.0",
     "grpcio-tools>=1.62.0",
-    "apscheduler>=3.11.0",
     "sqlalchemy[asyncio]>=2.0.51",
     "uvicorn>=0.50.0",
+    "asyncz>=0.15.0",
+    "msgpack>=1.1.0",
+    "httpx>=0.28.1",
 ]
 
 [dependency-groups]

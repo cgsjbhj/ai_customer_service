@@ -6,9 +6,10 @@
 # @Date: 2026/7/9
 # @Desc: 异步任务生产者适配器 - 抽象基类 + FastStream RedisStream 实现 + 工厂函数
 
+import json
 import os
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from faststream.redis import RedisBroker
 from pydantic import BaseModel
@@ -20,7 +21,7 @@ from utils.serializers import serialize_task_message
 
 class TaskPayload(BaseModel):
     """
-    异步任务载荷: 与 TaskMessage 七字段对齐, 经 protobuf 序列化后发布到 Redis Stream
+    异步任务载荷: 与 TaskMessage 八字段对齐, 经 protobuf 序列化后发布到 Redis Stream
 
     :ivar session_id: 会话 ID
     :ivar agent_id: Agent 标识
@@ -29,6 +30,7 @@ class TaskPayload(BaseModel):
     :ivar question: 用户提问内容
     :ivar question_at: 提问发送时间 (毫秒级时间戳)
     :ivar request_id: 请求 ID (贯穿生产者→消息→消费者日志)
+    :ivar callback_url: webhook 回调 URL (外部系统异步取回答; 为空则消费者不回调)
     """
 
     session_id: str
@@ -38,6 +40,7 @@ class TaskPayload(BaseModel):
     question: str
     question_at: int
     request_id: str
+    callback_url: str = ""
 
     @classmethod
     def build(
@@ -49,6 +52,7 @@ class TaskPayload(BaseModel):
         question: str,
         question_at: int,
         request_id: Optional[str] = None,
+        callback_url: Optional[str] = None,
     ) -> "TaskPayload":
         """
         构建任务载荷, 未显式传入 request_id 时从当前上下文 ContextVar 自动注入
@@ -67,6 +71,8 @@ class TaskPayload(BaseModel):
         :type question_at: int
         :param request_id: 请求 ID, 为 None 时取 logger_setup.get_request_id()
         :type request_id: Optional[str]
+        :param callback_url: webhook 回调 URL, 为 None 时置空字符串 (消费者不回调)
+        :type callback_url: Optional[str]
         :return: 填充好的 TaskPayload 实例
         :rtype: TaskPayload
         """
@@ -78,6 +84,7 @@ class TaskPayload(BaseModel):
             question=question,
             question_at=question_at,
             request_id=request_id if request_id is not None else get_request_id(),
+            callback_url=callback_url or "",
         )
 
 
@@ -136,6 +143,19 @@ class RedisStreamProducer(AbstractMessageProducer):
             payload.agent_id,
             payload.question_seq_id,
         )
+
+    async def publish_json(self, payload: Dict[str, Any], stream: Optional[str] = None) -> None:
+        """
+        将字典以 JSON 字符串发布到指定 Stream (供 persist_stream 等内部 JSON 任务复用)
+
+        :param payload: 任务字典
+        :type payload: Dict[str, Any]
+        :param stream: 目标 Stream, None 时用实例初始化的 stream
+        :type stream: Optional[str]
+        """
+        await self.connect()
+        target: str = stream or self._stream
+        await self._broker.publish(json.dumps(payload, ensure_ascii=False), stream=target)
 
 
 def create_producer(broker_type: str = "redis") -> AbstractMessageProducer:

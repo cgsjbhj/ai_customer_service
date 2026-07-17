@@ -8,16 +8,10 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-import asyncio
-
-
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.base import Base
-from app.models.user import User
 from app.models.role import Role
+from app.models.user import User
 from app.repositories.query import ActiveQuery
 
 
@@ -63,10 +57,12 @@ class TestActiveQuerySelect:
     async def test_paginate_uses_select(self) -> None:
         """验证 paginate 使用 select() 即自动过滤已删除"""
         db = MagicMock(spec=AsyncSession)
-        db.execute = AsyncMock(return_value=MagicMock(
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
-            scalar_one=MagicMock(return_value=0),
-        ))
+        db.execute = AsyncMock(
+            return_value=MagicMock(
+                scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
+                scalar_one=MagicMock(return_value=0),
+            )
+        )
         q = ActiveQuery(User, db)
         items, total = await q.paginate(page=1, page_size=20)
         assert items == []

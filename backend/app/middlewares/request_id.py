@@ -22,6 +22,7 @@ def setup_request_id_middleware(app: FastAPI) -> None:
     :return: None
     :rtype: None
     """
+
     @app.middleware("http")
     async def add_request_id(request: Request, call_next):
         request_id = request.headers.get("X-Request-Id", uuid4().hex)

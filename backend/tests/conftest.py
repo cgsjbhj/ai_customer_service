@@ -97,18 +97,24 @@ async def auth_client(db_client: AsyncClient, db_session: AsyncSession) -> Async
     db_session.add(code)
     await db_session.flush()
 
-    reg_resp = await db_client.post("/register", json={
-        "username": _TEST_USERNAME,
-        "nickname": "测试用户",
-        "password": _TEST_PASSWORD,
-        "registration_code": _TEST_REG_CODE,
-    })
+    reg_resp = await db_client.post(
+        "/register",
+        json={
+            "username": _TEST_USERNAME,
+            "nickname": "测试用户",
+            "password": _TEST_PASSWORD,
+            "registration_code": _TEST_REG_CODE,
+        },
+    )
     assert reg_resp.status_code == 200, f"注册失败: {reg_resp.text}"
 
-    login_resp = await db_client.post("/login", json={
-        "username": _TEST_USERNAME,
-        "password": _TEST_PASSWORD,
-    })
+    login_resp = await db_client.post(
+        "/login",
+        json={
+            "username": _TEST_USERNAME,
+            "password": _TEST_PASSWORD,
+        },
+    )
     assert login_resp.status_code == 200, f"登录失败: {login_resp.text}"
     token = login_resp.json()["data"]["access_token"]
 
@@ -126,11 +132,12 @@ async def admin_auth_client(db_client: AsyncClient, db_session: AsyncSession) ->
     :return: 已注入 Authorization header 的 AsyncClient
     :rtype: AsyncClient
     """
+    from uuid import uuid4
+
     from app.models.registration_code import RegistrationCode
     from app.models.role import Role
     from app.repositories.role import RoleRepository
     from app.repositories.user import UserRepository
-    from uuid import uuid4
 
     # 复用已有 admin 角色（dev 库中 seed 脚本可能已创建）
     role_repo = RoleRepository(db_session)
@@ -147,12 +154,15 @@ async def admin_auth_client(db_client: AsyncClient, db_session: AsyncSession) ->
 
     admin_username = f"adminuser-{uuid4().hex[:6]}"
 
-    reg_resp = await db_client.post("/register", json={
-        "username": admin_username,
-        "nickname": "管理员",
-        "password": _TEST_PASSWORD,
-        "registration_code": admin_reg_code,
-    })
+    reg_resp = await db_client.post(
+        "/register",
+        json={
+            "username": admin_username,
+            "nickname": "管理员",
+            "password": _TEST_PASSWORD,
+            "registration_code": admin_reg_code,
+        },
+    )
     assert reg_resp.status_code == 200, f"管理员注册失败: {reg_resp.text}"
 
     repo = UserRepository(db_session)
@@ -161,10 +171,13 @@ async def admin_auth_client(db_client: AsyncClient, db_session: AsyncSession) ->
     admin_user.role_id = admin_role.id
     await db_session.flush()
 
-    login_resp = await db_client.post("/login", json={
-        "username": admin_username,
-        "password": _TEST_PASSWORD,
-    })
+    login_resp = await db_client.post(
+        "/login",
+        json={
+            "username": admin_username,
+            "password": _TEST_PASSWORD,
+        },
+    )
     assert login_resp.status_code == 200, f"管理员登录失败: {login_resp.text}"
     token = login_resp.json()["data"]["access_token"]
 

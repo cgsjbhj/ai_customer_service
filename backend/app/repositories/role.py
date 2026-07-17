@@ -29,9 +29,7 @@ class RoleRepository(BaseRepository[Role]):
         :return: 角色实例, 不存在或已删除则 None
         :rtype: Optional[Role]
         """
-        result = await self.db.execute(
-            self.query.select().where(Role.code == code)
-        )
+        result = await self.db.execute(self.query.select().where(Role.code == code))
         return result.scalar_one_or_none()
 
     async def get_by_name(self, name: str) -> Optional[Role]:
@@ -42,9 +40,7 @@ class RoleRepository(BaseRepository[Role]):
         :return: 角色实例, 不存在或已删除则 None
         :rtype: Optional[Role]
         """
-        result = await self.db.execute(
-            self.query.select().where(Role.name == name)
-        )
+        result = await self.db.execute(self.query.select().where(Role.name == name))
         return result.scalar_one_or_none()
 
     async def get_admin_role(self) -> Optional[Role]:

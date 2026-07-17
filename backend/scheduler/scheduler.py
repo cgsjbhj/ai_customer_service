@@ -1,45 +1,48 @@
 #!/usr/bin/env python
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
-# @File: utils/scheduler.py
+# @File: scheduler/scheduler.py
 # @Author: 金松
 # @Date: 2026/7/10
-# @Desc: APScheduler 调度器配置 — AsyncIOScheduler + RedisJobStore 持久化, 供独立调度进程使用
+# @Desc: Asyncz 调度器配置 — AsyncIOScheduler + RedisStore 持久化, 供独立调度进程使用
 # 用法: 由 scheduler/main.py 导入并调用 run_scheduler() 启动
 
+import asyncio
 import os
 from typing import Optional
 
 import redis as sync_redis
-from apscheduler.executors.asyncio import AsyncIOExecutor
-from apscheduler.jobstores.redis import RedisJobStore
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from asyncz.executors.asyncio import AsyncIOExecutor
+from asyncz.schedulers.asyncio import AsyncIOScheduler
+from asyncz.stores.redis import RedisStore
 
+from scheduler.chat_sync.sync_task import daily_chat_sync
 from utils.constants import DEFAULT_REDIS_URL
 from utils.logger_setup import logger
 
+
 # ──────────────────────────────────────────────
-# Job Store — 复用 Redis，持久化 + 分布式互斥
+# Store — 复用 Redis，持久化 + 分布式互斥
 # ──────────────────────────────────────────────
-def _create_jobstore(redis_url: Optional[str] = None) -> RedisJobStore:
+def _create_store(redis_url: Optional[str] = None) -> RedisStore:
     """
-    创建 RedisJobStore 实例
+    创建 RedisStore 实例
 
     :param redis_url: Redis 连接 URL, 默认从环境变量 FASTSTREAM_REDIS_URL 或常量中读取
-    :return: RedisJobStore 实例
-    :rtype: RedisJobStore
+    :return: RedisStore 实例
+    :rtype: RedisStore
     """
     url = redis_url or os.getenv("FASTSTREAM_REDIS_URL", DEFAULT_REDIS_URL)
-    # 使用 sync redis 解析连接 URL，提取 host/port/db/password
+    # 使用 sync redis 解析连接 URL，提取 host/port/database/password
     conn_kwargs = sync_redis.from_url(url).connection_pool.connection_kwargs
-    return RedisJobStore(
+    return RedisStore(
         host=conn_kwargs.get("host", "127.0.0.1"),
         port=conn_kwargs.get("port", 6379),
-        db=conn_kwargs.get("db", 0),
+        database=conn_kwargs.get("db", 0),
         password=conn_kwargs.get("password"),
         ssl=conn_kwargs.get("ssl", False),
-        jobs_key="scheduler:jobs",
-        run_times_key="scheduler:run_times",
+        tasks_key="asyncz:tasks",
+        run_times_key="asyncz:run_times",
     )
 
 
@@ -54,20 +57,20 @@ def create_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
     :return: 已配置的调度器实例
     :rtype: AsyncIOScheduler
     """
-    jobstore = _create_jobstore(redis_url)
+    store = _create_store(redis_url)
     executors = {
         "default": AsyncIOExecutor(),
     }
-    job_defaults = {
-        "coalesce": True,       # 多个遗漏的调度合并为一次执行
-        "max_instances": 1,     # 同一任务不并发执行（分布式场景保证互斥）
-        "misfire_grace_time": 300,  # 遗漏执行在 5 分钟内允许补跑
+    task_defaults = {
+        "coalesce": True,  # 多个遗漏的调度合并为一次执行
+        "max_instances": 1,  # 同一任务不并发执行（分布式场景保证互斥）
+        "mistrigger_grace_time": 300,  # 遗漏执行在 5 分钟内允许补跑
     }
 
     scheduler = AsyncIOScheduler(
-        jobstores={"default": jobstore},
+        stores={"default": store},
         executors=executors,
-        job_defaults=job_defaults,
+        task_defaults=task_defaults,
         timezone="Asia/Shanghai",
     )
 
@@ -78,17 +81,10 @@ def create_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
 # 固定后台维护任务注册
 # ──────────────────────────────────────────────
 # 在此处按 cron 表达式注册所有定时任务。
-# 使用 scheduler.add_job(...) 而非装饰器，便于 RedisJobStore 持久化。
+# 使用 scheduler.add_task(...) 而非装饰器，便于 RedisStore 持久化。
 # 首次注册后任务信息存储在 Redis 中，重启自动恢复。
 
-_REGISTERED = False
-
-
-async def _sample_task() -> None:
-    """
-    示例任务：打印日志（可替换为真实维护任务）
-    """
-    logger.info("定时任务触发 _sample_task")
+_state: dict = {"registered": False}
 
 
 def register_tasks(scheduler: AsyncIOScheduler) -> None:
@@ -98,33 +94,23 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
 
     :param scheduler: AsyncIOScheduler 实例
     """
-    global _REGISTERED  # noqa: PLW0603
-    if _REGISTERED:
+    if _state["registered"]:
         logger.debug("定时任务已注册, 跳过重复注册")
         return
 
-    # ── 示例：每分钟执行一次（仅用于验证） ──
-    scheduler.add_job(
-        _sample_task,
+    # ── 每日凌晨 1:00 采集企微群聊记录 ──
+    scheduler.add_task(
+        daily_chat_sync,
         trigger="cron",
-        minute="*",
-        id="sample_task",
+        hour="1",
+        minute="0",
+        id="daily_chat_sync",
         replace_existing=True,
-        name="示例定时任务-每分钟执行",
+        name="每日企微群聊记录采集",
     )
 
-    # ── 在此处添加更多固定维护任务 ──
-    # scheduler.add_job(
-    #     your_async_func,
-    #     trigger="cron",
-    #     hour="3",               # 每天凌晨 3 点
-    #     id="clean_expired_sessions",
-    #     replace_existing=True,
-    #     name="清理过期会话",
-    # )
-
-    _REGISTERED = True
-    logger.info("定时任务注册完成, jobstore=RedisJobStore")
+    _state["registered"] = True
+    logger.info("定时任务注册完成, store=RedisStore")
 
 
 # ──────────────────────────────────────────────
@@ -136,14 +122,12 @@ async def run_scheduler(redis_url: Optional[str] = None) -> None:
 
     :param redis_url: Redis 连接 URL，默认从环境变量或常量读取
     """
-    import asyncio
-
     scheduler = create_scheduler(redis_url)
     register_tasks(scheduler)
 
     url_display = redis_url or os.getenv("FASTSTREAM_REDIS_URL", DEFAULT_REDIS_URL)
     safe_url = url_display.replace(":foobared@", ":****@") if ":foobared@" in url_display else url_display
-    logger.info(f"调度器启动完成: jobstore=RedisJobStore url={safe_url} timezone=Asia/Shanghai")
+    logger.info(f"调度器启动完成: store=RedisStore url={safe_url} timezone=Asia/Shanghai")
 
     scheduler.start()
 

@@ -33,6 +33,13 @@ const router = createRouter({
           name: 'home',
           component: () => import('@/views/HomeView.vue'),
         },
+        // 企微群聊记录
+        {
+          path: 'chat-records',
+          name: 'chat-records',
+          meta: { title: '群聊记录' },
+          component: () => import('@/views/chat-records/ChatRecordView.vue'),
+        },
         // 系统中心
         {
           path: 'users',
@@ -69,7 +76,13 @@ const router = createRouter({
           path: 'knowledge',
           name: 'knowledge',
           meta: { title: '已入库知识' },
-          component: Placeholder,
+          component: () => import('@/views/knowledge/KnowledgeView.vue'),
+        },
+        {
+          path: 'wecom-users',
+          name: 'wecom-users',
+          meta: { title: '外部用户' },
+          component: () => import('@/views/wecom-users/WecomUserView.vue'),
         },
         // 租户洞察
         {

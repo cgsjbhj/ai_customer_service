@@ -13,4 +13,5 @@ message TaskMessage {
   string question = 5;         // 用户提问内容
   int64 question_at = 6;       // 提问发送时间 (毫秒级时间戳)
   string request_id = 7;       // 请求 ID (贯穿生产者→消息→消费者日志)
+  string callback_url = 8;     // webhook 回调 URL (外部系统异步取回答; 消费者补全后 POST 回调, 为空则不回调)
 }

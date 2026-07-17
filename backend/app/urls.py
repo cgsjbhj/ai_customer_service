@@ -9,7 +9,7 @@
 from fastapi import Depends, FastAPI
 
 from app.api.deps import get_current_user
-from app.api.endpoints import auth, health
+from app.api.endpoints import auth, chat_ws, health
 
 # 业务路由（不含 auth，由 api_router 承载并受全局认证保护）
 from app.api.router import router as api_router
@@ -33,6 +33,9 @@ def register_urls(app: FastAPI) -> None:
     # 认证 (免认证 — login/register 无需登录)
     # /me /change-password 等需认证的路由在各自 handler 内部使用 Depends(get_current_user)
     app.include_router(auth.router)
+
+    # 对话 WebSocket (免全局认证 — 鉴权在 msgpack 消息体内完成, 见 chat_ws 鉴权状态机)
+    app.include_router(chat_ws.router)
 
     # 业务路由 (全局认证 — 除 auth 外所有端点必须先登录)
     app.include_router(api_router, dependencies=[Depends(get_current_user)])

@@ -29,7 +29,8 @@
     "playwright": {
       "command": "/Users/jiso/.nvm/versions/node/v24.14.1/bin/node",
       "args": [
-        "/Users/jiso/.nvm/versions/node/v24.14.1/bin/playwright-mcp"
+        "/Users/jiso/.nvm/versions/node/v24.14.1/bin/playwright-mcp",
+        "--headless"
       ]
     }
   }

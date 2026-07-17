@@ -16,7 +16,7 @@ def serialize_task_message(payload: Dict[str, Any]) -> bytes:
     将任务字段字典序列化为 TaskMessage 的 protobuf 字节串
 
     :param payload: 任务字段字典, 需包含 session_id / agent_id / user_id / question_seq_id /
-                    question / question_at / request_id
+                    question / question_at / request_id / callback_url
     :type payload: Dict[str, Any]
     :return: protobuf 序列化后的字节串, 可直接作为 Redis Stream 消息体发布
     :rtype: bytes
@@ -29,6 +29,7 @@ def serialize_task_message(payload: Dict[str, Any]) -> bytes:
         question=str(payload.get("question", "")),
         question_at=int(payload.get("question_at", 0)),
         request_id=str(payload.get("request_id", "")),
+        callback_url=str(payload.get("callback_url", "")),
     )
     return msg.SerializeToString()
 

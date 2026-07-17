@@ -8,7 +8,7 @@
 
 from typing import List, Optional, Tuple
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.registration_code import RegistrationCode, RegistrationCodeStatus
@@ -29,9 +29,7 @@ class RegistrationCodeRepository(BaseRepository[RegistrationCode]):
         :return: 注册码实例, 不存在或已删除则 None
         :rtype: Optional[RegistrationCode]
         """
-        result = await self.db.execute(
-            self.query.select().where(RegistrationCode.code == code)
-        )
+        result = await self.db.execute(self.query.select().where(RegistrationCode.code == code))
         return result.scalar_one_or_none()
 
     async def get_by_code_for_update(self, code: str) -> Optional[RegistrationCode]:
@@ -70,11 +68,7 @@ class RegistrationCodeRepository(BaseRepository[RegistrationCode]):
             stmt = stmt.where(RegistrationCode.status == status)
             count_stmt = count_stmt.where(RegistrationCode.status == status)
         total = (await self.db.execute(count_stmt)).scalar_one()
-        stmt = (
-            stmt.order_by(RegistrationCode.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
+        stmt = stmt.order_by(RegistrationCode.id.desc()).offset((page - 1) * page_size).limit(page_size)
         items = list((await self.db.execute(stmt)).scalars().all())
         return items, total
 

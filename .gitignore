@@ -60,6 +60,7 @@ reasonix.toml
 .playwright-mcp
 .vite
 test-results/
+playwright-report/
 uploads/
 .reasonix.toml
 .claude/worktrees

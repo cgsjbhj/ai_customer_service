@@ -9,7 +9,9 @@ test.describe("Auth Flow", () => {
 
     // 提交空表单应显示校验提示
     await page.getByRole("button", { name: /登录/i }).click();
-    await expect(page.locator(".n-form-item-feedback__line")).toBeVisible();
+    // 空表单提交后,用户名 + 密码两个字段都应显示校验错误
+    // (Naive UI 的 placeholder 文案与校验提示重复,故按校验反馈元素计数断言)
+    await expect(page.locator(".n-form-item-feedback__line")).toHaveCount(2);
   });
 
   test("should redirect to login when accessing protected route without token", async ({ page }) => {

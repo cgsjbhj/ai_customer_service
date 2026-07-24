@@ -1,0 +1,483 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: fetcher.py
+# @Author: 金松
+# @Date: 2026/7/13
+# @Desc: 采集编排入口
+#        主循环：从 last_seq 递增拉取 → 解密 → 提取 roomid → 验证群成员 → 过滤消息
+#        内置 500ms 分批间隔满足 2000 次/分钟限频
+
+import asyncio
+from collections import defaultdict
+from datetime import date
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.repositories.wecom_user import WecomExternalUserRepository, map_user_type
+from scheduler.chat_sync.decryptor import MessageDecryptor
+from scheduler.chat_sync.sdk_wrapper import SDKManager
+from scheduler.chat_sync.wework_api import WeworkAPI
+from utils.logger_setup import logger
+
+# 限频控制
+_BATCH_INTERVAL_SEC = 0.5  # 500ms
+_BATCH_SIZE = 500
+
+
+class ChatFetcher:
+    """
+    聊天记录采集编排器
+
+    流程：
+    1. 从 CollectionTrackerRepository 获取 last_seq（或 0）
+    2. 循环调 SDKManager.GetChatData(seq, 500) 增量拉取
+    3. 解密 + 构建 roomid 集合
+    4. 对新 roomid 调外部群详情 API 验证成员身份
+    5. 过滤出 jiedanzhuli6 所在群的 text/image 消息
+    6. 按日期分组返回
+
+    注意：fetcher 只负责采集和验证，不负责持久化
+    """
+
+    def __init__(
+        self,
+        sdk: SDKManager,
+        decryptor: MessageDecryptor,
+        api: WeworkAPI,
+        target_userid: str,
+        session: Optional[AsyncSession] = None,
+        batch_size: int = _BATCH_SIZE,
+        batch_interval: float = _BATCH_INTERVAL_SEC,
+    ) -> None:
+        """
+        :param sdk: 已初始化的 SDKManager 实例
+        :param decryptor: 消息解密器
+        :param api: 企微 REST API 客户端
+        :param target_userid: 目标用户 userid (当前: jiedanzhuli6)
+        :param session: 数据库 session（可选，注入后用于发送者查表补录）
+        :param batch_size: 每批拉取消息数 (默认 500)
+        :param batch_interval: 两批次间隔秒数 (默认 0.5)
+        """
+        self._sdk = sdk
+        self._decryptor = decryptor
+        self._api = api
+        self._target_userid = target_userid
+        self._batch_size = batch_size
+        self._batch_interval = batch_interval
+
+        # 外部用户 Repository（用于发送者查表补录）
+        self._user_repo: Optional[WecomExternalUserRepository] = None
+        if session is not None:
+            self._user_repo = WecomExternalUserRepository(session)
+
+        # 缓冲
+        self._known_roomids: Set[str] = set()
+        """已验证包含 target_userid 的群 roomid 集合"""
+        self._room_name_map: Dict[str, str] = {}
+        """roomid → room_name 映射"""
+        self._room_detail_cache: Dict[str, Dict] = {}
+        """roomid → get_group_detail 结果缓存，同批次内复用"""
+
+    # ── 公开入口 ───────────────────────────────────────
+
+    async def fetch_day(
+        self,
+        last_seq: int,
+        collect_targets: Optional[List[date]] = None,
+    ) -> Tuple[Dict[date, List[Dict[str, Any]]], int]:
+        """
+        采集入口：按 seq 拉取全部新消息，按日期+群过滤后分组返回
+
+        :param last_seq: 起始 seq（0 表示全量拉取，仅首次）
+        :param collect_targets: 目标日期列表（如前一天）；若为 None 则由消息本身的 msgtime 自决定
+        :return: (messages_by_date, latest_seq) — date → 格式化消息列表, 本次拉取的最大 seq
+        :rtype: Tuple[Dict[date, List[Dict[str, Any]]], int]
+        """
+        logger.info(f"开始采集: last_seq={last_seq}, target_dates={collect_targets}")
+
+        all_decrypted: List[Dict[str, Any]] = []
+        seq = last_seq
+        has_more = True
+        batch_no = 0
+
+        while has_more:
+            batch_no += 1
+            logger.info(f"批次 {batch_no}: seq={seq}")
+
+            raw_data = self._fetch_raw(seq)
+            if not raw_data:
+                break
+
+            new_seq = seq
+
+            # 解密本批数据
+            for item in raw_data:
+                msg = self._decryptor.decrypt_raw_item(item)
+                if msg is None:
+                    continue
+                all_decrypted.append(msg)
+
+                item_seq = item.get("seq", 0)
+                if isinstance(item_seq, int) and item_seq > new_seq:
+                    new_seq = item_seq
+
+            # 检查是否有更多数据
+            has_more = len(raw_data) >= self._batch_size
+
+            # 本批处理完成，更新 seq 并等待
+            if new_seq > seq:
+                seq = new_seq
+            else:
+                # seq 未前进说明无新数据
+                has_more = False
+
+            if has_more and self._batch_interval > 0:
+                await asyncio.sleep(self._batch_interval)
+
+        if not all_decrypted:
+            logger.info("无新消息")
+            return {}, seq
+
+        logger.info(f"解密完成: {len(all_decrypted)} 条消息")
+
+        # 构建已知群集合
+        await self._ensure_known_rooms(all_decrypted)
+
+        # 发送者查表补录（解析 from_user → (name, user_type) 映射）
+        sender_map = await self._resolve_senders(all_decrypted)
+
+        # 按日期分组过滤
+        result = self._group_by_date(all_decrypted, sender_map, collect_targets)
+
+        return result, seq
+
+    # ── 拉取 ──────────────────────────────────────────
+
+    def _fetch_raw(self, seq: int) -> List[Dict[str, Any]]:
+        """
+        调用 SDKManager.GetChatData 拉取一批原始消息
+
+        :param seq: 起始 seq
+        :return: 原始消息列表
+        :rtype: List[Dict[str, Any]]
+        """
+        try:
+            logger.info(f"拉取消息: seq={seq}, limit={self._batch_size}")
+            raw_result = self._sdk.get_chat_data(seq=seq, limit=self._batch_size)
+            logger.info(f"拉取完成: seq={seq}, count={raw_result}")
+        except Exception:
+            logger.exception(f"拉取消息失败: seq={seq}")
+            return []
+        return raw_result.get("chatdata", [])
+
+    # ── 群验证 ─────────────────────────────────────────
+
+    async def _ensure_known_rooms(self, msgs: List[Dict[str, Any]]) -> None:
+        """
+        从未验证的 roomid 中找出包含 target_userid 的群
+        即调用外部群详情 API 检查 member_list
+
+        :param msgs: 解密后的消息列表
+        :return: None
+        """
+        # 收集所有出现的 roomid
+        all_roomids: Set[str] = set()
+        for msg in msgs:
+            roomid = msg.get("roomid", "")
+            if roomid:
+                all_roomids.add(roomid)
+
+        # 过滤出未验证过的
+        new_roomids = all_roomids - self._known_roomids
+        if not new_roomids:
+            return
+
+        logger.info(f"发现 {len(new_roomids)} 个新 roomid，正在验证成员身份")
+        prev_count = len(self._known_roomids)
+
+        for roomid in new_roomids:
+            try:
+                group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
+                # 检查 member_list 中是否有 target_userid
+                members = group_detail.get("member_list", [])
+                userids = [m.get("userid", "") for m in members]
+
+                if self._target_userid in userids:
+                    self._known_roomids.add(roomid)
+                    room_name = group_detail.get("name", "") or ""
+                    if room_name:
+                        self._room_name_map[roomid] = room_name
+                    logger.info(f"群 {roomid} ({room_name}) 已验证: 包含 {self._target_userid}")
+                else:
+                    logger.info(f"群 {roomid} 不包含 {self._target_userid}，跳过")
+            except Exception:
+                logger.warning(f"验证群 {roomid} 失败，跳过")
+
+            # API 限频：每个请求间隔至少 50ms (300ms 绰绰有余)
+            await asyncio.sleep(0.3)
+
+        logger.info(
+            f"群验证完成: 本次通过 {len(self._known_roomids) - prev_count} 个, 已知累计 {len(self._known_roomids)} 个"
+        )
+
+    # ── 发送者解析（查表 + 补录） ──────────────────────────
+
+    async def _resolve_senders(self, msgs: List[Dict[str, Any]]) -> Dict[str, Tuple[str, int]]:
+        """
+        批量解析发送者身份
+
+        收集本批次所有 from_user，批量查表；
+        未命中的按 roomid 分组，逐 roomid 调 get_group_detail 整群补录；
+        仍找不到的兜底插占位记录。
+        同 roomid 只调一次 get_group_detail（缓存复用）。
+
+        :param msgs: 解密后的消息列表
+        :type msgs: List[Dict[str, Any]]
+        :return: wx_user_id → (name, user_type) 映射
+        :rtype: Dict[str, Tuple[str, int]]
+        """
+        if self._user_repo is None:
+            logger.warning("未注入数据库 session，跳过发送者解析")
+            return {}
+
+        # 收集本批次所有 from
+        from_userids: Set[str] = set()
+        for msg in msgs:
+            uid = msg["from"]
+            if uid:
+                from_userids.add(uid)
+
+        if not from_userids:
+            return {}
+
+        logger.info(f"正在解析 {len(from_userids)} 个发送者身份")
+
+        # 批量查表
+        existing_map = await self._user_repo.batch_get_by_wx_user_ids(list(from_userids))
+        result_map: Dict[str, Tuple[str, int]] = {}
+
+        # 填充命中表记录的
+        for uid, record in existing_map.items():
+            result_map[uid] = (record.name, record.user_type)
+
+        # 未命中的 userid，按 roomid 分组
+        missed_userids = from_userids - set(existing_map.keys())
+        if not missed_userids:
+            return result_map
+
+        # 按 roomid 分组统计未命中
+        roomid_missed: Dict[str, Set[str]] = defaultdict(set)
+        for msg in msgs:
+            uid = msg["from"]
+            roomid = msg.get("roomid", "")
+            if uid in missed_userids and roomid:
+                roomid_missed[roomid].add(uid)
+
+        # 逐 roomid 调 get_group_detail 补录
+        for roomid, uids in roomid_missed.items():
+            group_name = self._room_name_map.get(roomid, "")
+
+            try:
+                # 优先从缓存获取群详情
+                if roomid in self._room_detail_cache:
+                    group_detail = self._room_detail_cache[roomid]
+                else:
+                    group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
+                    self._room_detail_cache[roomid] = group_detail
+                    await asyncio.sleep(0.3)
+
+                members = group_detail.get("member_list", [])
+                detail_group_name = group_detail.get("name", "") or group_name or ""
+                if detail_group_name and not group_name:
+                    self._room_name_map[roomid] = detail_group_name
+
+                # 整群未入库成员批量入库（入表结果不用来构建 result_map，
+                # 后续直接用 get_group_detail 的 member_list 最新名称覆盖）
+                await self._user_repo.bulk_upsert_from_group(
+                    roomid=roomid,
+                    group_name=detail_group_name,
+                    members=members,
+                    target_userid=self._target_userid,
+                )
+
+                # 用 get_group_detail 的 member_list 最新名称覆盖 result_map
+                # 使该 room 中所有发送者的名称都来自企微 API，而非可能过期的 DB 记录
+                for member in members:
+                    member_uid = member.get("userid", "")
+                    if member_uid in from_userids:
+                        member_name = member.get("name", "") or member_uid
+                        result_map[member_uid] = (
+                            member_name,
+                            map_user_type(member_uid, member, self._target_userid),
+                        )
+
+                # 不在 member_list 中的发送者（已退群等），兜底
+                missed_in_room = uids - {m.get("userid", "") for m in members}
+                for uid in missed_in_room:
+                    placeholder = await self._user_repo.ensure_placeholder(uid)
+                    result_map[uid] = (placeholder.name, placeholder.user_type)
+
+            except Exception:
+                logger.warning(f"解析 roomid={roomid} 发送者失败，跳过补录")
+                for uid in uids:
+                    result_map[uid] = (uid, 4)
+
+        logger.info(f"发送者解析完成: 共 {len(result_map)} 个")
+        return result_map
+
+    # ── 全量成员同步 ────────────────────────────────────
+
+    async def sync_all_known_members(self) -> None:
+        """
+        全量同步已知群的所有成员到 wecom_external_users 表
+
+        遍历所有已验证群（_known_roomids），对每个 roomid 从缓存或
+        调用 get_group_detail 获取群详情的 member_list，调用
+        bulk_upsert_from_group(update_existing=True) 写入。
+        已存在记录同步更新 name/user_type/group_name（group_id 不更新）。
+
+        限频 300ms，单群同步失败不中断整体流程。
+
+        :return: None
+        :rtype: None
+        """
+        if self._user_repo is None:
+            logger.warning("未注入数据库 session，跳过全量成员同步")
+            return
+
+        if not self._api.is_configured:
+            logger.info("企微 API 未配置，跳过全量成员同步")
+            return
+
+        if not self._known_roomids:
+            logger.info("无已知群，跳过全量成员同步")
+            return
+
+        logger.info(f"开始全量成员同步: {len(self._known_roomids)} 个群")
+
+        synced_count = 0
+        for roomid in sorted(self._known_roomids):
+            try:
+                # 优先从缓存获取群详情
+                if roomid in self._room_detail_cache:
+                    group_detail = self._room_detail_cache[roomid]
+                else:
+                    group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
+                    self._room_detail_cache[roomid] = group_detail
+
+                members = group_detail.get("member_list", [])
+                if not members:
+                    logger.debug(f"群 {roomid} member_list 为空，跳过")
+                    continue
+
+                group_name = group_detail.get("name", "") or self._room_name_map.get(roomid, "")
+                if group_name and roomid not in self._room_name_map:
+                    self._room_name_map[roomid] = group_name
+
+                await self._user_repo.bulk_upsert_from_group(
+                    roomid=roomid,
+                    group_name=group_name,
+                    members=members,
+                    target_userid=self._target_userid,
+                    update_existing=True,
+                )
+                synced_count += 1
+
+            except Exception:
+                logger.warning(f"同步群 {roomid} 成员失败，跳过")
+
+            # API 限频
+            await asyncio.sleep(0.3)
+
+        logger.info(f"全量成员同步完成: 成功 {synced_count}/{len(self._known_roomids)} 个群")
+
+    # ── 分组过滤 ───────────────────────────────────────
+
+    def _group_by_date(
+        self,
+        msgs: List[Dict[str, Any]],
+        sender_map: Optional[Dict[str, Tuple[str, int]]] = None,
+        collect_targets: Optional[List[date]] = None,
+    ) -> Dict[date, List[Dict[str, Any]]]:
+        """
+        将消息按日期分组，并过滤：
+        - 仅保留已知群的消息
+        - 仅保留 text/image 消息类型
+        - 若指定日期，仅保留目标日期的消息
+
+        同时根据 sender_map 改写消息体：
+        - `from` = 用户名称（映射命中时），userid 原值（未命中时）
+        - `sender_type` = 整数 1/2/3/4（映射命中时），4（未知/缺失时）
+        - `from_user` 保留原始 userid
+
+        :param msgs: 解密后的消息列表
+        :type msgs: List[Dict[str, Any]]
+        :param sender_map: wx_user_id → (name, user_type) 映射
+        :type sender_map: Optional[Dict[str, Tuple[str, int]]]
+        :param collect_targets: 目标日期列表
+        :type collect_targets: Optional[List[date]]
+        :return: date → 格式化消息列表
+        :rtype: Dict[date, List[Dict[str, Any]]]
+        """
+        grouped: Dict[date, List[Dict[str, Any]]] = defaultdict(list)
+        discard = {"unknown_room": 0, "invalid_msgtype": 0, "parse_fail": 0, "not_in_target": 0}
+
+        for msg in msgs:
+            roomid = msg.get("roomid", "")
+            if roomid not in self._known_roomids:
+                discard["unknown_room"] += 1
+                logger.debug(f"丢弃消息: roomid={roomid} 不在已知群中")
+                continue
+
+            msgtype = msg.get("msgtype", "")
+            if msgtype not in MessageDecryptor.ALLOWED_MSGTYPES:
+                discard["invalid_msgtype"] += 1
+                logger.debug(f"丢弃消息: roomid={roomid}, msgtype={msgtype} 不允许")
+                continue
+
+            # 按 msgtime 转日历日期（企微返回的 msgtime 是毫秒级时间戳）
+            msgtime = msg.get("msgtime", 0)
+            try:
+                msg_date = date.fromtimestamp(msgtime / 1000)
+            except (OSError, ValueError):
+                discard["parse_fail"] += 1
+                logger.debug(f"丢弃消息: roomid={roomid}, msgtime={msg.get('msgtime', 0)} 解析失败")
+                continue
+
+            if collect_targets and msg_date not in collect_targets:
+                discard["not_in_target"] += 1
+                logger.debug(f"丢弃消息: roomid={roomid}, msg_date={msg_date} 不在目标日期中")
+                continue
+
+            formatted = MessageDecryptor._format(msg)
+            if formatted:
+                formatted["room_name"] = self._room_name_map.get(roomid, "")
+                from_user: str = formatted["from_user"]
+
+                # 发送者类型标记（整数 1/2/3/4）+ from_user_name 填充
+                if from_user == self._target_userid:
+                    # 机器人优先判定
+                    formatted["sender_type"] = 1
+                    formatted["from_user_name"] = (
+                        sender_map[from_user][0] if sender_map and from_user in sender_map
+                        else self._target_userid
+                    )
+                elif sender_map and from_user in sender_map:
+                    name, user_type = sender_map[from_user]
+                    formatted["sender_type"] = user_type
+                    formatted["from_user_name"] = name
+                else:
+                    # 映射缺失（极端情况）
+                    formatted["sender_type"] = 4
+                    formatted["from_user_name"] = from_user if from_user else ""
+
+                grouped[msg_date].append(formatted)
+
+        total = len(msgs)
+        filtered = sum(len(v) for v in grouped.values())
+        if total > 0:
+            logger.info(f"_group_by_date: total={total}, filtered={filtered}, discard={dict(discard)}")
+
+        return dict(grouped)

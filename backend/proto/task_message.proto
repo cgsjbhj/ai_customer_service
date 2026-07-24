@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+// GMCustomerService 异步任务消息定义
+// TaskMessage: 生产者(适配器)发布到 Redis Stream, 由独立消费者进程消费并调用 LLM 的任务载体。
+package gmcs;
+
+// 一次问答任务, 字段与 utils.producer.TaskPayload 及 messages_json 中的提问部分对齐
+message TaskMessage {
+  string session_id = 1;       // 会话 ID
+  string agent_id = 2;         // Agent 标识
+  int64 user_id = 3;           // 用户 ID
+  int64 question_seq_id = 4;   // 提问序号 (会话内自增, Redis INCR)
+  string question = 5;         // 用户提问内容
+  int64 question_at = 6;       // 提问发送时间 (毫秒级时间戳)
+  string request_id = 7;       // 请求 ID (贯穿生产者→消息→消费者日志)
+  string callback_url = 8;     // webhook 回调 URL (外部系统异步取回答; 消费者补全后 POST 回调, 为空则不回调)
+}

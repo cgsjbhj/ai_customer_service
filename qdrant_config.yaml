@@ -1,0 +1,12 @@
+# Qdrant 服务配置
+service:
+  # 管理员 API 密钥 – 拥有完整读写和管理权限
+  api_key: "1b379add1df5e1f7910b321da28c7b35860c400f3c8ba9f1db387b20e2adab15"
+  
+  # 只读 API 密钥 – 仅允许查询、搜索操作
+  read_only_api_key: "688e03e21b6012703656301bd44ae6f8dae69601a268ebb2c268255659704553"
+
+# 存储配置（可根据需要调整）
+storage:
+  # 数据存储路径（容器内为 /qdrant/storage）
+  storage_path: /qdrant/storage

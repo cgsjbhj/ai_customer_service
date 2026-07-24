@@ -1,0 +1,27 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: utils/constants.py
+# @Author: 金松
+# @Date: 2026/7/10
+# @Desc: 后端公用常量池 — 与业务无关的中间件/队列/缓存常量, 供 utils 子模块及消费者入口共享
+
+# ──────────────────────────────────────────────
+# Redis Stream 任务队列
+# ──────────────────────────────────────────────
+# 与生产者/消费者约定的 Stream 名称
+TASK_STREAM: str = "task_stream"
+
+# 消费者组名称 (XGROUP CREATE 时使用)
+CONSUMER_GROUP: str = "gm-workers"
+
+# 知识库导入 Stream (独立 stream, 独立消费者组)
+KNOWLEDGE_IMPORT_STREAM: str = "knowledge_import_stream"
+KNOWLEDGE_IMPORT_GROUP: str = "knowledge-importers"
+
+# 对话消息持久化 Stream (WS 第3条+消息异步追加, 独立 stream + 消费者组)
+PERSIST_STREAM: str = "persist_stream"
+PERSIST_GROUP: str = "gm-persisters"
+
+# FastStream Redis 连接 URL 默认值 (环境变量 FASTSTREAM_REDIS_URL 优先级更高)
+DEFAULT_REDIS_URL: str = "redis://:foobared@127.0.0.1:6379/1"

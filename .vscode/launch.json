@@ -1,0 +1,81 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            // 走 app/main.py 的 __main__ 块, host/port/reload 由 settings 驱动
+            // 调试器(debugpy)附加时 __main__ 会自动关闭 reload, 保证断点生效
+            "name": "FastAPI: app.main (debug)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "app.main",
+            "cwd": "${workspaceFolder}/backend",
+            "env": {
+                "APP_ENV": "development"
+            },
+            "python": "${workspaceFolder}/backend/.venv/bin/python",
+            "justMyCode": true
+        },
+        {
+            // 运行 scheduler/main.py 的 main() 块, Asyncz 自动连接 Redis + 定时执行维护任务
+            // 调试器附加时可断点设在 utils/scheduler.py 中的任务回调函数里
+            "name": "Scheduler: scheduler (定时任务)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "scheduler.main",
+            "cwd": "${workspaceFolder}/backend",
+            "env": {
+                "APP_ENV": "development"
+            },
+            "python": "${workspaceFolder}/backend/.venv/bin/python",
+            "justMyCode": true
+        },
+        {
+            // 运行 consumer/main.py 的 main() 块, FastStream 自动连接 Redis + 启动消费循环
+            // 调试器附加时 XREADGROUP 阻塞不会受 reload 影响；断点设在 utils/consumer.py 中即可
+            "name": "FastStream: consumer (debug)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "consumer.main",
+            "cwd": "${workspaceFolder}/backend",
+            "env": {
+                "APP_ENV": "development"
+            },
+            "python": "${workspaceFolder}/backend/.venv/bin/python",
+            "justMyCode": true
+        },
+        {
+            // Vite 6 要求 Node.js ≥18, 通过 nvm 指定 v22 启动
+            // 若 nvm 安装了其他版本, 请更新 runtimeExecutable 中的版本号
+            "name": "Vite: frontend dev",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "${userHome}/.nvm/versions/node/v22.21.1/bin/node",
+            "program": "${workspaceFolder}/frontend/node_modules/.bin/vite",
+            "cwd": "${workspaceFolder}/frontend",
+            "console": "integratedTerminal"
+        }
+    ],
+    "compounds": [
+        {
+            "name": "FastAPI + Vite (全栈)",
+            "configurations": ["FastAPI: app.main (debug)", "Vite: frontend dev"]
+        },
+        {
+            "name": "FastAPI + Vite + Consumer (全栈+消费者)",
+            "configurations": [
+                "FastAPI: app.main (debug)",
+                "Vite: frontend dev",
+                "FastStream: consumer (debug)"
+            ]
+        },
+        {
+            "name": "FastAPI + Vite + Consumer + Scheduler (全栈+消费者+定时任务)",
+            "configurations": [
+                "FastAPI: app.main (debug)",
+                "Vite: frontend dev",
+                "FastStream: consumer (debug)",
+                "Scheduler: scheduler (定时任务)"
+            ]
+        }
+    ]
+}

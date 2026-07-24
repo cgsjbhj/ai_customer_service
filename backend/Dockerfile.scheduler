@@ -1,0 +1,82 @@
+# ─── Dockerfile.scheduler ─────────────────────────────────────────────
+# 用途：构建定时任务进程镜像（python -m scheduler.main）
+# 基础镜像：python:3.12-slim（含 python3.12 + ca-certificates，无需额外安装）
+#
+# 构建:
+#   docker build -t gm-scheduler:latest -f Dockerfile.scheduler .
+#
+# 运行（环境变量通过 --env-file 注入）:
+#   docker run -d --name gm-scheduler \
+#     --env-file .env.production \
+#     gm-scheduler:latest
+#
+# 若 .so 文件未复制到 lib/，SDK 在 runtime 优雅降级，
+# 采集任务会跳过（日志告警），不影响调度器主进程。
+# ────────────────────────────────────────────────────────────────────────
+
+# ── 1. 系统基础 ──────────────────────────────────────────────────────
+FROM python:3.12-slim AS base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai \
+    UV_PYTHON=/usr/local/bin/python3.12 \
+    UV_INDEX_URL="https://mirrors.aliyun.com/pypi/simple/"
+
+# 覆写 apt 源为腾讯云镜像（DEB822 格式），加速国内构建
+# python:3.12-slim 基于 Debian trixie，已自带 ca-certificates
+RUN echo "Types: deb" > /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: http://mirrors.tencent.com/debian" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Suites: trixie trixie-updates" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Types: deb" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: http://mirrors.tencent.com/debian-security" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Suites: trixie-security" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources
+
+# 安装运行时库:
+#   - libglib2.0-0: 企微 C-SDK 所需
+#   - tzdata: python:3.12-slim 默认无时区数据库, 仅设 ENV TZ 不生效, 必须安装
+# 并链接 /etc/localtime, 使 glibc(time.localtime / date.today) 与系统 date 命令
+# 统一为 Asia/Shanghai, 与 Asyncz 调度器时区(scheduler.py: timezone="Asia/Shanghai")对齐
+RUN apt update && apt install -y --no-install-recommends \
+    libglib2.0-0 \
+    tzdata \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo $TZ > /etc/timezone \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── 2. 安装 uv ───────────────────────────────────────────────────────
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /uvx /usr/local/bin/
+
+# ── 3. 工作目录 ──────────────────────────────────────────────────────
+WORKDIR /app
+
+# ── 4. 安装项目依赖（利用 Docker 缓存：pyproject.toml/uv.lock 不变则不重装）──
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# ── 5. 复制源码（仅 scheduler 需要的最小集合） ─────────────────────────
+COPY app/           app/
+COPY scheduler/     scheduler/
+COPY utils/         utils/
+COPY proto/         proto/
+COPY consumer/      consumer/
+COPY resources/     resources/
+
+# ── 6. 数据库迁移文件 ──────────────────────────────────────────────
+COPY alembic/       alembic/
+COPY alembic.ini    .
+
+# ── 7. 企微 C-SDK 动态库 ────────────────────────────────────────────
+# .so 文件太大不进 git，构建前需手动放置或 mount；没有时运行时优雅降级
+COPY lib/           lib/
+
+# ── 8. 启动 ──────────────────────────────────────────────────────────
+# scheduler.main 是独立进程，非 FastAPI，不暴露 HTTP 端口
+# alembic 和 python 均在 .venv/bin/ 内，需使用绝对路径
+CMD ["sh", "-c", ".venv/bin/alembic upgrade head && .venv/bin/python -m scheduler.main"]

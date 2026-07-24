@@ -1,0 +1,302 @@
+<script setup lang="ts">
+import { h, onMounted, ref } from 'vue'
+import {
+  NButton,
+  NCard,
+  NDataTable,
+  NDatePicker,
+  NEmpty,
+  NModal,
+  NSpace,
+  NText,
+  useMessage,
+} from 'naive-ui'
+import type { DataTableColumns } from 'naive-ui'
+import { listAvailableDates, listGroups, listMessages } from '@/api/modules/chat-record'
+import type { ChatMessageItem, ChatRecordGroupItem } from '@/api/modules/chat-record'
+import GPagination from '@/components/common/Pagination.vue'
+
+const message = useMessage()
+
+// ── 状态 ──────────────────────────────────────────────
+
+const availableDates = ref<string[]>([])
+const selectedDate = ref<number | null>(null)
+const groups = ref<ChatRecordGroupItem[]>([])
+const groupsLoading = ref(false)
+
+// ── 模态框状态 ─────────────────────────────────────────
+const showModal = ref(false)
+const modalMessages = ref<ChatMessageItem[]>([])
+const modalRoomName = ref('')
+const modalLoading = ref(false)
+
+// ── 分页状态（群聊列表） ──────────────────────────────
+const groupsCurrentPage = ref(1)
+const groupsPageSize = ref(20)
+const groupsTotal = ref(0)
+
+// ── 工具函数 ─────────────────────────────────────────
+
+function getDateString(ts: number): string {
+  const d = new Date(ts)
+  const pad = (n: number) => n.toString().padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function isDateDisabled(ts: number): boolean {
+  const date = new Date(ts)
+  // 归一化到当天 00:00:00 用于比较
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+
+  const thirtyOneDaysAgo = new Date(today)
+  thirtyOneDaysAgo.setDate(today.getDate() - 31)
+
+  return d < thirtyOneDaysAgo || d > today
+}
+
+// ── 数据加载 ──────────────────────────────────────────
+
+async function loadDates() {
+  try {
+    availableDates.value = (await listAvailableDates()) ?? []
+  } catch (e: any) {
+    message.error('加载日期列表失败: ' + (e.message ?? e))
+  }
+}
+
+async function loadGroups() {
+  groupsLoading.value = true
+  try {
+    const dateStr = selectedDate.value ? getDateString(selectedDate.value) : undefined
+    const resp = await listGroups(dateStr, groupsCurrentPage.value, groupsPageSize.value)
+    groups.value = resp.items ?? []
+    groupsTotal.value = resp.total ?? 0
+  } catch (e: any) {
+    message.error('加载群聊列表失败: ' + (e.message ?? e))
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+async function openMessageModal(roomid: string, room_name: string | null | undefined) {
+  if (!selectedDate.value) return
+  const dateStr = getDateString(selectedDate.value)
+  modalLoading.value = true
+  showModal.value = true
+  modalRoomName.value = room_name || roomid
+  try {
+    const resp = await listMessages(dateStr, roomid, 1, 0)
+    modalMessages.value = resp.messages ?? []
+  } catch (e: any) {
+    message.error('加载消息失败: ' + (e.message ?? e))
+    modalMessages.value = []
+  } finally {
+    modalLoading.value = false
+  }
+}
+
+function closeModal() {
+  showModal.value = false
+  modalMessages.value = []
+}
+
+function onDateChange(ts: number | null) {
+  selectedDate.value = ts
+  groupsCurrentPage.value = 1
+  loadGroups()
+}
+
+function onGroupsPageChange(page: number) {
+  groupsCurrentPage.value = page
+  loadGroups()
+}
+
+function onGroupsPageSizeChange(pageSize: number) {
+  groupsPageSize.value = pageSize
+  groupsCurrentPage.value = 1
+  loadGroups()
+}
+
+// ── 获取昨天日期（默认选择） ──────────────────────────
+function getYesterdayTs(): number {
+  const now = new Date()
+  now.setDate(now.getDate() - 1)
+  now.setHours(0, 0, 0, 0)
+  return now.getTime()
+}
+
+// ── NDataTable 表格配置 ────────────────────────────────
+
+const groupColumns: DataTableColumns<ChatRecordGroupItem> = [
+  {
+    title: '群名称',
+    key: 'room_name',
+    render(row: ChatRecordGroupItem) {
+      return h('span', row.room_name || row.roomid)
+    },
+  },
+  {
+    "title": "采集日期",
+    key: "collect_date",
+    width: 120,
+  },
+  {
+    title: '消息数',
+    key: 'message_count',
+    width: 90,
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 80,
+    render(row: ChatRecordGroupItem) {
+      return h(
+        NButton,
+        {
+          size: 'small',
+          type: 'primary',
+          ghost: true,
+          onClick: () => openMessageModal(row.roomid, row.room_name),
+        },
+        { default: () => '查看' },
+      )
+    },
+  },
+]
+
+const messageColumns: DataTableColumns<ChatMessageItem> = [
+  {
+    title: '发送人',
+    key: 'from_user_name',
+    width: 120,
+  },
+  {
+    "title": '发送人类型',
+    key: 'sender_type',
+    width: 120,
+    render(row: ChatMessageItem) {
+      let typeText = ''
+      switch (row.sender_type) {
+        case 1:
+          typeText = '机器人'
+          break
+        case 2:
+          typeText = '员工'
+          break
+        case 3:
+          typeText = '客户'
+          break
+        default:
+          typeText = '未知'
+        
+      }
+      return h('span', typeText)
+    },
+  },
+  {
+    title: '发送内容',
+    key: 'content',
+    render(row: ChatMessageItem) {
+      return h('span', { style: 'white-space: pre-wrap; word-break: break-word;' }, row.content || (row.msgtype === 'image' ? '【图片】' : ''))
+    },
+  },
+  {
+    title: '消息时间',
+    key: 'msgtime',
+    width: 180,
+    render(row: ChatMessageItem) {
+      return h('span', row.msgtime)
+    },
+  },
+]
+
+// ── 初始化 ────────────────────────────────────────────
+
+onMounted(() => {
+  selectedDate.value = getYesterdayTs()
+  loadDates()
+  loadGroups()
+})
+</script>
+
+<template>
+  <NCard title="群聊记录" :bordered="false">
+    <NSpace vertical :size="16">
+      <!-- 日期选择 -->
+      <NSpace align="center">
+        <NText depth="3">日期筛选：</NText>
+        <NDatePicker
+          v-model:value="selectedDate"
+          type="date"
+          :default-value="Date.now() - 86400000"
+          :is-date-disabled="isDateDisabled"
+          :clearable="true"
+          placeholder="选择有数据的日期"
+          @update:value="onDateChange"
+          style="width: 240px"
+        />
+      </NSpace>
+
+      <!-- 群聊列表 -->
+      <NCard title="群聊列表" :loading="groupsLoading" size="small">
+        <template #header-extra>
+          <NText depth="3">共 {{ groupsTotal }} 条记录</NText>
+        </template>
+
+        <NDataTable
+          v-if="groups.length > 0"
+          :columns="groupColumns"
+          :data="groups"
+          :bordered="false"
+          :single-line="false"
+          size="small"
+        />
+        <NEmpty v-else description="暂无群聊记录" />
+
+        <GPagination
+          v-if="groupsTotal > 0"
+          v-model:page="groupsCurrentPage"
+          v-model:pageSize="groupsPageSize"
+          :total="groupsTotal"
+          @update:page="onGroupsPageChange"
+          @update:page-size="onGroupsPageSizeChange"
+        />
+      </NCard>
+    </NSpace>
+
+    <!-- 消息弹窗 -->
+    <NModal
+      v-model:show="showModal"
+      title="消息记录"
+      :loading="modalLoading"
+      preset="card"
+      style="width: 800px"
+      :bordered="false"
+      :segmented="false"
+      @close="closeModal"
+    >
+      <template #header>
+        <NText strong>{{ modalRoomName }}</NText>
+      </template>
+
+      <NDataTable
+        v-if="modalMessages.length > 0"
+        :columns="messageColumns"
+        :data="modalMessages"
+        :bordered="true"
+        :single-line="false"
+        size="small"
+        :max-height="600"
+        striped
+      />
+      <NEmpty v-else description="暂无消息" />
+    </NModal>
+  </NCard>
+</template>
+
+<style scoped>
+</style>

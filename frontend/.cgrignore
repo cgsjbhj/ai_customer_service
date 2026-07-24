@@ -1,0 +1,13 @@
+.venv
+*.md
+*.ini
+*.toml
+*.lock
+*.env*
+*.sh
+tests
+.yarn
+node_modules
+.yarn-cache
+coverage
+test-results

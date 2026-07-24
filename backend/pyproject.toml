@@ -1,0 +1,76 @@
+[project]
+name = "gmcustomerservice"
+version = "0.1.0"
+description = "GMCustomerService backend - AI customer service powered by FastAPI + LangGraph"
+readme = "README.md"
+requires-python = ">=3.12.7"
+dependencies = [
+    "alembic>=1.18.5",
+    "asyncpg>=0.31.0",
+    "fastapi[standard-no-fastapi-cloud-cli]>=0.139.0",
+    "loguru>=0.7.3",
+    "langchain-core>=0.3.0",
+    "langchain-openai>=0.3.0",
+    "langchain-text-splitters>=1.1.0",
+    "langgraph>=1.2.7",
+    "openpyxl>=3.1.0",
+    "passlib[bcrypt]>=1.7.4",
+    # passlib 未跟新 bcrypt>=5.0 的 API 变更, 显式锁定
+    "bcrypt>=4.1,<5.0",
+    "pydantic-settings>=2.14.2",
+    "pyjwt>=2.10.0",
+    "qdrant-client>=1.18.0",
+    # 上界 <8.0.0: faststream[redis] 全版本要求 redis<8.0.0, 收紧上界以兼容 FastStream RedisBroker
+    "redis>=5.0.0,<8.0.0",
+    "faststream[redis]>=0.5.0",
+    "protobuf>=5.0",
+    "grpcio-tools>=1.62.0",
+    "sqlalchemy[asyncio]>=2.0.51",
+    "uvicorn>=0.50.0",
+    "asyncz>=0.15.0",
+    "msgpack>=1.1.0",
+    "httpx>=0.28.1",
+]
+
+[dependency-groups]
+dev = [
+    "debugpy>=1.8.0",
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.15.20",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["alembic/versions", "proto/*_pb2.py"]
+
+[tool.ruff.lint]
+# 注意: 不开 UP(pyupgrade), 因为 python3-standards 规范要求优先使用 typing 模块(Optional/List/Dict)
+select = ["E", "F", "W", "I", "B", "C4", "SIM"]
+ignore = [
+    "B008",  # FastAPI 在默认参数里调用 Depends()/Path()/Query() 是官方惯用法
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "utils"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = [
+    # 上游已知告警: Starlette 的 TestClient 将改用 httpx2, 暂忽略
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
+addopts = [
+    "--cov=app",
+    "--cov-report=term-missing",
+    "--cov-fail-under=70",
+]

@@ -1,0 +1,120 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: deps.py
+# @Author: 金松
+# @Date: 2026/7/6
+# @Desc: FastAPI 依赖注入 (数据库 session、当前用户等)
+
+from typing import Optional
+
+import jwt
+from fastapi import Depends, Header, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.constants import ErrorCode
+from app.core.database import get_db
+from app.core.exceptions import AppException
+from app.models.user import User
+from app.repositories.user import UserRepository
+from app.utils.security import decode_access_token
+
+__all__ = ["get_db", "get_current_user", "require_admin"]
+
+
+async def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """
+    当前用户依赖: 解析 Authorization Bearer token 并加载用户
+    :param authorization: Authorization 请求头 (格式 "Bearer <token>")
+    :type authorization: Optional[str]
+    :param db: 数据库 session
+    :type db: AsyncSession
+    :return: 当前用户 (ORM)
+    :rtype: User
+    :raises AppException: token 缺失/无效/过期或账号已禁用
+    """
+    token = _extract_bearer_token(authorization)
+    if token is None:
+        raise AppException(
+            code=ErrorCode.UNAUTHORIZED,
+            message="未提供有效的认证信息",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    try:
+        payload = decode_access_token(token)
+    except jwt.ExpiredSignatureError:
+        raise AppException(
+            code=ErrorCode.UNAUTHORIZED,
+            message="认证已过期, 请重新登录",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        ) from None
+    except jwt.PyJWTError:
+        raise AppException(
+            code=ErrorCode.UNAUTHORIZED,
+            message="认证信息无效",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        ) from None
+
+    try:
+        user_id = int(payload.get("sub"))
+    except (TypeError, ValueError):
+        raise AppException(
+            code=ErrorCode.UNAUTHORIZED,
+            message="认证信息无效",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        ) from None
+
+    user = await UserRepository(db).get_by_id(user_id)
+    if user is None:
+        raise AppException(
+            code=ErrorCode.UNAUTHORIZED,
+            message="用户不存在或已删除",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+        )
+    if not user.is_active:
+        raise AppException(
+            code=ErrorCode.FORBIDDEN,
+            message="账号已禁用",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    return user
+
+
+async def require_admin(
+    current: User = Depends(get_current_user),
+) -> User:
+    """
+    管理员依赖: 复用 get_current_user, 仅当当前用户角色为管理员 (role.is_admin=True) 时放行
+    :param current: 当前用户 (复用 get_current_user 依赖)
+    :type current: User
+    :return: 当前用户 (ORM)
+    :rtype: User
+    :raises AppException: 非管理员 (FORBIDDEN 403)
+    """
+    if current.role is None or not current.role.is_admin:
+        raise AppException(
+            code=ErrorCode.FORBIDDEN,
+            message="需要管理员权限",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    return current
+
+
+def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:
+    """
+    从 Authorization 头提取 Bearer token
+    :param authorization: Authorization 头值
+    :type authorization: Optional[str]
+    :return: token 字符串, 无法解析则 None
+    :rtype: Optional[str]
+    """
+    if not authorization:
+        return None
+    parts = authorization.split()
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1]
+    return None

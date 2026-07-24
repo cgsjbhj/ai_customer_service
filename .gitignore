@@ -61,3 +61,5 @@ reasonix.toml
 .vite
 test-results/
 uploads/
+.reasonix.toml
+.claude/worktrees

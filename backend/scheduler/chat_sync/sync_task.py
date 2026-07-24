@@ -242,6 +242,6 @@ async def _build_target_dates_async(today: date, tracker_repo: CollectionTracker
         if d not in targets:
             targets.append(d)
 
-    targets.sort()
+    targets.sort(reverse=True)
     logger.debug(f"_build_target_dates: final targets={targets}")
     return targets

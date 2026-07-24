@@ -1,0 +1,9 @@
+# ─── Namespace ──────────────────────────────────────────────────────
+# 项目隔离命名空间，所有资源均部署在此 namespace 下
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gmcs
+  labels:
+    app.kubernetes.io/name: gmcs
+    app.kubernetes.io/part-of: GMCustomerService

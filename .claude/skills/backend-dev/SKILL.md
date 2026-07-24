@@ -54,7 +54,7 @@ metadata:
 
 - 根目录 `CLAUDE.md` 的全栈协调规则
 - `backend/CLAUDE.md` 的后端详细规范
-- `CLAUDE.local.md` 的测试验证流程
+- `CLAUDE.md` 的测试验证流程
 
 ## 协作契约
 

@@ -8,6 +8,7 @@
 # 用法: cd backend && uv run python -m scheduler.main
 
 import asyncio
+from datetime import datetime
 
 # ⚠ 预加载 C-SDK: 必须在导入任何 utils.* 模块之前,
 #    否则 python:3.12-slim 容器环境中 libc free() 会崩溃
@@ -23,7 +24,7 @@ def main() -> None:
     启动调度器进程: Asyncz 生命周期内自动连接 Redis 并定时执行注册任务 (阻塞)
     """
     setup_sqlalchemy_logging()
-    logger.info("启动调度器进程: Asyncz + RedisStore")
+    logger.info(f"启动定时任务调度器,当前时间:{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     asyncio.run(run_scheduler())
 
 

@@ -3,10 +3,8 @@ import { decode, encode } from '@msgpack/msgpack'
 import { useChatWs } from '@/composables/useChatWs'
 
 // 捕获最新 WS 实例, 供测试断言发送内容与模拟服务端消息
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-let mockWs: any
+let mockWs: MockWebSocket | null
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 class MockWebSocket {
   static OPEN = 1
   static CLOSED = 3
@@ -19,8 +17,10 @@ class MockWebSocket {
   sent: Uint8Array[] = []
   closed = false
   constructor(public url: string) {
-    mockWs = this
-    setTimeout(() => this.onopen?.(new Event('open')), 0)
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this
+    mockWs = self
+    setTimeout(() => self.onopen?.(new Event('open')), 0)
   }
   send(data: Uint8Array): void {
     this.sent.push(data)
@@ -92,7 +92,12 @@ describe('useChatWs', () => {
     mockWs.sent.length = 0
     const msgId = sendMessage('hello', 'agent1')
     expect(msgId).toBeTruthy()
-    const sent = decode(mockWs.sent[0]) as { type: string; content: string; agent_id: string; msg_id: string }
+    const sent = decode(mockWs.sent[0]) as {
+      type: string
+      content: string
+      agent_id: string
+      msg_id: string
+    }
     expect(sent.type).toBe('message')
     expect(sent.content).toBe('hello')
     expect(sent.agent_id).toBe('agent1')
@@ -106,7 +111,9 @@ describe('useChatWs', () => {
     await flush()
     const msgId = sendMessage('hi')
     mockWs.receive({
-      type: 'reply', code: 0, msg: 'ok',
+      type: 'reply',
+      code: 0,
+      msg: 'ok',
       data: { msg_id: msgId, question: 'hi', answer: 'hey', session_id: 'sid-1' },
       v: 1,
     })
@@ -127,5 +134,66 @@ describe('useChatWs', () => {
     mockWs.receive({ type: 'reply', code: 1000, msg: '系统繁忙', data: { msg_id: msgId }, v: 1 })
     await flush()
     expect(onError).toHaveBeenCalledWith(1000, '系统繁忙', msgId)
+  })
+
+  it('初次连接: authenticated=false 且 reconnecting=false', async () => {
+    const { connect, authenticated, reconnecting } = useChatWs()
+    connect('tok')
+    await flush()
+    expect(authenticated.value).toBe(false)
+    expect(reconnecting.value).toBe(false)
+  })
+
+  it('已认证时 connect 重连: 保持 authenticated=true, reconnecting 经历 true→false', async () => {
+    const { connect, authenticated, reconnecting } = useChatWs()
+    connect('tok')
+    await flush()
+    // 模拟首次鉴权成功
+    mockWs.receive({ type: 'auth', code: 0, msg: 'ok', data: { welcome: '你好' }, v: 1 })
+    await flush()
+    expect(authenticated.value).toBe(true)
+
+    // 触发重连 (切换会话/Agent 场景)
+    connect('tok')
+    await flush()
+    // 重连期间: authenticated 保持 true, reconnecting=true (UI 不闪欢迎屏)
+    expect(authenticated.value).toBe(true)
+    expect(reconnecting.value).toBe(true)
+
+    // 鉴权成功后: reconnecting=false
+    mockWs.receive({ type: 'auth', code: 0, msg: 'ok', data: { welcome: '你好' }, v: 1 })
+    await flush()
+    expect(reconnecting.value).toBe(false)
+    expect(authenticated.value).toBe(true)
+  })
+
+  it('被动 onclose: authenticated=false 且 reconnecting=false', async () => {
+    const { connect, authenticated, reconnecting } = useChatWs()
+    connect('tok')
+    await flush()
+    mockWs.receive({ type: 'auth', code: 0, msg: 'ok', data: {}, v: 1 })
+    await flush()
+    expect(authenticated.value).toBe(true)
+
+    // 模拟服务端主动断开
+    mockWs.close()
+    await flush()
+    expect(authenticated.value).toBe(false)
+    expect(reconnecting.value).toBe(false)
+  })
+
+  it('主动 disconnect: reconnecting 复位 (避免状态泄漏)', async () => {
+    const { connect, disconnect, reconnecting, authenticated } = useChatWs()
+    connect('tok')
+    await flush()
+    mockWs.receive({ type: 'auth', code: 0, msg: 'ok', data: {}, v: 1 })
+    await flush()
+    connect('tok') // 重连
+    await flush()
+    expect(reconnecting.value).toBe(true)
+
+    disconnect()
+    expect(reconnecting.value).toBe(false)
+    expect(authenticated.value).toBe(false)
   })
 })

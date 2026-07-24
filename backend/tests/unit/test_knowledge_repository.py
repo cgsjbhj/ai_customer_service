@@ -19,25 +19,25 @@ class TestKnowledgeRepository:
 
     async def _create_knowledge(self, db_session, **kwargs) -> Knowledge:
         """Helper: 创建一条知识记录"""
-        defaults = dict(
-            file_name="test.txt",
-            line_number=1,
-            uploader="admin",
-            upload_time=1700000000000,
-            last_modified_time=1700000000000,
-            upload_source=1,
-            file_type="txt",
-            knowledge_base_id="kb-001",
-            content_md5="abc123",
-            business_module="test",
-            status=1,
-            original_text="测试内容",
-            answer="",
-            question="",
-            content_size=4,
-            recall_count=0,
-            hotness=0,
-        )
+        defaults = {
+            "file_name": "test.txt",
+            "line_number": 1,
+            "uploader": "admin",
+            "upload_time": 1700000000000,
+            "last_modified_time": 1700000000000,
+            "upload_source": 1,
+            "file_type": "txt",
+            "knowledge_base_id": "kb-001",
+            "content_md5": "abc123",
+            "business_module": "test",
+            "status": 1,
+            "original_text": "测试内容",
+            "answer": "",
+            "question": "",
+            "content_size": 4,
+            "recall_count": 0,
+            "hotness": 0,
+        }
         defaults.update(kwargs)
         record = Knowledge(**defaults)
         db_session.add(record)

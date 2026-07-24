@@ -72,6 +72,8 @@ function genMsgId(): string {
 export function useChatWs(options: UseChatWsOptions = {}) {
   const connected = ref(false)
   const authenticated = ref(false)
+  // 重连标志: 已认证状态下重连时为 true, 鉴权成功后归零。用于 UI 区分"初次未认证"与"重连中"
+  const reconnecting = ref(false)
 
   let ws: WebSocket | null = null
   let pingTimer: ReturnType<typeof setInterval> | null = null
@@ -103,6 +105,7 @@ export function useChatWs(options: UseChatWsOptions = {}) {
     if (env.type === MSG_TYPE.AUTH) {
       if (env.code === 0) {
         authenticated.value = true
+        reconnecting.value = false
         startHeartbeat()
         const data = (env.data ?? {}) as AuthOkData
         options.onWelcome?.(data.welcome ?? '', data.session_id)
@@ -126,13 +129,21 @@ export function useChatWs(options: UseChatWsOptions = {}) {
 
   // 连接并发起鉴权 (sessionId 可选, 携带则续聊历史会话)
   function connect(token: string, sessionId?: string): void {
-    disconnect()
+    // 已认证状态下重连: 保留 authenticated (避免 UI 闪欢迎屏), 标记 reconnecting
+    // 初次连接 (authenticated=false): 维持原逻辑, authenticated 仍为 false
+    const keepAuth = authenticated.value === true
+    disconnect(keepAuth)
+    if (keepAuth) reconnecting.value = true
     ws = new WebSocket(buildWsUrl())
     ws.binaryType = 'arraybuffer'
 
     ws.onopen = () => {
       connected.value = true
-      const authMsg: Record<string, unknown> = { type: MSG_TYPE.AUTH, token, v: WS_PROTOCOL_VERSION }
+      const authMsg: Record<string, unknown> = {
+        type: MSG_TYPE.AUTH,
+        token,
+        v: WS_PROTOCOL_VERSION,
+      }
       if (sessionId) authMsg.session_id = sessionId
       sendRaw(authMsg)
     }
@@ -145,6 +156,7 @@ export function useChatWs(options: UseChatWsOptions = {}) {
     ws.onclose = () => {
       connected.value = false
       authenticated.value = false
+      reconnecting.value = false
       stopHeartbeat()
     }
 
@@ -167,7 +179,7 @@ export function useChatWs(options: UseChatWsOptions = {}) {
     return msgId
   }
 
-  function disconnect(): void {
+  function disconnect(keepAuth = false): void {
     stopHeartbeat()
     if (ws) {
       ws.onclose = null
@@ -177,8 +189,10 @@ export function useChatWs(options: UseChatWsOptions = {}) {
       ws = null
     }
     connected.value = false
-    authenticated.value = false
+    if (!keepAuth) authenticated.value = false
+    // 主动断开一律复位 reconnecting, 避免状态泄漏
+    reconnecting.value = false
   }
 
-  return { connected, authenticated, connect, sendMessage, disconnect }
+  return { connected, authenticated, reconnecting, connect, sendMessage, disconnect }
 }

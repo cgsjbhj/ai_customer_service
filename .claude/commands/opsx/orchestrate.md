@@ -200,13 +200,10 @@ results = wait(subagent_jobs)
 
 ```bash
 # 如果本批次包含 backend 任务
-cd /Users/jiso/Documents/guanmai_code/GMCustomerService/backend
-.venv/bin/python3 -m pytest --ignore=tests/integration/test_knowledge.py -x -q
+cd backend && .venv/bin/python -m pytest --ignore=tests/integration/test_knowledge.py -x -q
 
-# 如果本批次包含 frontend 任务
-export PATH="/Users/jiso/.nvm/versions/node/v22.21.1/bin:$PATH"
-cd /Users/jiso/Documents/guanmai_code/GMCustomerService/frontend
-npx vitest run
+# 如果本批次包含 frontend 任务(Node v22.21.1)
+cd frontend && npx vitest run
 ```
 
 如果验证失败：
@@ -286,80 +283,39 @@ backend-dev/frontend-dev: 请修复以下代码审查意见
 
 代码审查（步骤 5）结果为 `APPROVED` 后，进入测试验证阶段。
 
-### 6.2 阶段一：接口测试（Interface Testing）
+### 6.2 阶段一：接口测试
 
-**目标**：在真实 HTTP 环境下验证所有后端接口的通信正常，响应结构符合契约。
-
-用 `task(run_in_background=true)` 调用 `tester` skill：
+用 `task(run_in_background=true)` 调用 `tester` skill 执行阶段一（接口测试）：
 
 ```
 tester: 执行接口测试（阶段一）
-
   - 变更名称：<change-name>
   - 涉及的后端端点：<列出本次变更涉及的所有 API 端点>
-  - 执行步骤：
-    1. 确保后端服务已启动（http://localhost:8000）
-    2. 使用 httpx 对本次变更涉及的所有端点发送真实 HTTP 请求
-    3. 验证端点返回正确的 {code, msg, data} 结构
-    4. 验证认证/授权机制
-    5. 验证异常路径（参数缺失、权限不足、资源不存在）
-    6. 确认无 5xx 错误、无超时、无数据库异常
-
   - 约束：只执行测试不修改代码
   - 输出：测试报告（通过/失败/失败详情）
-
-  - 通过标准：
-    ✅ 所有接口返回 code === 0（成功）或正确的业务错误码
-    ✅ 无 5xx 服务端错误、无连接超时
 ```
 
-**失败处理**：
-```
-接口测试不通过
-  → 分析失败根因
-  → 打回对应开发修复（直接修复，跳过审查）
-  → 重新执行阶段一
-  → 直到阶段一全部通过
-```
+> 执行步骤与通过标准见 `tester` skill：对已启动的 `http://localhost:8000` 发真实 `httpx` 请求，验证 `{code,msg,data}` / 认证授权 / 异常路径。
 
-### 6.3 阶段二：场景测试（Scenario Testing）
+**失败处理**：接口测试不通过 → 分析根因 → 打回对应开发修复（跳过审查直接修）→ 重新执行阶段一，直到全部通过。
 
-**前提条件**：阶段一（接口测试）必须全部通过。
+### 6.3 阶段二：场景测试
 
-用 `task(run_in_background=true)` 调用 `tester` skill：
+**前提**：阶段一（接口测试）必须全部通过。
+
+用 `task(run_in_background=true)` 调用 `tester` skill 执行阶段二（场景测试）：
 
 ```
 tester: 执行场景测试（阶段二）
-
   - 变更名称：<change-name>
   - 涉及的页面/流程：<列出本次变更涉及的前端页面和用户流程>
-  - 执行步骤：
-    1. 设计用户核心流程的 E2E 测试用例
-    2. 覆盖正向流程（happy path）和异常流程
-    3. 使用 playwright-mcp MCP 工具执行浏览器自动化测试：
-       - browser_navigate：导航到目标页面
-       - browser_snapshot：验证页面渲染状态
-       - browser_click / browser_type：模拟用户交互
-       - 截图记录关键步骤
-    4. 记录测试结果，报告通过/失败详情
-
-  - 约束：
-    - 只执行测试不修改代码
-    - 必须使用 playwright-mcp 提供的 MCP 工具（browser_navigate / browser_snapshot / browser_click / browser_type 等）执行 E2E 浏览器自动化测试，不得使用 npx playwright test CLI
+  - 约束：只执行测试不修改代码；E2E 必须用 playwright-mcp 驱动浏览器，不得使用 npx playwright test CLI
   - 输出：测试报告（通过/失败/失败详情）
-
-  - 通过标准：
-    ✅ playwright-mcp E2E 测试全部通过
-    ✅ 核心用户流程无断裂
 ```
 
-**失败处理**：
-```
-场景测试不通过
-  → 分析是前端问题还是后端问题
-  → 分别打回对应开发修复（跳过审查直接修）
-  → 重新执行阶段二
-```
+> E2E 执行方式见 `tester` skill：playwright-mcp（`browser_navigate` / `browser_snapshot` / `browser_click` / `browser_type` 等）。
+
+**失败处理**：场景测试不通过 → 区分前端/后端问题 → 分别打回对应开发修复（跳过审查直接修）→ 重新执行阶段二。
 
 ### 6.4 最终回归
 
@@ -367,18 +323,13 @@ tester: 执行场景测试（阶段二）
 
 ```bash
 # 后端全量
-cd /Users/jiso/Documents/guanmai_code/GMCustomerService/backend
-.venv/bin/python3 -m pytest --ignore=tests/integration/test_knowledge.py -x -q
+cd backend && .venv/bin/python -m pytest --ignore=tests/integration/test_knowledge.py -x -q
 
-# 前端全量
-export PATH="/Users/jiso/.nvm/versions/node/v22.21.1/bin:$PATH"
-cd /Users/jiso/Documents/guanmai_code/GMCustomerService/frontend
-npx vitest run
+# 前端全量（Node v22.21.1）
+cd frontend && npx vitest run
 
 # ruff 格式化+检查（如有后端改动）
-cd /Users/jiso/Documents/guanmai_code/GMCustomerService/backend
-.venv/bin/python3 -m ruff format app/ tests/
-.venv/bin/python3 -m ruff check app/ tests/
+cd backend && .venv/bin/python -m ruff format app/ tests/ && .venv/bin/python -m ruff check app/ tests/
 ```
 
 ## 步骤 7：归档

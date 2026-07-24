@@ -4,12 +4,12 @@
 # @File: test_persist_webhook.py
 # @Author: 金松
 # @Date: 2026/7/17
-# @Desc: persist 持久化与 webhook 回调测试 — _invoke_callback (mock httpx) + append_message (行锁追加)
+# @Desc: webhook 回调与对话持久化行锁追加测试
 
 from unittest.mock import MagicMock
 
-import utils.consumer as consumer_mod
-from utils.consumer import _invoke_callback
+import consumer.agent_task_consumer as consumer_mod
+from consumer.agent_task_consumer import invoke_callback
 
 
 class _MockAsyncClient:
@@ -38,7 +38,7 @@ async def test_invoke_callback_success(monkeypatch) -> None:
         "AsyncClient",
         lambda **kw: _MockAsyncClient(post_return=MagicMock(status_code=200)),
     )
-    await _invoke_callback("http://x/cb", "sid", {"answer": "hi"})
+    await invoke_callback("http://x/cb", "sid", {"answer": "hi"})
 
 
 async def test_invoke_callback_non_2xx_silent(monkeypatch) -> None:
@@ -48,7 +48,7 @@ async def test_invoke_callback_non_2xx_silent(monkeypatch) -> None:
         "AsyncClient",
         lambda **kw: _MockAsyncClient(post_return=MagicMock(status_code=500)),
     )
-    await _invoke_callback("http://x/cb", "sid", {"answer": "hi"})
+    await invoke_callback("http://x/cb", "sid", {"answer": "hi"})
 
 
 async def test_invoke_callback_failure_silent(monkeypatch) -> None:
@@ -58,7 +58,7 @@ async def test_invoke_callback_failure_silent(monkeypatch) -> None:
         "AsyncClient",
         lambda **kw: _MockAsyncClient(post_exc=Exception("连接失败")),
     )
-    await _invoke_callback("http://x/cb", "sid", {"answer": "hi"})
+    await invoke_callback("http://x/cb", "sid", {"answer": "hi"})
 
 
 async def test_append_message_appends(db_session) -> None:

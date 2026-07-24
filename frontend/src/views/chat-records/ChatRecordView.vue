@@ -45,7 +45,17 @@ function getDateString(ts: number): string {
 }
 
 function isDateDisabled(ts: number): boolean {
-  return !availableDates.value.includes(getDateString(ts))
+  const date = new Date(ts)
+  // 归一化到当天 00:00:00 用于比较
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+
+  const thirtyOneDaysAgo = new Date(today)
+  thirtyOneDaysAgo.setDate(today.getDate() - 31)
+
+  return d < thirtyOneDaysAgo || d > today
 }
 
 // ── 数据加载 ──────────────────────────────────────────
@@ -222,6 +232,7 @@ onMounted(() => {
         <NDatePicker
           v-model:value="selectedDate"
           type="date"
+          :default-value="Date.now() - 86400000"
           :is-date-disabled="isDateDisabled"
           :clearable="true"
           placeholder="选择有数据的日期"

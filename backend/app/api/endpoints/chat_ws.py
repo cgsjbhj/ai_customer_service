@@ -130,6 +130,7 @@ async def chat_ws(ws: WebSocket) -> None:
         "session_id": str(uuid4()),
         "resume": False,
         "agent_id": "customer_service",
+        "agent_locked": False,
         "pending": [],
     }
     try:
@@ -194,6 +195,9 @@ async def _handle_auth(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, Any]
                 resume_conv = result.scalar_one_or_none()
                 if resume_conv:
                     state["pending"] = list(resume_conv.messages_json or [])
+                    # 续聊锁定: 会话原 agent 作为连接级 agent, 不可变
+                    state["agent_id"] = resume_conv.agent_id or "customer_service"
+                    state["agent_locked"] = True
         else:
             state["authed"] = False
             state["user_id"] = None
@@ -221,7 +225,11 @@ async def _handle_message(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, A
     if not isinstance(content, str) or not content:
         await _send(ws, MSG_TYPE_REPLY, ErrorCode.INVALID_REQUEST, "消息内容不能为空", {"msg_id": msg_id})
         return
-    agent_id = msg.get("agent_id") or state["agent_id"]
+    # 新建场景首条消息锁定 agent (仅首条), 续聊场景已在 auth 锁定
+    if not state["agent_locked"]:
+        state["agent_id"] = msg.get("agent_id") or "customer_service"
+        state["agent_locked"] = True
+    agent_id = state["agent_id"]
     history: List[Dict[str, Any]] = state["pending"]
 
     question_at = _now_ms()

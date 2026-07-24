@@ -44,10 +44,18 @@ const ICON_MAP: Record<string, Component> = {
   Message: MessageOutlined,
 }
 
-function isUrl(s: string): boolean { return s.startsWith('http://') || s.startsWith('https://') || s.startsWith('/') }
-function getIconComponent(name: string): Component | null { return ICON_MAP[name] ?? null }
+function isUrl(s: string): boolean {
+  return s.startsWith('http://') || s.startsWith('https://') || s.startsWith('/')
+}
+function getIconComponent(name: string): Component | null {
+  return ICON_MAP[name] ?? null
+}
 
 const message = useMessage()
+
+// 请求序号: 防止快速切换时过期响应覆盖最新数据 (会话列表与历史消息各自独立计数)
+let fetchConvSeq = 0
+let fetchMsgSeq = 0
 
 const agents = ref<Agent[]>([])
 const conversations = ref<Conversation[]>([])
@@ -66,8 +74,16 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const TOKEN_KEY = 'token'
 // msg_id → 占位消息的 question_at, 用于 onReply 配对更新占位项
 const pendingByMsgId = new Map<string, number>()
-const { connect: wsConnect, sendMessage: wsSend, disconnect: wsDisconnect, authenticated } = useChatWs({
-  onWelcome: (welcome) => { if (welcome) message.info(welcome) },
+const {
+  connect: wsConnect,
+  sendMessage: wsSend,
+  disconnect: wsDisconnect,
+  authenticated,
+  reconnecting,
+} = useChatWs({
+  onWelcome: (welcome) => {
+    if (welcome) message.info(welcome)
+  },
   onReply: (reply) => {
     const { msg_id: replyMsgId, session_id: replySid, ...pair } = reply
     const time = pendingByMsgId.get(replyMsgId)
@@ -92,11 +108,15 @@ const { connect: wsConnect, sendMessage: wsSend, disconnect: wsDisconnect, authe
   },
   onAuthFail: () => {
     message.error('认证失败,请重新登录')
-    setTimeout(() => { window.location.href = '/login' }, 1500)
+    setTimeout(() => {
+      window.location.href = '/login'
+    }, 1500)
   },
 })
 
-function triggerFilePicker() { fileInputRef.value?.click() }
+function triggerFilePicker() {
+  fileInputRef.value?.click()
+}
 function handleFileSelect(e: Event) {
   const target = e.target as HTMLInputElement
   if (target.files) {
@@ -104,7 +124,9 @@ function handleFileSelect(e: Event) {
   }
   target.value = ''
 }
-function removeFile(index: number) { selectedFiles.value.splice(index, 1) }
+function removeFile(index: number) {
+  selectedFiles.value.splice(index, 1)
+}
 
 onMounted(async () => {
   await Promise.all([fetchAgents(), fetchConversations()])
@@ -114,18 +136,34 @@ onMounted(async () => {
 
 async function fetchAgents() {
   loadingAgents.value = true
-  try { agents.value = await getAgents(); if (agents.value.length) selectedAgentId.value = agents.value[0].id }
-  catch { agents.value = [] } finally { loadingAgents.value = false }
+  try {
+    agents.value = await getAgents()
+    if (agents.value.length) selectedAgentId.value = agents.value[0].id
+  } catch {
+    agents.value = []
+  } finally {
+    loadingAgents.value = false
+  }
 }
 
 async function fetchConversations() {
+  const seq = ++fetchConvSeq
   loadingConversations.value = true
-  try { conversations.value = await getConversations({ limit: 10 }) }
-  catch { conversations.value = [] } finally { loadingConversations.value = false }
+  try {
+    const list = await getConversations({ limit: 10, agent_id: selectedAgentId.value || undefined })
+    if (seq !== fetchConvSeq) return // 过期响应丢弃
+    conversations.value = list
+  } catch {
+    if (seq !== fetchConvSeq) return
+    conversations.value = []
+  } finally {
+    if (seq === fetchConvSeq) loadingConversations.value = false
+  }
 }
 
 async function handleCreateConversation() {
-  messages.value = []; inputText.value = ''
+  messages.value = []
+  inputText.value = ''
   currentSessionId.value = null
   const token = localStorage.getItem(TOKEN_KEY)
   if (token) wsConnect(token) // 重连, 新建会话 (不带 session_id, 懒持久化)
@@ -133,57 +171,122 @@ async function handleCreateConversation() {
 
 async function handleSelectConversation(sessionId: string) {
   if (sessionId === currentSessionId.value) return
-  currentSessionId.value = sessionId; messages.value = []; inputText.value = ''
+  currentSessionId.value = sessionId
+  messages.value = []
+  inputText.value = ''
   await fetchMessages(sessionId)
   const token = localStorage.getItem(TOKEN_KEY)
   if (token) wsConnect(token, sessionId) // 重连, 续聊历史会话
 }
 
 async function fetchMessages(sessionId: string) {
+  const seq = ++fetchMsgSeq
   loadingMessages.value = true
-  try { messages.value = await getMessages({ session_id: sessionId, agent_id: selectedAgentId.value || undefined }); await nextTick(); scrollToBottom() }
-  catch { messages.value = [] } finally { loadingMessages.value = false }
+  try {
+    const list = await getMessages({
+      session_id: sessionId,
+      agent_id: selectedAgentId.value || undefined,
+    })
+    if (seq !== fetchMsgSeq) return // 过期响应丢弃
+    messages.value = list
+    await nextTick()
+    scrollToBottom()
+  } catch {
+    if (seq !== fetchMsgSeq) return
+    messages.value = []
+  } finally {
+    if (seq === fetchMsgSeq) loadingMessages.value = false
+  }
+}
+
+// 切换 Agent 工作区: 清当前会话状态 + 新建模式重连 WS (不带 session_id) + 按新 agent 过滤列表
+function handleSelectAgent(agentId: string) {
+  if (agentId === selectedAgentId.value && currentSessionId.value === null) {
+    selectedAgentId.value = agentId
+    return
+  }
+  selectedAgentId.value = agentId
+  currentSessionId.value = null
+  messages.value = []
+  inputText.value = ''
+  const token = localStorage.getItem(TOKEN_KEY)
+  if (token) wsConnect(token) // 新建模式重连 (不带 session_id)
+  fetchConversations() // 内部已带 selectedAgentId 过滤
 }
 
 async function handleSendMessage() {
   const text = inputText.value.trim()
   if (!text) return
-  if (!authenticated.value) { message.warning('正在建立连接,请稍候'); return }
-  const now = Date.now(); sending.value = true
+  if (!authenticated.value) {
+    message.warning('正在建立连接,请稍候')
+    return
+  }
+  const now = Date.now()
+  sending.value = true
   try {
-    const localPair: MessagePair = { question_seq_id: 0, question: text, question_at: now, answer_seq_id: 0, answer: '', answer_at: 0, duration_ms: 0 }
+    const localPair: MessagePair = {
+      question_seq_id: 0,
+      question: text,
+      question_at: now,
+      answer_seq_id: 0,
+      answer: '',
+      answer_at: 0,
+      duration_ms: 0,
+    }
     messages.value.push(localPair)
-    inputText.value = ''; selectedFiles.value = []
-    await nextTick(); scrollToBottom()
-    const msgId = wsSend(text, selectedAgentId.value || undefined)
+    inputText.value = ''
+    selectedFiles.value = []
+    await nextTick()
+    scrollToBottom()
+    const msgId = wsSend(
+      text,
+      currentSessionId.value ? undefined : selectedAgentId.value || undefined,
+    )
     pendingByMsgId.set(msgId, now)
-  } catch (err: any) { message.error(err?.message || '发送失败'); console.error(err) }
-  finally { sending.value = false }
+  } catch (err: any) {
+    message.error(err?.message || '发送失败')
+    console.error(err)
+  } finally {
+    sending.value = false
+  }
 }
 
-function handleKeydown(e: KeyboardEvent) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage() } }
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    handleSendMessage()
+  }
+}
 
 async function handleDeleteConversation(sessionId: string) {
   try {
     await deleteConversation({ session_id: sessionId })
-    conversations.value = conversations.value.filter(c => c.session_id !== sessionId)
-    if (currentSessionId.value === sessionId) { currentSessionId.value = null; messages.value = [] }
+    conversations.value = conversations.value.filter((c) => c.session_id !== sessionId)
+    if (currentSessionId.value === sessionId) {
+      currentSessionId.value = null
+      messages.value = []
+    }
     message.success('会话已删除')
-  } catch { /* handled by interceptor */ }
+  } catch {
+    /* handled by interceptor */
+  }
 }
 
 const scrollbarRef = ref<InstanceType<typeof NScrollbar> | null>(null)
-function scrollToBottom() { scrollbarRef.value?.scrollTo({ top: 999999 }) }
+function scrollToBottom() {
+  scrollbarRef.value?.scrollTo({ top: 999999 })
+}
 
 // 轮询已移除: 对话消息改用 WebSocket 实时推送 (见 composables/useChatWs)
 
 function formatTime(ms: number): string {
-  if (!ms) return ''; const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`
+  if (!ms) return ''
+  const d = new Date(ms)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
 }
 function formatDate(iso: string): string {
   const d = new Date(iso)
-  return `${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 // ── 星空 Canvas 动画 ──
@@ -208,7 +311,8 @@ function initStarrySky() {
   skyStars = []
   for (let i = 0; i < STARS_COUNT; i++) {
     skyStars.push({
-      x: Math.random() * w, y: Math.random() * h,
+      x: Math.random() * w,
+      y: Math.random() * h,
       size: Math.random() * 1.8 + 0.3,
       baseBrightness: Math.random() * 0.7 + 0.3,
       twinkleSpeed: Math.random() * 0.025 + 0.008,
@@ -224,9 +328,12 @@ function initStarrySky() {
     const speed = Math.random() * 8 + 6
     const length = Math.random() * 70 + 50
     skyMeteors.push({
-      x: startX, y: startY,
-      vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-      length, life: 0,
+      x: startX,
+      y: startY,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      length,
+      life: 0,
       maxLife: Math.random() * 40 + 30,
       width: Math.random() * 1 + 0.8,
       brightness: Math.random() * 0.4 + 0.6,
@@ -254,16 +361,19 @@ function initStarrySky() {
     }
     for (let i = skyMeteors.length - 1; i >= 0; i--) {
       const m = skyMeteors[i]
-      m.x += m.vx; m.y += m.vy; m.life++
+      m.x += m.vx
+      m.y += m.vy
+      m.life++
       if (m.life > m.maxLife || m.x < -200 || m.x > w + 200 || m.y < -200 || m.y > h + 200) {
-        skyMeteors.splice(i, 1); continue
+        skyMeteors.splice(i, 1)
+        continue
       }
       const p = m.life / m.maxLife
       const ta = (1 - p) * m.brightness * 0.9
-      const spd = Math.sqrt(m.vx*m.vx + m.vy*m.vy)
+      const spd = Math.sqrt(m.vx * m.vx + m.vy * m.vy)
       if (spd === 0) continue
-      const tx = m.x - (m.vx/spd) * m.length
-      const ty = m.y - (m.vy/spd) * m.length
+      const tx = m.x - (m.vx / spd) * m.length
+      const ty = m.y - (m.vy / spd) * m.length
       ctx!.beginPath()
       ctx!.arc(m.x, m.y, m.width * 1.6, 0, Math.PI * 2)
       ctx!.fillStyle = `rgba(255,255,255,${ta * 1.2})`
@@ -292,12 +402,21 @@ function initStarrySky() {
 }
 
 function destroyStarrySky() {
-  if (skyAnimId) { cancelAnimationFrame(skyAnimId); skyAnimId = null }
-  skyStars = []; skyMeteors = []
+  if (skyAnimId) {
+    cancelAnimationFrame(skyAnimId)
+    skyAnimId = null
+  }
+  skyStars = []
+  skyMeteors = []
 }
 
-onMounted(() => { initStarrySky() })
-onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
+onMounted(() => {
+  initStarrySky()
+})
+onUnmounted(() => {
+  destroyStarrySky()
+  wsDisconnect()
+})
 </script>
 
 <template>
@@ -305,15 +424,35 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
     <!-- Agent 栏 -->
     <div class="agent-bar">
       <div class="agent-scroll">
-        <div v-for="agent in agents" :key="agent.id" class="agent-card" :class="{ 'agent-card--active': selectedAgentId === agent.id }" @click="selectedAgentId = agent.id">
+        <div
+          v-for="agent in agents"
+          :key="agent.id"
+          class="agent-card"
+          :class="{ 'agent-card--active': selectedAgentId === agent.id }"
+          @click="handleSelectAgent(agent.id)"
+        >
           <n-avatar v-if="agent.icon && isUrl(agent.icon)" :src="agent.icon" round :size="40" />
-          <n-avatar v-else-if="agent.icon && getIconComponent(agent.icon)" round :size="40" color="#2d8cf0">
+          <n-avatar
+            v-else-if="agent.icon && getIconComponent(agent.icon)"
+            round
+            :size="40"
+            color="#2d8cf0"
+          >
             <n-icon size="22" :component="getIconComponent(agent.icon)!" color="#fff" />
           </n-avatar>
-          <n-avatar v-else round :size="40" color="#2d8cf0" style="color:#fff;font-weight:600;font-size:16px">{{ agent.name.charAt(0) }}</n-avatar>
+          <n-avatar
+            v-else
+            round
+            :size="40"
+            color="#2d8cf0"
+            style="color: #fff; font-weight: 600; font-size: 16px"
+            >{{ agent.name.charAt(0) }}</n-avatar
+          >
           <span class="agent-name">{{ agent.name }}</span>
         </div>
-        <div v-if="!agents.length && !loadingAgents" class="agent-empty"><n-text depth="3">暂无可用 Agent</n-text></div>
+        <div v-if="!agents.length && !loadingAgents" class="agent-empty">
+          <n-text depth="3">暂无可用 Agent</n-text>
+        </div>
       </div>
     </div>
 
@@ -322,20 +461,34 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
       <!-- 左侧会话列表 -->
       <div class="side-panel">
         <n-button type="primary" block :loading="sending" @click="handleCreateConversation">
-          <template #icon><n-icon><PlusOutlined /></n-icon></template>开启新对话
+          <template #icon
+            ><n-icon><PlusOutlined /></n-icon></template
+          >开启新对话
         </n-button>
-        <n-divider style="margin:12px 0" />
+        <n-divider style="margin: 12px 0" />
         <div class="conv-list-wrapper">
-          <n-scrollbar style="height:100%">
+          <n-scrollbar style="height: 100%">
             <n-list v-if="conversations.length" hoverable clickable>
-              <n-list-item v-for="conv in conversations" :key="conv.session_id" :class="{ 'conv-item--active': currentSessionId === conv.session_id }" @click="handleSelectConversation(conv.session_id)">
+              <n-list-item
+                v-for="conv in conversations"
+                :key="conv.session_id"
+                :class="{ 'conv-item--active': currentSessionId === conv.session_id }"
+                @click="handleSelectConversation(conv.session_id)"
+              >
                 <div class="conv-row">
                   <div class="conv-header">
                     <span class="conv-title">{{ conv.title || '新对话' }}</span>
                     <span class="conv-time">{{ formatDate(conv.updated_at) }}</span>
                     <div @click.stop>
-                      <n-button text size="tiny" style="color:#c2c2c2;flex-shrink:0" @click="handleDeleteConversation(conv.session_id)">
-                        <template #icon><n-icon size="14"><DeleteOutlined /></n-icon></template>
+                      <n-button
+                        text
+                        size="tiny"
+                        style="color: #c2c2c2; flex-shrink: 0"
+                        @click="handleDeleteConversation(conv.session_id)"
+                      >
+                        <template #icon
+                          ><n-icon size="14"><DeleteOutlined /></n-icon
+                        ></template>
                       </n-button>
                     </div>
                   </div>
@@ -351,7 +504,7 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
       <!-- 右侧聊天区 -->
       <div class="chat-area">
         <canvas ref="skyCanvas" class="sky-canvas"></canvas>
-        <div v-if="!authenticated" class="welcome">
+        <div v-if="!authenticated && !reconnecting" class="welcome">
           <div class="welcome-inner">
             <n-icon size="72" color="#2d8cf0"><MessageOutlined /></n-icon>
             <n-text tag="h2" class="welcome-title">欢迎使用智能客服</n-text>
@@ -360,24 +513,31 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
         </div>
         <div v-else class="chat-panel">
           <div class="msg-area">
-            <n-spin v-if="loadingMessages" style="margin:48px auto" />
-            <n-scrollbar v-else ref="scrollbarRef" style="height:100%">
+            <n-spin v-if="loadingMessages" style="margin: 48px auto" />
+            <n-scrollbar v-else ref="scrollbarRef" style="height: 100%">
               <div class="msg-list">
                 <template v-for="pair in messages" :key="pair.question_at">
                   <div class="msg-row msg-row--user">
                     <div class="msg-bubble msg-bubble--user">
                       <div class="msg-text">{{ pair.question }}</div>
-                      <div class="msg-time">#{{ pair.question_seq_id }} {{ formatTime(pair.question_at) }}</div>
+                      <div class="msg-time">
+                        #{{ pair.question_seq_id }} {{ formatTime(pair.question_at) }}
+                      </div>
                     </div>
                   </div>
                   <div v-if="pair.answer" class="msg-row msg-row--ai">
                     <div class="msg-bubble msg-bubble--ai">
                       <div class="msg-text">{{ pair.answer }}</div>
-                      <div class="msg-time">#{{ pair.answer_seq_id }} {{ formatTime(pair.answer_at) }} · {{ pair.duration_ms }}ms</div>
+                      <div class="msg-time">
+                        #{{ pair.answer_seq_id }} {{ formatTime(pair.answer_at) }} ·
+                        {{ pair.duration_ms }}ms
+                      </div>
                     </div>
                   </div>
                   <div v-else class="msg-row msg-row--ai">
-                    <div class="msg-bubble msg-bubble--ai"><div class="msg-text"><n-spin size="small" /> 思考中...</div></div>
+                    <div class="msg-bubble msg-bubble--ai">
+                      <div class="msg-text"><n-spin size="small" /> 思考中...</div>
+                    </div>
                   </div>
                 </template>
               </div>
@@ -385,13 +545,26 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
           </div>
           <div class="input-bar">
             <div v-if="selectedFiles && selectedFiles.length > 0" class="files-bar">
-              <n-tag v-for="(f,i) in selectedFiles" :key="i" closable @close="removeFile(i)" style="margin-right:8px">{{ f.name }}</n-tag>
+              <n-tag
+                v-for="(f, i) in selectedFiles"
+                :key="i"
+                closable
+                @close="removeFile(i)"
+                style="margin-right: 8px"
+                >{{ f.name }}</n-tag
+              >
             </div>
-            <input ref="fileInputRef" type="file" multiple style="display:none" @change="handleFileSelect">
+            <input
+              ref="fileInputRef"
+              type="file"
+              multiple
+              style="display: none"
+              @change="handleFileSelect"
+            />
             <n-input
               v-model:value="inputText"
               type="textarea"
-              :autosize="{minRows:1,maxRows:5}"
+              :autosize="{ minRows: 1, maxRows: 5 }"
               placeholder="输入消息..."
               :disabled="!authenticated"
               @keydown="handleKeydown"
@@ -399,7 +572,9 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
             />
             <div class="input-actions">
               <n-button text size="tiny" class="action-btn" @click="triggerFilePicker">
-                <template #icon><n-icon size="18"><PaperClipOutlined /></n-icon></template>
+                <template #icon
+                  ><n-icon size="18"><PaperClipOutlined /></n-icon
+                ></template>
               </n-button>
               <n-button
                 type="primary"
@@ -409,7 +584,9 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
                 :loading="sending"
                 @click="handleSendMessage"
               >
-                <template #icon><n-icon><SendOutlined /></n-icon></template>
+                <template #icon
+                  ><n-icon><SendOutlined /></n-icon
+                ></template>
               </n-button>
             </div>
           </div>
@@ -421,72 +598,256 @@ onUnmounted(() => { destroyStarrySky(); wsDisconnect() })
 
 <style scoped>
 /* ── 根 ── */
-.page-root { height: calc(100vh - 104px); display: flex; flex-direction: column; background: #f5f7f9; border-radius: 4px; overflow: hidden; }
+.page-root {
+  height: calc(100vh - 104px);
+  display: flex;
+  flex-direction: column;
+  background: #f5f7f9;
+  border-radius: 4px;
+  overflow: hidden;
+}
 
 /* Agent 栏 */
-.agent-bar { flex-shrink: 0; background: #fff; border-bottom: 1px solid #e8eaec; }
-.agent-scroll { display: flex; align-items: center; gap: 8px; padding: 12px 16px; overflow-x: auto; }
-.agent-scroll::-webkit-scrollbar { height: 4px; }
-.agent-scroll::-webkit-scrollbar-thumb { background: #d9d9d9; border-radius: 2px; }
-.agent-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 16px; border: 2px solid transparent; border-radius: 8px; cursor: pointer; flex-shrink: 0; min-width: 80px; }
-.agent-card:hover { background: #f0f5ff; }
-.agent-card--active { border-color: #2d8cf0; background: #f0f5ff; }
-.agent-name { font-size: 12px; color: #515a6e; }
-.agent-empty { padding: 8px 16px; }
+.agent-bar {
+  flex-shrink: 0;
+  background: #fff;
+  border-bottom: 1px solid #e8eaec;
+}
+.agent-scroll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  overflow-x: auto;
+}
+.agent-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+.agent-scroll::-webkit-scrollbar-thumb {
+  background: #d9d9d9;
+  border-radius: 2px;
+}
+.agent-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 16px;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  min-width: 80px;
+}
+.agent-card:hover {
+  background: #f0f5ff;
+}
+.agent-card--active {
+  border-color: #2d8cf0;
+  background: #f0f5ff;
+}
+.agent-name {
+  font-size: 12px;
+  color: #515a6e;
+}
+.agent-empty {
+  padding: 8px 16px;
+}
 
 /* 主体 */
-.main-body { flex: 1; min-height: 0; display: flex; }
+.main-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
 
 /* 左侧 */
-.side-panel { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; background: #fff; border-right: 1px solid #e8eaec; padding: 16px; }
-.conv-list-wrapper { flex: 1; min-height: 0; overflow: hidden; }
-.conv-row { display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
-.conv-header { display: flex; align-items: center; gap: 4px; }
-.conv-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: #333639; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-time { font-size: 12px; color: #808695; flex-shrink: 0; }
-.conv-preview { font-size: 12px; color: #515a6e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-panel {
+  width: 300px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-right: 1px solid #e8eaec;
+  padding: 16px;
+}
+.conv-list-wrapper {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.conv-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: hidden;
+}
+.conv-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.conv-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #333639;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conv-time {
+  font-size: 12px;
+  color: #808695;
+  flex-shrink: 0;
+}
+.conv-preview {
+  font-size: 12px;
+  color: #515a6e;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 右侧 */
-.chat-area { flex: 1; min-width: 0; position: relative; background: radial-gradient(ellipse at bottom, #1b2735 0%, #090a0f 100%); }
-.welcome {
-  height: 100%; display: flex; align-items: center; justify-content: center;
-  position: relative; z-index: 1;
+.chat-area {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  background: radial-gradient(ellipse at bottom, #1b2735 0%, #090a0f 100%);
 }
-.sky-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.welcome {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  z-index: 1;
+}
+.sky-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
 
 .welcome-inner {
-  text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px;
-  position: relative; z-index: 1;
-  background: rgba(255,255,255,0.08); backdrop-filter: blur(12px);
-  padding: 48px 64px; border-radius: 16px;
-  border: 1px solid rgba(255,255,255,0.1);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  position: relative;
+  z-index: 1;
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  padding: 48px 64px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
-.welcome-title { margin: 0; font-size: 24px; font-weight: 600; color: #fff; }
-.welcome-desc { margin: 0; font-size: 14px; color: rgba(255,255,255,0.6); }
-.welcome-inner .n-icon { filter: drop-shadow(0 0 8px rgba(45,140,240,0.5)); }
-.chat-panel { height: 100%; display: flex; flex-direction: column; position: relative; z-index: 1; }
-.msg-area { flex: 1; min-height: 0; overflow: hidden; padding: 16px 24px; background: rgba(245,247,249,0); }
-.msg-list { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; }
-.msg-row { display: flex; }
-.msg-row--user { justify-content: flex-end; }
-.msg-row--ai { justify-content: flex-start; }
-.msg-bubble { max-width: 70%; padding: 12px 16px; border-radius: 8px; word-wrap: break-word; white-space: pre-wrap; line-height: 1.57; font-size: 14px; }
-.msg-bubble--user { background: #2d8cf0; color: #fff; border-bottom-right-radius: 2px; }
-.msg-bubble--ai { background: #fff; color: #333639; border: 1px solid #e8eaec; border-bottom-left-radius: 2px; }
-.msg-text { margin-bottom: 4px; }
-.msg-time { font-size: 12px; opacity: 0.65; text-align: right; }
-.msg-bubble--ai .msg-time { text-align: left; color: #808695; }
+.welcome-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  color: #fff;
+}
+.welcome-desc {
+  margin: 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.6);
+}
+.welcome-inner .n-icon {
+  filter: drop-shadow(0 0 8px rgba(45, 140, 240, 0.5));
+}
+.chat-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  z-index: 1;
+}
+.msg-area {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 16px 24px;
+  background: rgba(245, 247, 249, 0);
+}
+.msg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+.msg-row {
+  display: flex;
+}
+.msg-row--user {
+  justify-content: flex-end;
+}
+.msg-row--ai {
+  justify-content: flex-start;
+}
+.msg-bubble {
+  max-width: 70%;
+  padding: 12px 16px;
+  border-radius: 8px;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  line-height: 1.57;
+  font-size: 14px;
+}
+.msg-bubble--user {
+  background: #2d8cf0;
+  color: #fff;
+  border-bottom-right-radius: 2px;
+}
+.msg-bubble--ai {
+  background: #fff;
+  color: #333639;
+  border: 1px solid #e8eaec;
+  border-bottom-left-radius: 2px;
+}
+.msg-text {
+  margin-bottom: 4px;
+}
+.msg-time {
+  font-size: 12px;
+  opacity: 0.65;
+  text-align: right;
+}
+.msg-bubble--ai .msg-time {
+  text-align: left;
+  color: #808695;
+}
 .input-bar {
-  background: rgba(255,255,255,0.95);
-  border: 1px solid rgba(232,234,236,0.8);
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(232, 234, 236, 0.8);
   border-radius: 12px;
   padding: 8px 8px 8px 16px;
   margin: 12px 24px 16px;
   display: flex;
   flex-direction: column;
 }
-.input-field { margin-bottom: 4px; }
-.files-bar { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 4px; }
-.input-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; align-self: flex-end; }
-.action-btn { flex-shrink: 0; }
+.input-field {
+  margin-bottom: 4px;
+}
+.files-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.input-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-end;
+}
+.action-btn {
+  flex-shrink: 0;
+}
 </style>

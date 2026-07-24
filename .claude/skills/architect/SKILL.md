@@ -60,8 +60,8 @@ metadata:
 - 根目录 `CLAUDE.md` 的全栈协调规则
 - `backend/CLAUDE.md` 的后端规范
 - `frontend/CLAUDE.md` 的前端规范
-- `CLAUDE.local.md` 的本地配置
-- `docs/` 目录下的已有设计文档
+- `CLAUDE.md` 的本地配置
+- `openspec/` 目录下的已有设计文档
 
 ## 协作契约
 

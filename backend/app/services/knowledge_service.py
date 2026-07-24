@@ -130,7 +130,7 @@ async def execute_import(
             raise AppException(
                 code=ErrorCode.INTERNAL_ERROR,
                 message=f"向量化服务调用失败: {str(e)}",
-            )
+            ) from e
 
         points: List[PointStruct] = []
         for record in knowledge_records:
@@ -303,7 +303,7 @@ async def update_knowledge(
                 raise AppException(
                     code=ErrorCode.INTERNAL_ERROR,
                     message=f"向量化服务调用失败: {str(e)}",
-                )
+                ) from e
 
     await repo.update(record)
     await db.commit()

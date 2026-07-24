@@ -28,11 +28,11 @@ def test_constants_values() -> None:
 
 
 def test_constants_consumer_producer_agreement() -> None:
-    """验证 consumer.py 和 producer.py 导入的是同一份常量"""
-    from utils.consumer import (
+    """验证 Redis 适配器和生产者导入的是同一份常量"""
+    from consumer.redis_streams_adapter import (
         CONSUMER_GROUP as C_CONSUMER_GROUP,
     )
-    from utils.consumer import (
+    from consumer.redis_streams_adapter import (
         TASK_STREAM as C_TASK_STREAM,
     )
     from utils.producer import TASK_STREAM as P_TASK_STREAM

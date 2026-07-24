@@ -45,6 +45,7 @@ metadata:
 - [ ] 是否通过 `AppException` 基类抛异常
 - [ ] 新端点/新 service 是否配套了测试
 - [ ] 是否有逻辑删除（`is_deleted`）字段过滤
+- [ ] 是否遵循`.claude/skills/python3-standards/SKILL.md`中的规范
 
 ### 前端代码审查
 - [ ] 是否遵循 `frontend/CLAUDE.md` 的约定
@@ -52,13 +53,14 @@ metadata:
 - [ ] 是否通过 `src/api/request.ts` 发送请求
 - [ ] 组件是否从 `plugins/naive-ui.ts` 导入
 - [ ] 是否有配套的 vitest 测试
+- [ ] 是否遵循`.claude/skills/vue-standards/SKILL.md`中的规范
 
 ## 必须遵守的规范
 
 - 根目录 `CLAUDE.md` 的全栈协调规则
 - `backend/CLAUDE.md` 的后端规范
 - `frontend/CLAUDE.md` 的前端规范
-- `CLAUDE.local.md` 的本地配置
+- `CLAUDE.md` 的本地配置
 
 ## 协作契约
 

@@ -248,7 +248,8 @@ async def test_consume_maps_unpack_failure_to_drop_without_sensitive_payload() -
         "raw_message_size": len(raw_message),
     }
     assert raw_message not in mocked_logger.mock_calls
-    bound_logger.warning.assert_called_once_with("消费者消息解包失败")
+    # 生产侧调用链为 logger.bind(...).opt(exception=True).warning(...), 多一层 opt 以输出异常堆栈
+    bound_logger.opt.return_value.warning.assert_called_once_with("消费者消息解包失败")
 
 
 async def test_consume_maps_permanent_error_to_drop() -> None:

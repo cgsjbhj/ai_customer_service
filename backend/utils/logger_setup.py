@@ -112,9 +112,12 @@ def _patch_record(record) -> None:
         msg         - 日志消息
         request-id  - 请求 ID (通过 contextvars 注入)
         uri         - 请求 URI 路径 (通过 contextvars 注入)
+    另将 logger.bind() 附加的已知诊断字段 (queue_name/failure_stage/exception_type 等)
+    原样写入 JSON, 便于在消费者异常日志中直接检索异常类型与失败阶段
     :param record: loguru Record 对象 (可变)
     """
     timestamp_ms: int = int(record["time"].timestamp() * 1000)
+    extra = record["extra"]
 
     log_entry = {
         "level": record["level"].name.upper(),
@@ -125,6 +128,10 @@ def _patch_record(record) -> None:
         "request-id": _request_id_var.get() or "",
         "uri": _request_uri_var.get() or "",
     }
+    # 输出 logger.bind() 附加的已知诊断字段 (消费者异常分类等), 仅在调用方 bind 时出现
+    for field_name in ("queue_name", "failure_stage", "exception_type", "raw_message_size"):
+        if field_name in extra:
+            log_entry[field_name] = extra[field_name]
 
     record["extra"]["json_line"] = json.dumps(log_entry, ensure_ascii=False)
 

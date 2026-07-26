@@ -4,32 +4,35 @@
 # @File: embedding_service.py
 # @Author: 金松
 # @Date: 2026/7/14
-# @Desc: 向量化服务 (调用阿里百炼 text-embedding-v3, OpenAI 兼容接口)
+# @Desc: 向量化服务 (调用阿里百炼 text-embedding-v3, OpenAI 兼容异步接口)
 
 from typing import List
 
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 from app.core.config import settings
 
+# 模块级 AsyncOpenAI 单例 (复用 httpx.AsyncClient 连接池, 进程内只构造一次)
+_embedding_client: AsyncOpenAI = AsyncOpenAI(
+    api_key=settings.EMBEDDING_API_KEY,
+    base_url=settings.EMBEDDING_BASE_URL,
+)
 
-def get_embedding_client() -> OpenAI:
+
+def get_embedding_client() -> AsyncOpenAI:
     """
-    创建 OpenAI 兼容客户端, 指向阿里百炼 Embedding API
-    :return: OpenAI 客户端实例
-    :rtype: OpenAI
+    返回进程级唯一的 AsyncOpenAI 客户端, 指向阿里百炼 Embedding API
+    :return: AsyncOpenAI 客户端单例
+    :rtype: AsyncOpenAI
     """
-    return OpenAI(
-        api_key=settings.EMBEDDING_API_KEY,
-        base_url=settings.EMBEDDING_BASE_URL,
-    )
+    return _embedding_client
 
 
 # 阿里百炼 text-embedding-v3 单次请求 batch 上限 (超出返回 400 InvalidParameter)
 _EMBEDDING_BATCH_SIZE: int = 10
 
 
-def embed_texts(texts: List[str]) -> List[List[float]]:
+async def embed_texts(texts: List[str]) -> List[List[float]]:
     """
     将文本列表批量向量化, 自动按 _EMBEDDING_BATCH_SIZE 分批以规避阿里百炼单次 batch 上限
     :param texts: 待向量化的文本列表
@@ -45,7 +48,7 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
     vectors: List[List[float]] = []
     for start in range(0, len(texts), _EMBEDDING_BATCH_SIZE):
         batch = texts[start : start + _EMBEDDING_BATCH_SIZE]
-        response = client.embeddings.create(
+        response = await client.embeddings.create(
             model=settings.EMBEDDING_MODEL,
             input=batch,
             dimensions=settings.EMBEDDING_DIMENSIONS,
@@ -57,7 +60,7 @@ def embed_texts(texts: List[str]) -> List[List[float]]:
     return vectors
 
 
-def embed_text(text: str) -> List[float]:
+async def embed_text(text: str) -> List[float]:
     """
     将单条文本向量化
     :param text: 待向量化的文本
@@ -65,5 +68,5 @@ def embed_text(text: str) -> List[float]:
     :return: 向量
     :rtype: List[float]
     """
-    results = embed_texts([text])
+    results = await embed_texts([text])
     return results[0] if results else []

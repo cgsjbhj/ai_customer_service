@@ -28,7 +28,8 @@ class AgentTaskConsumer(BaseConsumer):
     """消费 Agent 任务并把回答补全到会话。"""
 
     queue_name: ClassVar[str] = AGENT_TASK_QUEUE
-    max_workers: ClassVar[int] = 1
+    # 多 worker 并发: 单条消息处理超时/hang 时, 其他 worker 仍可推进, 避免队列整体冻结
+    max_workers: ClassVar[int] = 200
 
     def unpack_message(self, raw_message: bytes) -> TaskMessage:
         """

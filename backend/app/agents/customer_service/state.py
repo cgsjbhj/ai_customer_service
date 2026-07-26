@@ -6,7 +6,7 @@
 # @Date: 2026/7/9
 # @Desc: 客服 Agent 状态定义
 
-from typing import Annotated, Sequence, TypedDict
+from typing import Annotated, Dict, List, Sequence, TypedDict
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
@@ -25,3 +25,4 @@ class CustomerServiceState(TypedDict):
     session_id: str
     agent_id: str
     user_id: int
+    retrieved_context: List[Dict[str, str]]

@@ -19,7 +19,7 @@ class ConversationPersistenceConsumer(BaseConsumer):
     """消费 JSON 持久化任务并在事务中追加会话消息。"""
 
     queue_name: ClassVar[str] = CONVERSATION_PERSIST_QUEUE
-    max_workers: ClassVar[int] = 1
+    max_workers: ClassVar[int] = 500
 
     def unpack_message(self, raw_message: bytes) -> Dict[str, Any]:
         """

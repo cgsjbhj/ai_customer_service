@@ -21,7 +21,7 @@ class KnowledgeImportConsumer(BaseConsumer):
     """消费知识导入任务并在结束时清理临时文件。"""
 
     queue_name: ClassVar[str] = KNOWLEDGE_IMPORT_QUEUE
-    max_workers: ClassVar[int] = 1
+    max_workers: ClassVar[int] = 10
 
     def unpack_message(self, raw_message: bytes) -> Dict[str, Any]:
         """

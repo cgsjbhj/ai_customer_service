@@ -13,7 +13,6 @@ import json
 import os
 import threading
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
 
 import redis.asyncio as aioredis
 from redis.asyncio import Redis as AIORedis
@@ -23,29 +22,16 @@ from app.core.config import settings
 from utils.logger_setup import logger
 
 # ============================================================
-# DB 分配说明 (写死在代码中, 通过 config.py 的 REDIS_URL 连接)
+# DB 分配说明 (写死在代码中, 通过 config.py 的 REDIS_HOST/PORT/PASSWORD 三件套连接)
 #   db 0: 业务缓存 (会话消息序号、未读消息、通用缓存等)
 #   db 1: FastStream 任务队列 (由 FastStream Broker 自管理, 不走本模块)
 #   -- 新增用途时请在此注释 --
 # ============================================================
 
 
-# 解析 REDIS_URL 提取 host / port / password, 移除 db 部分 (由具体实例指定)
-def _parse_redis_url(url: str) -> Tuple[str, int, str]:
-    """
-    解析 redis:// 格式连接 URL, 提取 host / port / password
-
-    :param url: 如 redis://:foobared@127.0.0.1:6379/0
-    :return: (host, port, password)
-    """
-    parsed = urlparse(url)
-    host: str = parsed.hostname or "127.0.0.1"
-    port: int = parsed.port or 6379
-    password: str = parsed.password or ""
-    return host, port, password
-
-
-_REDIS_HOST, _REDIS_PORT, _REDIS_PASSWORD = _parse_redis_url(settings.REDIS_URL)
+_REDIS_HOST = settings.REDIS_HOST
+_REDIS_PORT = settings.REDIS_PORT
+_REDIS_PASSWORD = settings.REDIS_PASSWORD
 
 # ---- Seq ID 相关常量 ----
 SEQ_CACHE_PREFIX = "seq:conv:"

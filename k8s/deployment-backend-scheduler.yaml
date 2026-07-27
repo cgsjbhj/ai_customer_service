@@ -1,16 +1,14 @@
-# ─── Backend Worker Deployment ───────────────────────────────────────
-# 单副本（Scheduler 不可并发），Pod 内双容器：
-#   - initContainer: scripts/init.sh（alembic 迁移 + admin 种子数据）
-#   - scheduler:     Asyncz 定时任务调度器
-#   - consumer:      FastStream Redis Streams 消费者
-# 与 gm-backend-api 使用同一镜像 Tag 统一升级
+# ─── Backend Scheduler Deployment ───────────────────────────────────────
+# 定时任务调度器（单副本，Asyncz 不可并发）+ DB 迁移 initContainer。
+# 原 worker Deployment 已按角色拆分；异步消费者见 deployment-backend-consumer.yaml。
+# 镜像：gm-backend-scheduler（独立于 api / consumer，单独升级）
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: gm-backend-worker
+  name: gm-backend-scheduler
   namespace: gmcs
   labels:
-    app.kubernetes.io/name: gm-backend-worker
+    app.kubernetes.io/name: gm-backend-scheduler
     app.kubernetes.io/part-of: GMCustomerService
 spec:
   replicas: 1
@@ -18,15 +16,16 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      app: gm-backend-worker
+      app: gm-backend-scheduler
   template:
     metadata:
       labels:
-        app: gm-backend-worker
+        app: gm-backend-scheduler
     spec:
+      # DB 迁移 + 种子数据：幂等，随 scheduler 单副本 Pod 启动时执行一次
       initContainers:
         - name: db-init
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend:latest
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
           command:
             - sh
             - scripts/init.sh
@@ -61,7 +60,7 @@ spec:
       containers:
         # ── Scheduler 容器 ──────────────────────────────────────────
         - name: scheduler
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend:latest
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
           command:
             - .venv/bin/python
             - -m
@@ -171,113 +170,6 @@ spec:
                 - pgrep
                 - -f
                 - scheduler.main
-            initialDelaySeconds: 30
-            periodSeconds: 15
-            timeoutSeconds: 5
-            failureThreshold: 3
-
-        # ── Consumer 容器 ──────────────────────────────────────────
-        - name: consumer
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend:latest
-          command:
-            - .venv/bin/python
-            - -m
-            - consumer.main
-          env:
-            - name: REDIS_HOST
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: REDIS_HOST
-            - name: REDIS_PORT
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: REDIS_PORT
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: gmcs-secret
-                  key: REDIS_PASSWORD
-            - name: REDIS_URL
-              value: "redis://:$(REDIS_PASSWORD)@$(REDIS_HOST):$(REDIS_PORT)/0"
-            - name: POSTGRES_USER
-              valueFrom:
-                secretKeyRef:
-                  name: gmcs-secret
-                  key: POSTGRES_USER
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: gmcs-secret
-                  key: POSTGRES_PASSWORD
-            - name: POSTGRES_HOST
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: POSTGRES_HOST
-            - name: POSTGRES_PORT
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: POSTGRES_PORT
-            - name: POSTGRES_DB
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: POSTGRES_DB
-            - name: DATABASE_URL
-              value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)"
-            - name: QDRANT_HOST
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: QDRANT_HOST
-            - name: QDRANT_GRPC_PORT
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: QDRANT_GRPC_PORT
-            - name: QDRANT_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: gmcs-secret
-                  key: QDRANT_API_KEY
-            - name: LLM_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: gmcs-secret
-                  key: LLM_API_KEY
-            - name: LLM_BASE_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: LLM_BASE_URL
-            - name: LLM_MODEL
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: LLM_MODEL
-            - name: APP_NAME
-              valueFrom:
-                configMapKeyRef:
-                  name: gmcs-config
-                  key: APP_NAME
-          resources:
-            requests:
-              cpu: "500m"
-              memory: "256Mi"
-              ephemeral-storage: "500Mi"
-            limits:
-              cpu: "1000m"
-              memory: "1Gi"
-              ephemeral-storage: "1Gi"
-          livenessProbe:
-            exec:
-              command:
-                - pgrep
-                - -f
-                - consumer.main
             initialDelaySeconds: 30
             periodSeconds: 15
             timeoutSeconds: 5

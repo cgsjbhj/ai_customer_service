@@ -1,6 +1,6 @@
 # ─── Backend API Deployment ──────────────────────────────────────────
 # FastAPI + Uvicorn，3 副本承载 1000 个 WebSocket 连接
-# 与 gm-backend-worker 使用同一镜像 Tag 统一升级
+# 镜像：gm-backend-api（独立于 scheduler / consumer，单独升级）
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,7 +36,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: api
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend:latest
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-api:latest
           command:
             - .venv/bin/uvicorn
             - app.main:app

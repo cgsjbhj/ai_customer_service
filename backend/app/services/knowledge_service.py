@@ -8,7 +8,6 @@
 
 import hashlib
 import json
-import os
 import time
 import uuid
 from typing import List, Optional, Tuple
@@ -186,7 +185,7 @@ async def import_knowledge(
     :return: 异步任务响应 (task_id + 提示)
     :rtype: ImportTaskResponse
     """
-    redis_url = os.getenv("FASTSTREAM_REDIS_URL", "redis://:foobared@127.0.0.1:6379/1")
+    redis_url = settings.FASTSTREAM_REDIS_URL
 
     task_id = str(uuid.uuid4())
     payload = {

@@ -16,6 +16,7 @@ from faststream.message import StreamMessage
 from faststream.middlewares.acknowledgement.config import AckPolicy
 from faststream.redis import RedisBroker, StreamSub
 
+from app.core.config import settings
 from consumer.base_consumer import BaseConsumer, ConsumerResult
 from consumer.broker_adapter import BrokerAdapter
 from consumer.queue_names import (
@@ -25,7 +26,6 @@ from consumer.queue_names import (
 )
 from utils.constants import (
     CONSUMER_GROUP,
-    DEFAULT_REDIS_URL,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
     PERSIST_GROUP,
@@ -124,7 +124,7 @@ class RedisStreamsAdapter(BrokerAdapter):
 
     def __init__(
         self,
-        redis_url: str = DEFAULT_REDIS_URL,
+        redis_url: str = "",
         broker: Optional[RedisBroker] = None,
         topologies: Optional[Dict[str, RedisStreamTopology]] = None,
     ) -> None:
@@ -139,7 +139,8 @@ class RedisStreamsAdapter(BrokerAdapter):
         :return: None
         :rtype: None
         """
-        self._broker = RedisBroker(redis_url) if broker is None else broker
+        resolved_url = redis_url or settings.FASTSTREAM_REDIS_URL
+        self._broker = RedisBroker(resolved_url) if broker is None else broker
         self._topologies = build_redis_stream_topologies() if topologies is None else topologies
         self._registered_queue_names: Set[str] = set()
 

@@ -1,0 +1,41 @@
+# ─── backend/.dockerignore ──────────────────────────────────────────────
+# 作用：docker build 时缩小 context（context 根 = backend/），
+#       避免把 .venv / 缓存 / 测试 / 本地环境变量打入镜像。
+# 注意：本文件必须放在 build context 根目录（backend/），Docker 不读 k8s/ 下的忽略文件。
+#       与 k8s/Dockerfile.backend-api、k8s/Dockerfile.backend-worker 配套使用。
+
+# ── Python 虚拟环境与字节码缓存 ──
+# 关键：.venv 由镜像内 `uv sync` 重新生成，绝不能用宿主机（macOS）的二进制覆盖
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# ── 测试与覆盖率（生产镜像不需要）──
+tests/
+.coverage
+.coverage.*
+htmlcov/
+
+# ── 运行时产物（日志/上传由运行时或 PVC 生成）──
+logs/
+uploads/
+
+# ── 本地环境变量（k8s 通过 secret/configmap 注入，禁止入镜像）──
+.env
+.env.development
+.env.production
+
+# ── 工具 / 编辑器 / OS 杂物 ──
+.codegraph/
+.cgrignore
+.vite/
+.vscode/
+.idea/
+.DS_Store
+CLAUDE.md
+Dockerfile.scheduler

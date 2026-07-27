@@ -1,0 +1,82 @@
+# ─── k8s/Dockerfile.backend-scheduler ───────────────────────────────────
+# 用途：构建定时任务调度器镜像（gm-backend-scheduler），
+#       对应 k8s/deployment-backend-scheduler.yaml。
+#       Asyncz 定时任务调度器（单实例，不可并发）；DB 迁移由同 Deployment 的
+#       initContainer(db-init) 执行 scripts/init.sh。
+#
+# 镜像：ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
+#
+# Build context 必须指向 backend/（COPY 路径相对 backend/）：
+#   docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest \
+#     -f k8s/Dockerfile.backend-scheduler backend/
+#
+# 推送：
+#   docker push ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
+#
+# 运行：默认 .venv/bin/python -m scheduler.main。
+#       镜像含全量源码以保证依赖完整（scheduler 间接依赖 app/services 等），
+#       独立镜像的价值在于与 api/consumer 解耦升级与扩缩容，而非瘦身。
+# ────────────────────────────────────────────────────────────────────────
+
+# ── 1. 系统基础 ──────────────────────────────────────────────────────
+FROM python:3.12-slim AS base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai \
+    UV_PYTHON=/usr/local/bin/python3.12 \
+    UV_INDEX_URL="http://mirrors.tencent.com/pypi/simple/" \
+    UV_HTTP_TIMEOUT=300
+
+# 覆写 apt 源为腾讯云镜像（DEB822 格式），加速国内构建
+RUN echo "Types: deb" > /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: http://mirrors.tencent.com/debian" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Suites: trixie trixie-updates" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Types: deb" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: http://mirrors.tencent.com/debian-security" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Suites: trixie-security" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources
+
+# 安装运行时库: libglib2.0-0 (企微 C-SDK 所需) + tzdata (时区)
+RUN apt update && apt install -y --no-install-recommends \
+    libglib2.0-0 \
+    tzdata \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo $TZ > /etc/timezone \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── 2. 安装 uv ───────────────────────────────────────────────────────
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /uvx /usr/local/bin/
+
+# ── 3. 工作目录 ──────────────────────────────────────────────────────
+WORKDIR /app
+
+# ── 4. 安装项目依赖 ──────────────────────────────────────────────────
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+# ── 5. 复制源码 ──────────────────────────────────────────────────────
+COPY app/           app/
+COPY scheduler/     scheduler/
+COPY utils/         utils/
+COPY proto/         proto/
+COPY consumer/      consumer/
+COPY resources/     resources/
+COPY scripts/       scripts/
+
+# ── 6. 数据库迁移文件（initContainer 的 scripts/init.sh 需要 alembic）──
+COPY alembic/       alembic/
+COPY alembic.ini    .
+
+# ── 7. 企微 C-SDK 动态库 ────────────────────────────────────────────
+# .so 文件太大不进 git，构建前需手动放置或 mount；没有时运行时优雅降级
+COPY lib/           lib/
+
+# ── 8. 默认入口（对应 deployment-backend-scheduler）──────────────────
+# scheduler 是独立进程，不监听 HTTP 端口，无需 EXPOSE
+CMD [".venv/bin/python", "-m", "scheduler.main"]

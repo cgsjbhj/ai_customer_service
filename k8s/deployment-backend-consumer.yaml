@@ -1,0 +1,136 @@
+# ─── Backend Consumer Deployment ────────────────────────────────────────
+# 异步任务消费者（FastStream + Redis Streams）。
+# 原 worker Deployment 已按角色拆分；定时任务/DB 迁移见 deployment-backend-scheduler.yaml。
+# 镜像：gm-backend-consumer（独立于 api / scheduler，单独升级）
+# 注：consumer 可按需扩 replicas（kubectl scale deployment/gm-backend-consumer --replicas=N），
+#     迁移职责已交给 scheduler，本 Deployment 不含 initContainer。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gm-backend-consumer
+  namespace: gmcs
+  labels:
+    app.kubernetes.io/name: gm-backend-consumer
+    app.kubernetes.io/part-of: GMCustomerService
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: gm-backend-consumer
+  template:
+    metadata:
+      labels:
+        app: gm-backend-consumer
+    spec:
+      containers:
+        # ── Consumer 容器 ──────────────────────────────────────────
+        - name: consumer
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-consumer:latest
+          command:
+            - .venv/bin/python
+            - -m
+            - consumer.main
+          env:
+            - name: REDIS_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: REDIS_HOST
+            - name: REDIS_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: REDIS_PORT
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: REDIS_PASSWORD
+            - name: REDIS_URL
+              value: "redis://:$(REDIS_PASSWORD)@$(REDIS_HOST):$(REDIS_PORT)/0"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: POSTGRES_HOST
+            - name: POSTGRES_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: POSTGRES_PORT
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: POSTGRES_DB
+            - name: DATABASE_URL
+              value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)"
+            - name: QDRANT_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: QDRANT_HOST
+            - name: QDRANT_GRPC_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: QDRANT_GRPC_PORT
+            - name: QDRANT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: QDRANT_API_KEY
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: LLM_API_KEY
+            - name: LLM_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: LLM_BASE_URL
+            - name: LLM_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: LLM_MODEL
+            - name: APP_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: APP_NAME
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "256Mi"
+              ephemeral-storage: "500Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+              ephemeral-storage: "1Gi"
+          livenessProbe:
+            exec:
+              command:
+                - pgrep
+                - -f
+                - consumer.main
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3

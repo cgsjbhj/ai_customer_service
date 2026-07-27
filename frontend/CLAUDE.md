@@ -82,10 +82,10 @@ npx playwright install chromium
 
 ### 测试文件组织
 
-| 目录 | 测试类型 | 运行器 |
-|------|---------|--------|
-| `tests/unit/` | 单元测试（composable、工具函数） | Vitest |
-| `tests/e2e/` | 端到端测试（页面流程） | Playwright |
+| 目录          | 测试类型                         | 运行器     |
+| ------------- | -------------------------------- | ---------- |
+| `tests/unit/` | 单元测试（composable、工具函数） | Vitest     |
+| `tests/e2e/`  | 端到端测试（页面流程）           | Playwright |
 
 ### 新增测试的规则
 

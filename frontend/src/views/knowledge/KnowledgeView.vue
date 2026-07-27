@@ -85,7 +85,11 @@ const columns: DataTableColumns<KnowledgeItem> = [
     key: 'status',
     width: 80,
     render: (row) =>
-      h(NTag, { type: row.status === 1 ? 'success' : 'error', size: 'small' }, { default: () => (row.status === 1 ? '启用' : '禁用') }),
+      h(
+        NTag,
+        { type: row.status === 1 ? 'success' : 'error', size: 'small' },
+        { default: () => (row.status === 1 ? '启用' : '禁用') },
+      ),
   },
   {
     title: '原始文本',
@@ -105,29 +109,46 @@ const columns: DataTableColumns<KnowledgeItem> = [
     key: 'hotness',
     width: 70,
     render: (row) =>
-      h(NTag, { type: row.hotness > 5 ? 'warning' : 'default', size: 'small' }, { default: () => row.hotness.toString() }),
+      h(
+        NTag,
+        { type: row.hotness > 5 ? 'warning' : 'default', size: 'small' },
+        { default: () => row.hotness.toString() },
+      ),
   },
   {
     title: '操作',
     key: 'actions',
     width: 260,
     render: (row) => {
-      return h(NSpace, { size: 6 }, {
-        default: () => [
-          h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => '编辑' }),
-          h(NButton, {
-            size: 'small',
-            type: row.status === 1 ? 'warning' : 'success',
-            onClick: () => onToggleStatus(row),
-          }, { default: () => (row.status === 1 ? '禁用' : '启用') }),
-          h(NPopconfirm, {
-            onPositiveClick: () => onDelete(row),
-          }, {
-            default: () => '确认物理删除该条知识？',
-            trigger: () => h(NButton, { size: 'small', type: 'error' }, { default: () => '删除' }),
-          }),
-        ],
-      })
+      return h(
+        NSpace,
+        { size: 6 },
+        {
+          default: () => [
+            h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => '编辑' }),
+            h(
+              NButton,
+              {
+                size: 'small',
+                type: row.status === 1 ? 'warning' : 'success',
+                onClick: () => onToggleStatus(row),
+              },
+              { default: () => (row.status === 1 ? '禁用' : '启用') },
+            ),
+            h(
+              NPopconfirm,
+              {
+                onPositiveClick: () => onDelete(row),
+              },
+              {
+                default: () => '确认物理删除该条知识？',
+                trigger: () =>
+                  h(NButton, { size: 'small', type: 'error' }, { default: () => '删除' }),
+              },
+            ),
+          ],
+        },
+      )
     },
   },
 ]
@@ -220,7 +241,9 @@ async function onImportSubmit(): Promise<void> {
       importKnowledgeBaseId.value,
       importBusinessModule.value || undefined,
     )
-    message.success(`导入完成: 成功 ${result.success} 条, 跳过 ${result.skipped} 条, 失败 ${result.failed} 条`)
+    message.success(
+      `导入完成: 成功 ${result.success} 条, 跳过 ${result.skipped} 条, 失败 ${result.failed} 条`,
+    )
     if (result.errors.length > 0) {
       console.warn('导入警告:', result.errors.slice(0, 5))
     }
@@ -396,7 +419,9 @@ onMounted(() => {
       <template #footer>
         <n-space justify="end">
           <n-button @click="importVisible = false">取消</n-button>
-          <n-button type="primary" :loading="importSubmitting" @click="onImportSubmit">确认导入</n-button>
+          <n-button type="primary" :loading="importSubmitting" @click="onImportSubmit"
+            >确认导入</n-button
+          >
         </n-space>
       </template>
     </n-modal>

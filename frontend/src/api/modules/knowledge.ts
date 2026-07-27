@@ -79,7 +79,9 @@ export async function importKnowledge(
   }) as unknown as Promise<ImportResult>
 }
 
-export async function listKnowledge(params: KnowledgeListParams = {}): Promise<KnowledgeListResponse> {
+export async function listKnowledge(
+  params: KnowledgeListParams = {},
+): Promise<KnowledgeListResponse> {
   return request.post('/knowledge/list', params) as unknown as Promise<KnowledgeListResponse>
 }
 

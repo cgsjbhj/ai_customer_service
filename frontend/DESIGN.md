@@ -1,36 +1,36 @@
 ---
-version: "2.1.0"
+version: '2.1.0'
 name: Naive-UI-Admin Design System
 description: Naive UI Admin 是一个基于 Naive UI 设计语言构建的企业级中后台管理系统的设计体系。它以 Naive UI 的原始设计令牌为基础，向上叠加了一套面向管理后台的特化设计决策：深色侧边栏 + 浅色内容区的经典管理后台画布二分法、以蓝色（#2d8cf0）为主品牌色的 18 色调色板系统、三种导航模式（vertical / horizontal / horizontal-mix）的空间组织策略，以及基于页面过渡动画和标签页系统的微交互层。整个系统以"功能可见性优先"为核心原则——每个 UI 元素的存在都服务于管理任务的高效完成，装饰性效果被严格约束在过渡动画和必要的情感化反馈中。
 
 colors:
-  primary: "#2d8cf0"
-  primary-hover: "#4a9ef5"
-  primary-pressed: "#1a6ed4"
-  primary-suppl: "#2d8cf0"
-  sidebar-dark-bg: "#001529"
-  sidebar-dark-text: "#ffffffb3"
-  sidebar-dark-active: "#2d8cf0"
-  sidebar-light-bg: "#ffffff"
-  sidebar-light-text: "#515a6e"
-  header-bg: "#ffffff"
-  header-text: "#515a6e"
-  content-bg: "#f5f7f9"
-  content-bg-dark: "#101014"
-  card-bg: "#ffffff"
-  card-bg-dark: "#1e1e1e"
-  border-light: "#e8eaec"
-  border-dark: "#333335"
-  text-primary: "#333639"
-  text-secondary: "#515a6e"
-  text-tertiary: "#808695"
-  text-disabled: "#c2c2c2"
-  success: "#18a058"
-  warning: "#f0a020"
-  error: "#d03050"
-  info: "#2080f0"
-  tag-bg: "#f0f0f0"
-  mask-bg: "rgba(0, 0, 0, 0.4)"
+  primary: '#2d8cf0'
+  primary-hover: '#4a9ef5'
+  primary-pressed: '#1a6ed4'
+  primary-suppl: '#2d8cf0'
+  sidebar-dark-bg: '#001529'
+  sidebar-dark-text: '#ffffffb3'
+  sidebar-dark-active: '#2d8cf0'
+  sidebar-light-bg: '#ffffff'
+  sidebar-light-text: '#515a6e'
+  header-bg: '#ffffff'
+  header-text: '#515a6e'
+  content-bg: '#f5f7f9'
+  content-bg-dark: '#101014'
+  card-bg: '#ffffff'
+  card-bg-dark: '#1e1e1e'
+  border-light: '#e8eaec'
+  border-dark: '#333335'
+  text-primary: '#333639'
+  text-secondary: '#515a6e'
+  text-tertiary: '#808695'
+  text-disabled: '#c2c2c2'
+  success: '#18a058'
+  warning: '#f0a020'
+  error: '#d03050'
+  info: '#2080f0'
+  tag-bg: '#f0f0f0'
+  mask-bg: 'rgba(0, 0, 0, 0.4)'
 
 typography:
   page-title:
@@ -121,83 +121,83 @@ spacing:
 
 components:
   sidebar-dark:
-    backgroundColor: "{colors.sidebar-dark-bg}"
-    textColor: "{colors.sidebar-dark-text}"
-    typography: "{typography.menu-label}"
+    backgroundColor: '{colors.sidebar-dark-bg}'
+    textColor: '{colors.sidebar-dark-text}'
+    typography: '{typography.menu-label}'
     itemHeight: 48px
     collapsedWidth: 64px
     expandedWidth: 200px
   sidebar-light:
-    backgroundColor: "{colors.sidebar-light-bg}"
-    textColor: "{colors.sidebar-light-text}"
-    typography: "{typography.menu-label}"
+    backgroundColor: '{colors.sidebar-light-bg}'
+    textColor: '{colors.sidebar-light-text}'
+    typography: '{typography.menu-label}'
     itemHeight: 48px
     collapsedWidth: 64px
     expandedWidth: 200px
   header-bar:
-    backgroundColor: "{colors.header-bg}"
-    textColor: "{colors.header-text}"
-    typography: "{typography.body}"
+    backgroundColor: '{colors.header-bg}'
+    textColor: '{colors.header-text}'
+    typography: '{typography.body}'
     height: 56px
     padding: 0 24px
   tag-bar:
-    backgroundColor: "{colors.header-bg}"
-    textColor: "{colors.text-secondary}"
-    typography: "{typography.tab-label}"
+    backgroundColor: '{colors.header-bg}'
+    textColor: '{colors.text-secondary}'
+    typography: '{typography.tab-label}'
     height: 40px
     tagMinWidth: 80px
     tagHeight: 32px
   content-area:
-    backgroundColor: "{colors.content-bg}"
-    padding: "{spacing.md}"
+    backgroundColor: '{colors.content-bg}'
+    padding: '{spacing.md}'
     minHeight: calc(100vh - 56px)
   page-card:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.base}"
-    padding: "{spacing.lg}"
-    borderColor: "{colors.border-light}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.base}'
+    padding: '{spacing.lg}'
+    borderColor: '{colors.border-light}'
   stat-card:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.base}"
-    padding: "{spacing.lg}"
-    borderColor: "{colors.border-light}"
-    hoverShadow: "0 2px 8px rgba(0, 0, 0, 0.08)"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.base}'
+    padding: '{spacing.lg}'
+    borderColor: '{colors.border-light}'
+    hoverShadow: '0 2px 8px rgba(0, 0, 0, 0.08)'
   table-container:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.base}"
-    padding: "{spacing.lg}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.base}'
+    padding: '{spacing.lg}'
   form-card:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.base}"
-    padding: "{spacing.lg}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.base}'
+    padding: '{spacing.lg}'
   button-primary:
-    backgroundColor: "{colors.primary}"
-    textColor: "#ffffff"
-    typography: "{typography.button-label}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '{colors.primary}'
+    textColor: '#ffffff'
+    typography: '{typography.button-label}'
+    rounded: '{rounded.sm}'
     height: 34px
     padding: 0 20px
   button-default:
-    backgroundColor: "#ffffff"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.button-label}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '#ffffff'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.button-label}'
+    rounded: '{rounded.sm}'
     height: 34px
     padding: 0 20px
-    borderColor: "{colors.border-light}"
+    borderColor: '{colors.border-light}'
   button-danger:
-    backgroundColor: "{colors.error}"
-    textColor: "#ffffff"
-    typography: "{typography.button-label}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '{colors.error}'
+    textColor: '#ffffff'
+    typography: '{typography.button-label}'
+    rounded: '{rounded.sm}'
     height: 34px
     padding: 0 20px
   button-sm:
@@ -208,40 +208,40 @@ components:
     height: 40px
     padding: 0 24px
   input-field:
-    backgroundColor: "#ffffff"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '#ffffff'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.sm}'
     height: 34px
     padding: 0 12px
-    borderColor: "{colors.border-light}"
+    borderColor: '{colors.border-light}'
   modal-overlay:
-    backgroundColor: "{colors.mask-bg}"
+    backgroundColor: '{colors.mask-bg}'
   modal-container:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.md}"
-    padding: "{spacing.lg}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.md}'
+    padding: '{spacing.lg}'
   drawer-container:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    padding: "{spacing.lg}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    padding: '{spacing.lg}'
   tag-chip:
-    backgroundColor: "{colors.tag-bg}"
-    textColor: "{colors.text-secondary}"
-    typography: "{typography.badge}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '{colors.tag-bg}'
+    textColor: '{colors.text-secondary}'
+    typography: '{typography.badge}'
+    rounded: '{rounded.sm}'
     height: 22px
     padding: 0 8px
   dropdown-menu:
-    backgroundColor: "{colors.card-bg}"
-    textColor: "{colors.text-primary}"
-    typography: "{typography.body}"
-    rounded: "{rounded.sm}"
+    backgroundColor: '{colors.card-bg}'
+    textColor: '{colors.text-primary}'
+    typography: '{typography.body}'
+    rounded: '{rounded.sm}'
     padding: 4px 0
-    boxShadow: "0 2px 8px rgba(0, 0, 0, 0.12)"
+    boxShadow: '0 2px 8px rgba(0, 0, 0, 0.12)'
 ---
 
 ## 概述
@@ -257,6 +257,7 @@ Naive UI Admin 是一个面向企业级中后台管理场景的设计体系，�
 **微交互层**由三个子系统组成：多标签页栏（标签页式页面切换，支持拖拽排序、右键上下文菜单和持久化恢复）、页面过渡动画（6 种可选动画，默认使用 zoom-fade 渐变效果）、以及锁屏机制（在无操作 3600 秒后自动锁定屏幕）。这些微交互不是点缀——标签页系统是管理后台多任务工作流的刚需，锁屏是企业数据安全的基本要求。
 
 **关键设计特征：**
+
 - 深色侧边栏 (`{colors.sidebar-dark-bg}`) + 浅色内容区 (`{colors.content-bg}`) 的经典画布二分法，是管理后台可读性与导航效率的最优解。
 - 18 色调色板系统，悬停/按下状态由 `lighten()` 函数自动派生，保证所有主题色下的交互一致性。
 - 三种导航模式 (Vertical / Horizontal / Horizontal-Mix) 共享同一路由-权限管道，架构层面零冗余。
@@ -296,12 +297,12 @@ Naive UI Admin 是一个面向企业级中后台管理场景的设计体系，�
 
 ### 文字层级
 
-| Token | 色值 | 用途 |
-|---|---|---|
-| `{colors.text-primary}` | `#333639` | 主要文字：页面标题、卡片标题、正文、表格数据 |
-| `{colors.text-secondary}` | `#515a6e` | 次要文字：描述文本、标签栏文字、辅助说明 |
-| `{colors.text-tertiary}` | `#808695` | 三级文字：占位符、禁用态文字、面包屑分隔符 |
-| `{colors.text-disabled}` | `#c2c2c2` | 禁用态文字 |
+| Token                     | 色值      | 用途                                         |
+| ------------------------- | --------- | -------------------------------------------- |
+| `{colors.text-primary}`   | `#333639` | 主要文字：页面标题、卡片标题、正文、表格数据 |
+| `{colors.text-secondary}` | `#515a6e` | 次要文字：描述文本、标签栏文字、辅助说明     |
+| `{colors.text-tertiary}`  | `#808695` | 三级文字：占位符、禁用态文字、面包屑分隔符   |
+| `{colors.text-disabled}`  | `#c2c2c2` | 禁用态文字                                   |
 
 ### 遮罩
 
@@ -323,19 +324,19 @@ v-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif
 
 ### 层级
 
-| Token | 字号 | 字重 | 行高 | 用途 |
-|---|---|---|---|---|
-| `{typography.page-title}` | 24px | 600 | 1.33 | 页面主标题（如"系统设置"、"仪表盘"） |
-| `{typography.card-title}` | 18px | 600 | 1.4 | 卡片标题、模态框标题、抽屉标题 |
-| `{typography.section-title}` | 16px | 600 | 1.5 | 区块小标题（如卡片内的 section header） |
-| `{typography.body}` | 14px | 400 | 1.57 | 全局默认正文字号：表格数据、表单标签、描述文本 |
-| `{typography.body-strong}` | 14px | 600 | 1.57 | 强调正文（如表格中的关键数字、统计数值） |
-| `{typography.caption}` | 12px | 400 | 1.5 | 辅助说明文字、时间戳、面包屑 |
-| `{typography.table-header}` | 14px | 600 | 1.57 | 表格列头 |
-| `{typography.menu-label}` | 14px | 400 | 1.5 | 侧边栏和顶部菜单项 |
-| `{typography.tab-label}` | 14px | 400 | 1.5 | 多标签页栏中的标签名称 |
-| `{typography.button-label}` | 14px | 400 | 1.0 | 按钮内文字 |
-| `{typography.badge}` | 12px | 400 | 1.0 | 标签/徽章/芯片文字 |
+| Token                        | 字号 | 字重 | 行高 | 用途                                           |
+| ---------------------------- | ---- | ---- | ---- | ---------------------------------------------- |
+| `{typography.page-title}`    | 24px | 600  | 1.33 | 页面主标题（如"系统设置"、"仪表盘"）           |
+| `{typography.card-title}`    | 18px | 600  | 1.4  | 卡片标题、模态框标题、抽屉标题                 |
+| `{typography.section-title}` | 16px | 600  | 1.5  | 区块小标题（如卡片内的 section header）        |
+| `{typography.body}`          | 14px | 400  | 1.57 | 全局默认正文字号：表格数据、表单标签、描述文本 |
+| `{typography.body-strong}`   | 14px | 600  | 1.57 | 强调正文（如表格中的关键数字、统计数值）       |
+| `{typography.caption}`       | 12px | 400  | 1.5  | 辅助说明文字、时间戳、面包屑                   |
+| `{typography.table-header}`  | 14px | 600  | 1.57 | 表格列头                                       |
+| `{typography.menu-label}`    | 14px | 400  | 1.5  | 侧边栏和顶部菜单项                             |
+| `{typography.tab-label}`     | 14px | 400  | 1.5  | 多标签页栏中的标签名称                         |
+| `{typography.button-label}`  | 14px | 400  | 1.0  | 按钮内文字                                     |
+| `{typography.badge}`         | 12px | 400  | 1.0  | 标签/徽章/芯片文字                             |
 
 ### 排版原则
 
@@ -366,12 +367,15 @@ v-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif
 ### 三种导航布局模式
 
 #### Vertical 模式（默认）
+
 侧边栏固定在左侧（深色背景），顶栏横跨剩余宽度。这是经典的中后台布局——导航在左，操作在上，内容居中。适合 5–20 个一级菜单项的场景。
 
 #### Horizontal 模式
+
 菜单栏横跨顶部（在顶栏下方），侧边栏完全消失。内容区域获得最大水平空间。适合菜单项较少（≤ 5 个一级菜单）、需要宽表格或复杂仪表盘的场景。
 
 #### Horizontal-Mix 模式
+
 一级菜单在顶部横向排列，选中后次级菜单出现在左侧侧边栏中。这是信息架构较深时的最优解——顶部提供全局导航，侧边栏提供局部上下文。适合 3–8 个一级菜单、每个下有 3–10 个子菜单的场景。
 
 ### 留白哲学
@@ -382,12 +386,12 @@ v-sans, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif
 
 Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自定义覆盖：
 
-| 层级 | 处理方式 | 用途 |
-|---|---|---|
-| 0 | 无阴影，平坦 | 默认表面：卡片、表格、表单区块 |
-| 1 | `0 1px 2px -2px rgba(0,0,0,0.08), 0 3px 6px rgba(0,0,0,0.04), 0 5px 12px 4px rgba(0,0,0,0.04)` | 轻微悬浮：下拉菜单、气泡卡片、选择器弹出层 |
-| 2 | `0 3px 6px -4px rgba(0,0,0,0.12), 0 6px 16px rgba(0,0,0,0.08), 0 9px 28px 8px rgba(0,0,0,0.05)` | 中等悬浮：模态框 |
-| 3 | `0 6px 16px -9px rgba(0,0,0,0.08), 0 9px 28px rgba(0,0,0,0.05), 0 12px 48px 16px rgba(0,0,0,0.03)` | 重度悬浮：抽屉 |
+| 层级 | 处理方式                                                                                           | 用途                                       |
+| ---- | -------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| 0    | 无阴影，平坦                                                                                       | 默认表面：卡片、表格、表单区块             |
+| 1    | `0 1px 2px -2px rgba(0,0,0,0.08), 0 3px 6px rgba(0,0,0,0.04), 0 5px 12px 4px rgba(0,0,0,0.04)`     | 轻微悬浮：下拉菜单、气泡卡片、选择器弹出层 |
+| 2    | `0 3px 6px -4px rgba(0,0,0,0.12), 0 6px 16px rgba(0,0,0,0.08), 0 9px 28px 8px rgba(0,0,0,0.05)`    | 中等悬浮：模态框                           |
+| 3    | `0 6px 16px -9px rgba(0,0,0,0.08), 0 9px 28px rgba(0,0,0,0.05), 0 12px 48px 16px rgba(0,0,0,0.03)` | 重度悬浮：抽屉                             |
 
 ### 管理后台语境下的高程使用原则
 
@@ -400,15 +404,15 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 
 ### 圆角尺度
 
-| Token | 数值 | 用途 |
-|---|---|---|
-| `{rounded.none}` | 0 | 无圆角: 表格边缘、分割面板 |
-| `{rounded.sm}` | 2px | 轻微圆角: 输入框、按钮、选择器、标签 |
-| `{rounded.base}` | 4px | 标准圆角: 卡片、表格容器 |
-| `{rounded.md}` | 8px | 中等圆角: 模态框、抽屉 |
-| `{rounded.lg}` | 12px | 较大圆角: 统计卡片（个别场景） |
-| `{rounded.xl}` | 16px | 大圆角: 极少使用 |
-| `{rounded.full}` | 9999px | 全圆角: 头像、徽章 |
+| Token            | 数值   | 用途                                 |
+| ---------------- | ------ | ------------------------------------ |
+| `{rounded.none}` | 0      | 无圆角: 表格边缘、分割面板           |
+| `{rounded.sm}`   | 2px    | 轻微圆角: 输入框、按钮、选择器、标签 |
+| `{rounded.base}` | 4px    | 标准圆角: 卡片、表格容器             |
+| `{rounded.md}`   | 8px    | 中等圆角: 模态框、抽屉               |
+| `{rounded.lg}`   | 12px   | 较大圆角: 统计卡片（个别场景）       |
+| `{rounded.xl}`   | 16px   | 大圆角: 极少使用                     |
+| `{rounded.full}` | 9999px | 全圆角: 头像、徽章                   |
 
 ### 形状原则
 
@@ -422,6 +426,7 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 ### 侧边栏
 
 **`sidebar-dark`** — 默认导航主题，深色背景侧边栏。
+
 - 背景 `{colors.sidebar-dark-bg}` (`#001529`)，菜单项默认文字 `{colors.sidebar-dark-text}` (`#ffffffb3`)。
 - 展开宽度 `{sidebar-dark.expandedWidth}` 200px，折叠宽度 `{sidebar-dark.collapsedWidth}` 64px。
 - 选中态：纯白文字 + 左侧 3px 主品牌色 (`{colors.primary}`) 边框标记。
@@ -430,6 +435,7 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 - 菜单图标使用 `@vicons/antd` 图标库（Ant Design Icons for Vue 3），尺寸 18–20px。
 
 **`sidebar-light`** — 浅色导航主题。
+
 - 背景 `{colors.sidebar-light-bg}` (`#ffffff`)，菜单项默认文字 `{colors.sidebar-light-text}` (`#515a6e`)。
 - 选中态：主品牌色文字 + 主品牌色左边框。
 - 其他结构与 dark 变体一致。
@@ -437,6 +443,7 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 ### 顶栏
 
 **`header-bar`** — 页面顶部导航栏。
+
 - 背景 `{colors.header-bg}` (`#ffffff`)，高度 56px，水平内边距 24px。
 - 左侧：侧边栏折叠/展开按钮（仅在 Vertical 模式下可见）+ 面包屑导航（`{typography.caption}` 层级，含页面图标）。
 - 右侧：操作图标组 — 全局搜索、GitHub 链接、全屏切换、锁屏、通知。图标间距 8–12px，悬停时背景变灰。
@@ -446,6 +453,7 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 ### 标签栏
 
 **`tag-bar`** — 多标签页导航栏。
+
 - 背景 `{colors.header-bg}` (`#ffffff`)，高度 40px。
 - 标签最小宽度 80px，高度 32px，带 2px 圆角。
 - 当前激活标签：主品牌色 (`{colors.primary}`) 文字 + 主品牌色底部边框指示器。
@@ -457,6 +465,7 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 ### 内容区
 
 **`content-area`** — 主内容渲染区域。
+
 - 背景 `{colors.content-bg}` (`#f5f7f9`)，内边距 16px。
 - 内部通过 `<router-view>` 渲染页面组件，被 `<keep-alive>` 包裹以保留标记了 `meta.keepAlive` 的页面状态。
 - 页面切换时应用过渡动画：`<transition>` 包裹，动画类型由 `pageAnimateType` 设置控制（默认 zoom-fade）。
@@ -466,23 +475,27 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 ### 卡片
 
 **`page-card`** — 标准页面卡片。
+
 - 背景 `{colors.card-bg}` (`#ffffff`)，边框 `1px solid {colors.border-light}` (`#e8eaec`)，圆角 `{rounded.base}` 4px。
 - 内边距 `{spacing.lg}` 24px。
 - 可选卡片标题区域：左对齐标题文字 (`{typography.card-title}`，18px / 600) + 右侧操作按钮区。
 - 所有列表页、表单页、详情页的内容均包裹在此类卡片中。卡片是管理后台信息架构的基本单元。
 
 **`stat-card`** — 统计指标卡片。
+
 - 与 `page-card` 共享相同的表面样式，额外增加悬停阴影 (`0 2px 8px rgba(0,0,0,0.08)`)。
 - 内容布局：左对齐数值（大字号 24–30px / 600 字重）+ 指标名称（14px / `{colors.text-secondary}`）+ 右侧图标或趋势指示器。
 - 应用于仪表盘控制台页面的概览统计区。
 
 **`table-container`** — 表格容器。
+
 - 与 `page-card` 共享表面样式，但内部内边距可能根据表格需求调整为 16px 或 0（全宽表格）。
 - 表格头部固定：深灰背景（`#fafafa`），列头文字 14px / 600 字重 / `{colors.text-primary}`。
 - 表格行高 48px，斑马纹可选，行悬停背景微变（`#f5f7fa`）。
 - 分页器固定在表格底部，右对齐。默认每页 10 条，可选 10/20/30/40/50 条。
 
 **`form-card`** — 表单区块。
+
 - 与 `page-card` 共享表面样式。
 - 表单标签左对齐或顶部对齐（由具体页面决定），标签文字 `{typography.body}` 14px / `{colors.text-primary}`。
 - 表单控件间距：垂直 16–24px，水平标签-输入框间隔 12px。
@@ -493,23 +506,28 @@ Naive UI Admin 的高程系统直接继承 Naive UI 的阴影令牌，不做自�
 Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体：
 
 **`button-primary`** — 主操作按钮。
+
 - 背景 `{colors.primary}`，文字白色，圆角 `{rounded.sm}` 2px，高度 34px，水平内边距 20px。
 - 悬停态：`{colors.primary-hover}`（6% 明度衰减），按下态：`{colors.primary-pressed}`。
 - 使用场景：搜索、保存、提交、确认等主要操作。
 
 **`button-default`** — 次级/默认按钮。
+
 - 背景白色，文字 `{colors.text-primary}`，边框 `1px solid {colors.border-light}`，其他尺寸与 primary 一致。
 - 使用场景：取消、重置、返回等次要操作。
 
 **`button-danger`** — 危险操作按钮。
+
 - 背景 `{colors.error}`，文字白色。
 - 使用场景：删除、移除、注销等不可逆操作。
 
 **`button-sm`** — 小型按钮变体。
+
 - 高度 28px，水平内边距 14px，字号 12px。
 - 应用于表格操作列、标签栏和空间受限的场景中。
 
 **`button-lg`** — 大型按钮变体。
+
 - 高度 40px，水平内边距 24px。
 - 应用于登录页、结果页等需要强化视觉权重的场景。
 
@@ -518,6 +536,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 输入框与表单控件
 
 **`input-field`** — 标准文本输入框。
+
 - 背景白色，文字 `{colors.text-primary}` (`#333639`)，字号 `{typography.body}` 14px。
 - 圆角 `{rounded.sm}` 2px，高度 34px，水平内边距 12px。
 - 默认边框 `1px solid {colors.border-light}` (`#e8eaec`)。
@@ -530,6 +549,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 模态框
 
 **`modal-container`** — 标准对话框。
+
 - 背景 `{colors.card-bg}`，圆角 `{rounded.md}` 8px，内边距 24px。
 - 标题行：`{typography.card-title}` 18px / 600，标题下方 16px 分隔间距。
 - 内容区：`{typography.body}` 14px，最大高度受限于视口。
@@ -538,6 +558,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 抽屉
 
 **`drawer-container`** — 侧边抽屉面板。
+
 - 背景 `{colors.card-bg}`，内边距 24px。
 - 默认宽度 400px（可配置），从右侧滑入。
 - 标题行与模态框一致：18px / 600 字重。
@@ -546,6 +567,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 标签与徽章
 
 **`tag-chip`** — 内联标签/芯片。
+
 - 背景 `{colors.tag-bg}` (`#f0f0f0`)，文字 `{colors.text-secondary}`，字号 12px。
 - 圆角 2px，高度 22px，水平内边距 8px。
 - Naive UI 的 `n-tag` 组件支持 type 属性切换颜色：`default` / `info` / `success` / `warning` / `error`，对应五种语义色彩。
@@ -553,6 +575,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 下拉菜单
 
 **`dropdown-menu`** — 弹出式菜单。
+
 - 背景 `{colors.card-bg}`，圆角 `{rounded.sm}` 2px，纵向内边距 4px。
 - 阴影 `0 2px 8px rgba(0,0,0,0.12)`。
 - 菜单项高度 36px，水平内边距 12px，悬停时背景变为主品牌色的 10% 透明版本。
@@ -561,6 +584,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 ### 锁屏
 
 **`lockscreen`** — 全屏锁屏覆盖层。
+
 - 覆盖整个视口，背景使用图片 + 深色半透明遮罩。
 - 中央显示当前日期（大字号）、时间（超大字号）和解锁输入框。
 - 通过 `<transition name="slide-up">` 从底部滑入。
@@ -582,18 +606,19 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 
 ## 导航模式对比
 
-| 维度 | Vertical（默认） | Horizontal | Horizontal-Mix |
-|---|---|---|---|
-| 菜单位置 | 左侧固定侧边栏 | 顶部导航栏 | 一级顶部 + 次级左侧 |
-| 内容区宽度 | 视口宽 - 200px（展开）/ 64px（折叠） | 视口全宽 | 视口宽 - 200px |
-| 适用菜单数量 | 5–20 个一级菜单 | ≤ 5 个一级菜单 | 3–8 个一级，每个 3–10 个子菜单 |
-| 适合场景 | 功能模块丰富的大型后台 | 功能简洁的工具型后台 | 信息架构深的大型系统 |
-| 侧边栏 | 始终可见（可折叠） | 不存在 | 一级选中后出现 |
-| 移动端行为 | 侧边栏 → Drawer | 顶部菜单 → 汉堡菜单 | 顶部折叠 + 次级 Drawer |
+| 维度         | Vertical（默认）                     | Horizontal           | Horizontal-Mix                 |
+| ------------ | ------------------------------------ | -------------------- | ------------------------------ |
+| 菜单位置     | 左侧固定侧边栏                       | 顶部导航栏           | 一级顶部 + 次级左侧            |
+| 内容区宽度   | 视口宽 - 200px（展开）/ 64px（折叠） | 视口全宽             | 视口宽 - 200px                 |
+| 适用菜单数量 | 5–20 个一级菜单                      | ≤ 5 个一级菜单       | 3–8 个一级，每个 3–10 个子菜单 |
+| 适合场景     | 功能模块丰富的大型后台               | 功能简洁的工具型后台 | 信息架构深的大型系统           |
+| 侧边栏       | 始终可见（可折叠）                   | 不存在               | 一级选中后出现                 |
+| 移动端行为   | 侧边栏 → Drawer                      | 顶部菜单 → 汉堡菜单  | 顶部折叠 + 次级 Drawer         |
 
 ## 许可与禁止
 
 ### 应当
+
 - 始终将数据内容包裹在 `page-card` 中——不要直接在 `content-area` 背景上放置裸表格或裸表单。
 - 14px 是正文的标准字号——不要在管理后台页面使用 16px 或更大的正文字号，除非是仪表盘的统计数字。
 - 主操作按钮放在右侧（搜索区域的搜索按钮、表单底部的提交按钮、对话框的确认按钮）。
@@ -603,6 +628,7 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 - 开启 `keepAlive` 的页面应当避免在 `onMounted` 中执行一次性副作用（改为使用路由守卫或 watch）。
 
 ### 不应
+
 - 不要在管理后台中使用 pill 形按钮或圆角超过 4px 的交互元素——保持工具理性气质。
 - 不要自定义 Naive UI 的阴影令牌——默认的 3 级阴影系统已经覆盖了所有管理后台场景。
 - 不要在卡片上添加投影——卡片与背景的色差足够区分层级。
@@ -615,13 +641,13 @@ Naive UI Admin 使用 Naive UI 的 `n-button` 组件，主要使用以下变体�
 
 ### 断点
 
-| 名称 | 宽度 | 关键变化 |
-|---|---|---|
-| 超宽屏 | ≥ 1600px | 内容区获得额外水平空间，仪表盘图表可显示更多数据点 |
-| 桌面 | 1200–1599px | 默认布局；侧边栏 200px，剩余空间给内容区 |
-| 小型桌面 | 992–1199px | 侧边栏可能折叠为图标模式；表格列可能需要隐藏低优先级列 |
-| 平板 | 768–991px | 侧边栏自动转为 n-drawer 覆盖模式；顶部菜单项可能折叠 |
-| 移动端 | < 768px | 全 Drawer 导航；表格转为卡片或水平滚动；操作按钮可能收起到下拉菜单 |
+| 名称     | 宽度        | 关键变化                                                           |
+| -------- | ----------- | ------------------------------------------------------------------ |
+| 超宽屏   | ≥ 1600px    | 内容区获得额外水平空间，仪表盘图表可显示更多数据点                 |
+| 桌面     | 1200–1599px | 默认布局；侧边栏 200px，剩余空间给内容区                           |
+| 小型桌面 | 992–1199px  | 侧边栏可能折叠为图标模式；表格列可能需要隐藏低优先级列             |
+| 平板     | 768–991px   | 侧边栏自动转为 n-drawer 覆盖模式；顶部菜单项可能折叠               |
+| 移动端   | < 768px     | 全 Drawer 导航；表格转为卡片或水平滚动；操作按钮可能收起到下拉菜单 |
 
 ### 移动端适配策略
 

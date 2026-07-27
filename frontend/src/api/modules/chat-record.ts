@@ -47,11 +47,13 @@ export function listAvailableDates(): Promise<string[]> {
 export function listGroups(
   collectDate?: string,
   page = 1,
-  pageSize = 20
+  pageSize = 20,
 ): Promise<GroupListResponse> {
   const params: Record<string, any> = { page, page_size: pageSize }
   if (collectDate) params.collect_date = collectDate
-  return request.get('/chat-records/groups', { params }).then((res: any) => res ?? { items: [], page: 1, page_size: 20, total: 0 })
+  return request
+    .get('/chat-records/groups', { params })
+    .then((res: any) => res ?? { items: [], page: 1, page_size: 20, total: 0 })
 }
 
 /** 获取某天某个群的消息详情（分页） */
@@ -59,9 +61,11 @@ export function listMessages(
   collectDate: string,
   roomid: string,
   page = 1,
-  pageSize = 50
+  pageSize = 50,
 ): Promise<ListMessagesResponseData> {
   return request
-    .get('/chat-records/messages', { params: { collect_date: collectDate, roomid, page, page_size: pageSize } })
+    .get('/chat-records/messages', {
+      params: { collect_date: collectDate, roomid, page, page_size: pageSize },
+    })
     .then((res: any) => res ?? { messages: [], page: 1, page_size: 50 })
 }

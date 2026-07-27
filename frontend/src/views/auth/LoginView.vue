@@ -85,13 +85,27 @@ async function handleSubmit(e: Event) {
         </div>
         <div class="login-welcome">欢迎回来，请登录您的账号</div>
 
-        <n-form ref="formRef" label-placement="left" size="large" :model="formInline" :rules="rules" class="login-form">
+        <n-form
+          ref="formRef"
+          label-placement="left"
+          size="large"
+          :model="formInline"
+          :rules="rules"
+          class="login-form"
+        >
           <n-form-item path="username">
             <n-input v-model:value="formInline.username" placeholder="请输入用户名" clearable />
           </n-form-item>
 
           <n-form-item path="password">
-            <n-input v-model:value="formInline.password" type="password" show-password-on="click" placeholder="请输入密码" clearable @keyup.enter="handleSubmit" />
+            <n-input
+              v-model:value="formInline.password"
+              type="password"
+              show-password-on="click"
+              placeholder="请输入密码"
+              clearable
+              @keyup.enter="handleSubmit"
+            />
           </n-form-item>
 
           <n-form-item class="default-color remember-forgot">
@@ -102,7 +116,14 @@ async function handleSubmit(e: Event) {
           </n-form-item>
 
           <n-form-item>
-            <n-button type="primary" size="large" :loading="loading" block class="login-button" @click="handleSubmit">
+            <n-button
+              type="primary"
+              size="large"
+              :loading="loading"
+              block
+              class="login-button"
+              @click="handleSubmit"
+            >
               登录
             </n-button>
           </n-form-item>
@@ -331,22 +352,28 @@ async function handleSubmit(e: Event) {
 }
 
 .line-1 {
-  width: 300px; height: 2px;
-  top: 15%; right: 5%;
+  width: 300px;
+  height: 2px;
+  top: 15%;
+  right: 5%;
   transform: rotate(-30deg);
   animation: pulse 8s ease-in-out infinite;
 }
 
 .line-2 {
-  width: 200px; height: 2px;
-  bottom: 20%; left: 10%;
+  width: 200px;
+  height: 2px;
+  bottom: 20%;
+  left: 10%;
   transform: rotate(45deg);
   animation: pulse 6s ease-in-out infinite 1s;
 }
 
 .line-3 {
-  width: 150px; height: 2px;
-  top: 40%; left: 5%;
+  width: 150px;
+  height: 2px;
+  top: 40%;
+  left: 5%;
   transform: rotate(-15deg);
   animation: pulse 7s ease-in-out infinite 2s;
 }
@@ -356,16 +383,20 @@ async function handleSubmit(e: Event) {
 }
 
 .square-1 {
-  width: 80px; height: 80px;
-  top: 10%; left: 15%;
+  width: 80px;
+  height: 80px;
+  top: 10%;
+  left: 15%;
   background: linear-gradient(45deg, rgba(45, 140, 240, 0.15), rgba(0, 129, 255, 0.05));
   transform: rotate(30deg);
   animation: rotate 15s linear infinite;
 }
 
 .square-2 {
-  width: 60px; height: 60px;
-  bottom: 15%; right: 10%;
+  width: 60px;
+  height: 60px;
+  bottom: 15%;
+  right: 10%;
   border: 2px solid rgba(45, 140, 240, 0.1);
   background: transparent;
   animation: rotate 12s linear infinite reverse;
@@ -373,8 +404,10 @@ async function handleSubmit(e: Event) {
 
 .triangle {
   position: absolute;
-  bottom: 30%; right: 20%;
-  width: 0; height: 0;
+  bottom: 30%;
+  right: 20%;
+  width: 0;
+  height: 0;
   border-left: 50px solid transparent;
   border-right: 50px solid transparent;
   border-bottom: 80px solid rgba(45, 140, 240, 0.08);
@@ -415,26 +448,48 @@ async function handleSubmit(e: Event) {
 }
 
 @keyframes pulse {
-  0% { opacity: 0.3; }
-  50% { opacity: 0.7; }
-  100% { opacity: 0.3; }
+  0% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0.3;
+  }
 }
 
 @keyframes rotate {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes float {
-  0% { transform: translateY(0); }
-  50% { transform: translateY(-15px); }
-  100% { transform: translateY(0); }
+  0% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-15px);
+  }
+  100% {
+    transform: translateY(0);
+  }
 }
 
 @keyframes waveMove {
-  0% { background-position-x: 0; }
-  50% { background-position-x: 720px; }
-  100% { background-position-x: 1440px; }
+  0% {
+    background-position-x: 0;
+  }
+  50% {
+    background-position-x: 720px;
+  }
+  100% {
+    background-position-x: 1440px;
+  }
 }
 
 /* ================================================================
@@ -442,7 +497,12 @@ async function handleSubmit(e: Event) {
    ================================================================ */
 @media (min-width: 768px) {
   .view-account {
-    background-image: radial-gradient(circle at 10% 20%, rgba(100, 149, 237, 0.25) 0%, rgba(65, 105, 225, 0.2) 40%, rgba(30, 144, 255, 0.1) 90%);
+    background-image: radial-gradient(
+      circle at 10% 20%,
+      rgba(100, 149, 237, 0.25) 0%,
+      rgba(65, 105, 225, 0.2) 40%,
+      rgba(30, 144, 255, 0.1) 90%
+    );
   }
   .view-account-container {
     margin-top: 15vh;

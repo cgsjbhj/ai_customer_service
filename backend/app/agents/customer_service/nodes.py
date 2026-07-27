@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from langchain_core.messages import HumanMessage
 
+from app.agents.customer_service.prompts import SYSTEM_PROMPT_BASE
 from app.agents.llm import get_llm
 from app.core.database import AsyncSessionLocal
 from app.services.retrieval_service import hybrid_search
@@ -61,7 +62,8 @@ async def retrieve_node(state: Dict[str, Any]) -> Dict[str, Any]:
 
 async def generate_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    LLM 生成节点: 结合检索上下文注入 system prompt 并调用 LLM 生成回复
+    LLM 生成节点: 以 SYSTEM_PROMPT_BASE 为静态人设基础, 命中时动态拼接知识库段,
+    结合历史消息序列调用 LLM 生成回复
     :param state: 当前状态 (含历史 messages 和检索上下文)
     :type state: Dict[str, Any]
     :return: 包含 AI 回复消息的状态更新
@@ -71,17 +73,15 @@ async def generate_node(state: Dict[str, Any]) -> Dict[str, Any]:
     messages = list(state.get("messages", []))
     context = state.get("retrieved_context", [])
 
-    # 部分 API 网关不支持 system role, 用 HumanMessage 承载系统指令
+    # 三段分离: 静态人设基础 SYSTEM_PROMPT_BASE + (命中时)动态拼接的知识库段;
+    # 未命中不再强制转人工, 由 LLM 依据 SYSTEM_PROMPT_BASE 的补丁段规则自行判定
     if context:
         kb_sections = "\n".join(f"{i + 1}. Q: {item['question']} A: {item['answer']}" for i, item in enumerate(context))
-        system_prompt = (
-            "【系统指令】你是智能客服。严格依据下方【知识库】回答;"
-            '知识库无相关内容时如实告知"暂未收录该问题,建议联系人工客服",禁止编造。\n\n'
-            f"【知识库】\n{kb_sections}"
-        )
+        system_prompt = f"{SYSTEM_PROMPT_BASE}\n【知识库】\n{kb_sections}"
     else:
-        system_prompt = "【系统指令】你是智能客服。知识库未命中该问题，请告知用户暂未收录，建议联系人工客服，禁止编造。"
+        system_prompt = SYSTEM_PROMPT_BASE
 
+    # 部分 API 网关不支持 system role, 用 HumanMessage 承载系统指令并置于序列首位
     messages = [HumanMessage(content=system_prompt)] + messages
 
     logger.debug(f"LLM call: messages count={len(messages)}, context_hit={bool(context)}")

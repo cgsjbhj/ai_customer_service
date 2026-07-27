@@ -12,11 +12,17 @@ export interface Agent {
 export interface MessagePair {
   question_seq_id: number // 提问序号 (会话内自增)
   question: string
-  question_at: number     // 毫秒级时间戳
-  answer_seq_id: number   // 回答序号 (会话内自增)
+  question_at: number // 毫秒级时间戳
+  answer_seq_id: number // 回答序号 (会话内自增)
   answer: string
-  answer_at: number       // 毫秒级时间戳
-  duration_ms: number     // LLM 回答耗时 ms
+  answer_at: number // 毫秒级时间戳
+  duration_ms: number // LLM 回答耗时 ms
+}
+
+export interface SystemNotice {
+  kind: 'welcome' | 'system'
+  content: string
+  at: number // 毫秒级时间戳
 }
 
 export interface Conversation {

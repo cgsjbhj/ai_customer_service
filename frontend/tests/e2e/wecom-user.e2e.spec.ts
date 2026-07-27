@@ -25,9 +25,12 @@ test.describe('WecomUserView - 外部用户管理 E2E', () => {
     await page.getByRole('button', { name: /登录/i }).click()
 
     // 等待 token 出现在 localStorage (表示登录 API 成功返回)
-    await page.waitForFunction(() => {
-      return localStorage.getItem('token') !== null && localStorage.getItem('token') !== ''
-    }, { timeout: 15000 })
+    await page.waitForFunction(
+      () => {
+        return localStorage.getItem('token') !== null && localStorage.getItem('token') !== ''
+      },
+      { timeout: 15000 },
+    )
   }
 
   // ── TC1: 登录 + 导航 + 验证 3 条预置数据 ────────────

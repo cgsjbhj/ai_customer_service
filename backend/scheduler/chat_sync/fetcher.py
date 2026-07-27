@@ -461,8 +461,7 @@ class ChatFetcher:
                     # 机器人优先判定
                     formatted["sender_type"] = 1
                     formatted["from_user_name"] = (
-                        sender_map[from_user][0] if sender_map and from_user in sender_map
-                        else self._target_userid
+                        sender_map[from_user][0] if sender_map and from_user in sender_map else self._target_userid
                     )
                 elif sender_map and from_user in sender_map:
                     name, user_type = sender_map[from_user]

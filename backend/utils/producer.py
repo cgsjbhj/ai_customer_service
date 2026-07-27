@@ -7,14 +7,14 @@
 # @Desc: 异步任务生产者适配器 - 抽象基类 + FastStream RedisStream 实现 + 工厂函数
 
 import json
-import os
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
 from faststream.redis import RedisBroker
 from pydantic import BaseModel
 
-from utils.constants import DEFAULT_REDIS_URL, TASK_STREAM
+from app.core.config import settings
+from utils.constants import TASK_STREAM
 from utils.logger_setup import get_request_id, logger
 from utils.serializers import serialize_task_message
 
@@ -107,12 +107,13 @@ class RedisStreamProducer(AbstractMessageProducer):
 
     def __init__(self, url: Optional[str] = None, stream: str = TASK_STREAM) -> None:
         """
-        :param url: Redis 连接 URL, 为 None 时读取环境变量 FASTSTREAM_REDIS_URL (再回退内置默认值)
+        :param url: Redis 连接 URL, 为 None 时使用 settings.FASTSTREAM_REDIS_URL
+            (由 REDIS_HOST/PORT/PASSWORD + 代码常量 db=1 拼接)
         :type url: Optional[str]
         :param stream: 目标 Redis Stream 名称
         :type stream: str
         """
-        redis_url = url or os.getenv("FASTSTREAM_REDIS_URL", DEFAULT_REDIS_URL)
+        redis_url = url or settings.FASTSTREAM_REDIS_URL
         self._broker: RedisBroker = RedisBroker(redis_url)
         self._stream: str = stream
         self._connected: bool = False

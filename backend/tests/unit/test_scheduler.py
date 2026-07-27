@@ -6,8 +6,6 @@
 # @Date: 2026/7/10
 # @Desc: Asyncz 调度器单元测试 — 验证 store/调度器构造、任务注册幂等性
 
-from unittest.mock import patch
-
 import pytest
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
@@ -18,24 +16,21 @@ from scheduler.scheduler import _create_store, create_scheduler, register_tasks
 class TestCreateStore:
     """_create_store — RedisStore 实例构造"""
 
-    def test_default_url_from_env(self) -> None:
-        """验证从环境变量读取 URL 构造 RedisStore"""
-        with patch.dict("os.environ", {"FASTSTREAM_REDIS_URL": "redis://:secret@myhost:7777/3"}):
-            store = _create_store()
+    def test_default_url_from_settings(self) -> None:
+        """验证未传参时从 settings.FASTSTREAM_REDIS_URL 获取连接"""
+        store = _create_store()
         assert isinstance(store, RedisStore)
         assert store.tasks_key == "asyncz:tasks"
         assert store.run_times_key == "asyncz:run_times"
 
     def test_explicit_url_provided(self) -> None:
-        """验证显式传入 URL 时忽略环境变量"""
-        with patch.dict("os.environ", {"FASTSTREAM_REDIS_URL": "redis://:wrong@badhost:6379/0"}):
-            store = _create_store("redis://:correct@goodhost:6380/1")
+        """验证显式传入 URL 时忽略 settings 默认值"""
+        store = _create_store("redis://:correct@goodhost:6380/1")
         assert isinstance(store, RedisStore)
 
-    def test_empty_url_falls_back_to_default(self) -> None:
-        """验证既无环境变量也未传参时使用 DEFAULT_REDIS_URL"""
-        with patch.dict("os.environ", {}, clear=True):
-            store = _create_store()
+    def test_empty_url_falls_back_to_settings(self) -> None:
+        """验证空 URL 时回退到 settings.FASTSTREAM_REDIS_URL"""
+        store = _create_store("")
         assert isinstance(store, RedisStore)
 
 

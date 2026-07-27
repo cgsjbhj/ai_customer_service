@@ -1,0 +1,50 @@
+# ─── k8s/Dockerfile.frontend ────────────────────────────────────────────
+# 用途：多阶段构建前端镜像（Node 编译 Vue SPA → Nginx 托管），
+#       对应 k8s/deployment-frontend.yaml。
+#
+# 镜像：ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest
+#
+# Build context 必须指向 frontend/（COPY 路径相对 frontend/）：
+#   docker build -t ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest \
+#     -f k8s/Dockerfile.frontend frontend/
+#
+# 推送：
+#   docker push ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest
+#
+# Nginx 将 /api/* 与 /ws/* 反向代理到 gm-backend-api-svc.gmcs.svc:8000。
+# ────────────────────────────────────────────────────────────────────────
+
+# ── 1. 构建阶段 ──────────────────────────────────────────────────────
+FROM node:22-alpine AS builder
+
+WORKDIR /build
+
+# 复制包管理器配置（yarn 4 berry）
+COPY .yarnrc.yml ./
+COPY package.json yarn.lock ./
+
+# yarn berry 需要 .yarn/ 目录（releases/plugins 定义 yarn 自身版本）
+COPY .yarn/ ./.yarn/
+
+RUN yarn install --immutable
+
+# 复制源码并构建（含 vue-tsc 类型检查 + vite build）
+COPY . .
+RUN yarn build
+
+# ── 2. 运行阶段 ──────────────────────────────────────────────────────
+FROM nginx:alpine
+
+# 清理默认 nginx 配置
+RUN rm -rf /usr/share/nginx/html/* \
+    && rm -f /etc/nginx/conf.d/default.conf
+
+# 复制构建产物
+COPY --from=builder /build/dist /usr/share/nginx/html
+
+# 复制 nginx 配置（含 /api 和 /ws 反向代理）
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

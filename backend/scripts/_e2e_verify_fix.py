@@ -55,7 +55,7 @@ async def main() -> None:
     token = create_access_token(subject=str(user.id))
     print(f"[token] user_id={user.id} username={user.username}")
 
-    async with websockets.connect(WS_URL, max_size=2 ** 24) as ws:
+    async with websockets.connect(WS_URL, max_size=2**24) as ws:
         # --- Bug1 后端侧: welcome 经 auth 帧 data.welcome 下发 ---
         await send_msg(ws, {"type": "auth", "token": token, "v": 1})
         auth_env = await recv_env(ws)

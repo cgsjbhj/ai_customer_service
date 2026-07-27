@@ -1,0 +1,29 @@
+# ─── frontend/.dockerignore ─────────────────────────────────────────────
+# 作用：docker build 时缩小 context（context 根 = frontend/）。
+# 注意：本文件必须放在 build context 根目录（frontend/），Docker 不读 k8s/ 下的忽略文件。
+#       与 k8s/Dockerfile.frontend 配套使用。
+
+# ── 依赖与构建产物（镜像内重新生成，无需打包）──
+node_modules/
+dist/
+coverage/
+
+# ── 测试与 E2E 产物 ──
+playwright-report/
+test-results/
+tests/
+
+# ── Yarn 缓存（仅排缓存；.yarn/releases + .yarn/plugins 必须保留，否则 yarn install 失败）──
+.yarn-cache/
+
+# ── npm lock（项目用 yarn，不需要 package-lock.json）──
+package-lock.json
+
+# ── 工具 / 编辑器 / OS 杂物 ──
+.codegraph/
+.cgrignore
+.vscode/
+.idea/
+.DS_Store
+CLAUDE.md
+DESIGN.md

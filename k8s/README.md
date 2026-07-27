@@ -15,13 +15,16 @@
 4. **构建并推送镜像**：
 
 ```bash
-# 后端镜像
-docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend:latest -f Dockerfile.backend .
-docker push ccr.ccs.tencentyun.com/gmcs/gm-backend:latest
+# 后端三镜像（api / scheduler / consumer 各自独立，build context = backend/）
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend-api:latest -f k8s/Dockerfile.backend-api backend/
+docker push ccr.ccs.tencentyun.com/gmcs/gm-backend-api:latest
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest -f k8s/Dockerfile.backend-scheduler backend/
+docker push ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend-consumer:latest -f k8s/Dockerfile.backend-consumer backend/
+docker push ccr.ccs.tencentyun.com/gmcs/gm-backend-consumer:latest
 
-# 前端镜像
-cd frontend
-docker build -t ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest -f ../Dockerfile.frontend .
+# 前端镜像（build context = frontend/）
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest -f k8s/Dockerfile.frontend frontend/
 docker push ccr.ccs.tencentyun.com/gmcs/gm-frontend:latest
 ```
 
@@ -49,9 +52,10 @@ kubectl wait --for=condition=ready pod -l app=postgres -n gmcs --timeout=120s
 kubectl wait --for=condition=ready pod -l app=redis -n gmcs --timeout=120s
 kubectl wait --for=condition=ready pod -l app=qdrant -n gmcs --timeout=120s
 
-# 4. 应用层
+# 4. 应用层（scheduler 先于 consumer：scheduler 的 initContainer 执行 DB 迁移）
 kubectl apply -f k8s/deployment-backend-api.yaml -f k8s/svc-backend.yaml
-kubectl apply -f k8s/deployment-backend-worker.yaml
+kubectl apply -f k8s/deployment-backend-scheduler.yaml
+kubectl apply -f k8s/deployment-backend-consumer.yaml
 kubectl apply -f k8s/deployment-frontend.yaml -f k8s/svc-frontend.yaml
 
 # 5. 路由入口
@@ -81,27 +85,32 @@ kubectl set image deployment/qdrant qdrant=qdrant/qdrant:v1.18.3 -n gmcs
 ### 前端升级（独立）
 
 ```bash
-docker build -t ccr.ccs.tencentyun.com/gmcs/gm-frontend:v2 -f Dockerfile.frontend frontend/
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-frontend:v2 -f k8s/Dockerfile.frontend frontend/
 docker push ccr.ccs.tencentyun.com/gmcs/gm-frontend:v2
 kubectl set image deployment/gm-frontend frontend=ccr.ccs.tencentyun.com/gmcs/gm-frontend:v2 -n gmcs
 ```
 
-### 后端统一升级（api + worker 一起）
+### 后端升级（api / scheduler / consumer 各自独立）
+
+三镜像拆分后各自独立发布。**涉及数据库 schema 变更时，必须先升级 scheduler**（其 initContainer 执行 alembic 迁移），再升级 api / consumer，否则新代码会命中旧 schema 报错。
+
+以 scheduler 为例（注意 scheduler 与 db-init 两个容器共用同一镜像，需一起更新）：
 
 ```bash
-# 构建并推送新镜像
-docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend:v2 -f Dockerfile.backend .
-docker push ccr.ccs.tencentyun.com/gmcs/gm-backend:v2
-
-# 同时更新两个 Deployment
-kubectl set image deployment/gm-backend-api api=ccr.ccs.tencentyun.com/gmcs/gm-backend:v2 -n gmcs
-kubectl set image deployment/gm-backend-worker scheduler=ccr.ccs.tencentyun.com/gmcs/gm-backend:v2 -n gmcs
-kubectl set image deployment/gm-backend-worker consumer=ccr.ccs.tencentyun.com/gmcs/gm-backend:v2 -n gmcs
-
-# 监控滚动更新
-kubectl rollout status deployment/gm-backend-api -n gmcs
-kubectl rollout status deployment/gm-backend-worker -n gmcs
+docker build -t ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:v2 -f k8s/Dockerfile.backend-scheduler backend/
+docker push ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:v2
+kubectl set image deployment/gm-backend-scheduler scheduler=ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:v2 -n gmcs
+kubectl set image deployment/gm-backend-scheduler db-init=ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:v2 -n gmcs
+kubectl rollout status deployment/gm-backend-scheduler -n gmcs
 ```
+
+api / consumer 同理，按下表替换镜像名与 Deployment：
+
+| 角色 | Dockerfile | Deployment | 容器名 |
+|------|-----------|------------|--------|
+| API | k8s/Dockerfile.backend-api | gm-backend-api | api |
+| Scheduler | k8s/Dockerfile.backend-scheduler | gm-backend-scheduler | scheduler (+ db-init) |
+| Consumer | k8s/Dockerfile.backend-consumer | gm-backend-consumer | consumer |
 
 ## 资源配置速查
 
@@ -112,7 +121,8 @@ kubectl rollout status deployment/gm-backend-worker -n gmcs
 | qdrant | 1 | 1000m/2000m | 2Gi/4Gi | 20Gi PVC |
 | gm-frontend | 1 | 100m/500m | 128Mi/256Mi | 1Gi ephemeral |
 | gm-backend-api | 3 | 1000m/2000m | 2Gi/4Gi | 2Gi ephemeral |
-| gm-backend-worker | 1 | s:100m/500m c:500m/1000m | s:256Mi/1Gi c:256Mi/1Gi | 各 500Mi/1Gi ephemeral |
+| gm-backend-scheduler | 1 | 100m/500m | 256Mi/1Gi | 500Mi/1Gi ephemeral |
+| gm-backend-consumer | 1（可扩） | 500m/1000m | 256Mi/1Gi | 500Mi/1Gi ephemeral |
 
 ## 常见问题
 
@@ -122,8 +132,10 @@ A: 确认 postgres Pod 已就绪，检查 Secret 中的 POSTGRES_PASSWORD 是否
 **Q: WebSocket 连接断开后连到不同 Pod？**
 A: Service 已配置 `sessionAffinity: ClientIP`（24h 超时），如果客户端 IP 因 NAT 变化，属正常现象，客户端需实现重连。
 
-**Q: 如何扩容 API？**
-A: `kubectl scale deployment/gm-backend-api --replicas=5 -n gmcs`（Worker 不可扩容）
+**Q: 如何扩容？**
+A: API：`kubectl scale deployment/gm-backend-api --replicas=5 -n gmcs`
+   Consumer：`kubectl scale deployment/gm-backend-consumer --replicas=3 -n gmcs`
+   （Scheduler 不可扩容，单实例保证定时任务不重复执行）
 
 **Q: PVC 如何扩容？**
 A: 腾讯云 CBS 支持在线扩容：`kubectl edit pvc postgres-pvc -n gmcs`，修改 `storage` 值

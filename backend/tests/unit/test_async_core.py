@@ -10,7 +10,6 @@ import time
 
 from utils.constants import (
     CONSUMER_GROUP,
-    DEFAULT_REDIS_URL,
     TASK_STREAM,
 )
 from utils.serializers import deserialize_task_message, serialize_task_message
@@ -24,7 +23,6 @@ def test_constants_values() -> None:
     """验证 utils.constants 各字段值符合预期"""
     assert TASK_STREAM == "task_stream"
     assert CONSUMER_GROUP == "gm-workers"
-    assert DEFAULT_REDIS_URL == "redis://:foobared@127.0.0.1:6379/1"
 
 
 def test_constants_consumer_producer_agreement() -> None:

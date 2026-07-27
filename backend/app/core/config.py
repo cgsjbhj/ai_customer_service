@@ -59,12 +59,10 @@ class Settings(BaseSettings):
     # ---- 数据库 (asyncpg 驱动) ----
     DATABASE_URL: str = Field(default="REDACTED")
 
-    # ---- Redis ----
-    REDIS_URL: str = "redis://:foobared@127.0.0.1:6379/0"
-    REDIS_DB: int = 0
-
-    # ---- FastStream (Redis Streams 异步任务队列, 独立 DB 避免与业务缓存冲突) ----
-    FASTSTREAM_REDIS_URL: str = "redis://:foobared@127.0.0.1:6379/1"
+    # ---- Redis (分拆注入: host/port 进 ConfigMap, password 进 Secret) ----
+    REDIS_HOST: str = "127.0.0.1"
+    REDIS_PORT: int = 6379
+    REDIS_PASSWORD: str = ""
 
     # ---- 安全 ----
     SECRET_KEY: str = Field(...)  # 必填, 无默认值
@@ -121,6 +119,16 @@ class Settings(BaseSettings):
     # ---- 文件上传 ----
     KNOWLEDGE_MAX_FILE_SIZE_MB: int = 10
     KNOWLEDGE_UPLOAD_DIR: str = "uploads/knowledge"
+
+    @property
+    def FASTSTREAM_REDIS_URL(self) -> str:
+        """
+        由 host/port/password + 固定 db=1 用 f-string 拼接, 喂给 FastStream
+        :return: FastStream Redis 连接 URL
+        :rtype: str
+        """
+        auth = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
+        return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/1"
 
     @field_validator("SECRET_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY")
     @classmethod

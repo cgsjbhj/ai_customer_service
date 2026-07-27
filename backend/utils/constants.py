@@ -22,6 +22,3 @@ KNOWLEDGE_IMPORT_GROUP: str = "knowledge-importers"
 # 对话消息持久化 Stream (WS 第3条+消息异步追加, 独立 stream + 消费者组)
 PERSIST_STREAM: str = "persist_stream"
 PERSIST_GROUP: str = "gm-persisters"
-
-# FastStream Redis 连接 URL 默认值 (环境变量 FASTSTREAM_REDIS_URL 优先级更高)
-DEFAULT_REDIS_URL: str = "redis://:foobared@127.0.0.1:6379/1"

@@ -8,7 +8,6 @@
 # 用法: 由 scheduler/main.py 导入并调用 run_scheduler() 启动
 
 import asyncio
-import os
 from typing import Optional
 
 import redis as sync_redis
@@ -16,8 +15,8 @@ from asyncz.executors.asyncio import AsyncIOExecutor
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
+from app.core.config import settings
 from scheduler.chat_sync.sync_task import daily_chat_sync
-from utils.constants import DEFAULT_REDIS_URL
 from utils.logger_setup import logger
 
 
@@ -32,7 +31,7 @@ def _create_store(redis_url: Optional[str] = None) -> RedisStore:
     :return: RedisStore 实例
     :rtype: RedisStore
     """
-    url = redis_url or os.getenv("FASTSTREAM_REDIS_URL", DEFAULT_REDIS_URL)
+    url = redis_url or settings.FASTSTREAM_REDIS_URL
     # 使用 sync redis 解析连接 URL，提取 host/port/database/password
     conn_kwargs = sync_redis.from_url(url).connection_pool.connection_kwargs
     return RedisStore(
@@ -125,7 +124,7 @@ async def run_scheduler(redis_url: Optional[str] = None) -> None:
     scheduler = create_scheduler(redis_url)
     register_tasks(scheduler)
 
-    url_display = redis_url or os.getenv("FASTSTREAM_REDIS_URL", DEFAULT_REDIS_URL)
+    url_display = redis_url or settings.FASTSTREAM_REDIS_URL
     safe_url = url_display.replace(":foobared@", ":****@") if ":foobared@" in url_display else url_display
     logger.info(f"调度器启动完成: store=RedisStore url={safe_url} timezone=Asia/Shanghai")
 

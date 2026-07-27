@@ -6,6 +6,7 @@
 # @Date: 2026/7/14
 # @Desc: 知识库 Pydantic 契约 (请求/响应)
 
+from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -69,8 +70,8 @@ class KnowledgeItem(CSTBaseModel):
     content_size: int
     recall_count: int
     hotness: int
-    created_at: str
-    updated_at: str
+    created_at: datetime
+    updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 

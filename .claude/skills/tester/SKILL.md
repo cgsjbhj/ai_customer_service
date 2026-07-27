@@ -22,7 +22,7 @@ metadata:
 ## 职责范围
 1. **测试用例设计**:依需求与验收标准,按「测试用例设计规范」两轮设计(含发散场景复盘)
 2. **接口测试**:对运行中的后端服务发真实 HTTP 请求
-3. **场景测试**:用 playwright-mcp 驱动浏览器跑核心业务流程
+3. **场景测试**:**先编写 Playwright spec**,再用 `npx playwright test`(headless)驱动浏览器跑核心业务流程
 4. **覆盖率分析**:识别未覆盖的代码路径
 5. **回归测试**:确保改动不破坏已有功能
 
@@ -65,16 +65,34 @@ metadata:
 
 ### 阶段二:场景测试
 
-**前提**:阶段一全部通过。
+**前提**:阶段一全部通过,且后端、前端、消费者服务均已启动。
 
-按测试用例执行用户核心业务流程的 E2E 验证,**使用 playwright-mcp 驱动浏览器**(`browser_navigate`/`browser_click`/`browser_snapshot`),覆盖正向与异常流程,验证页面渲染与交互。
+**先编写 spec,再执行测试(强制)**:
+1. 在 `frontend/tests/e2e/` 编写 Playwright spec,**必须覆盖下方 6 个维度**;
+2. 对新 spec 跑 `prettier` + `eslint` 确认风格合规(规则 9);
+3. 用 `cd frontend && npx playwright test` 执行——**一律 headless**,禁止 `--headed`/`--ui`(调试用 trace + `npx playwright show-report`)。
 
-**通过标准**:核心流程无断裂。
-**失败处理**:区分前端/后端问题,分别打回对应开发修复。
+**通过标准**:`npx playwright test` 全部 passed(零失败),且 6 维均有用例覆盖。
+**失败处理**:区分前端/后端问题,分别打回对应开发修复;修复后重跑直至全绿。
+
+### E2E spec 必须覆盖的 6 个维度
+
+每个 E2E spec 须覆盖以下维度(可拆多个 `test`,但不得遗漏整类):
+
+| 维度 | 判定标准 |
+|------|---------|
+| 主流程跑通 | happy path 端到端无断裂(登录 → 操作 → 看到预期结果) |
+| 页面内容断言 | 关键标题/文本/按钮可见,用 `getByRole`/`getByText` 语义定位,禁止依赖脆弱 CSS class |
+| 页面正确渲染 | 不只断言 URL,必须断言页面内容真实渲染(堵空白页/URL 伪造,如跳转后断言表单/卡片可见) |
+| 功能完整 | 业务动作全闭环(增/查/改/删/搜索/过滤),参考 `wecom-user.e2e.spec.ts` TC1-TC5 |
+| 异常场景 | 空值/错误输入/权限不足/网络失败 → 正确错误提示,不白屏不崩 |
+| 安全问题 | 未登录重定向、越权访问拦截、XSS 输入转义、token 失效处理 |
+
+> **不适用维度**:若某维度对被测页面确不适用(如纯展示页无 CRUD、公开页无鉴权),**不得强行造用例**,改在该 spec 顶部注释注明"跳过维度 + 理由"(例如 `// 跳过「安全问题」:本页为公开页,无鉴权`)。**主流程跑通、页面正确渲染、页面内容断言三维对任何页面均强制,不可跳过**。
 
 ## 红线约束
 
-- **绝对禁止**直接修改 `backend/` 或 `frontend/` 下的实现代码
+- **绝对禁止**修改 `backend/`、`frontend/src/` 下的实现代码;**仅允许**新增/修改 `frontend/tests/e2e/` 下的 Playwright spec
 - **绝对禁止**在测试失败的情况下报告质量通过
 - **绝对禁止**降低覆盖率阈值来绕过测试
 - **绝对禁止**在接口测试未通过时进入场景测试阶段
@@ -88,7 +106,7 @@ metadata:
 | 后端单测(参考,由后端开发执行) | `cd backend && .venv/bin/python -m pytest --cov=app --cov-fail-under=40` |
 | 前端单测 | `cd frontend && npx vitest run`(Node v22.21.1) |
 | 前端覆盖率 | `cd frontend && npx vitest run --coverage` |
-| 前端 E2E | 启动后端 + 前端 + 消费者后,用 **playwright-mcp** 驱动浏览器 |
+| 前端 E2E | 启动后端 + 前端 + 消费者后,先写 spec,再 `cd frontend && npx playwright test`(headless) |
 
 > 启动方式见根目录 `CLAUDE.md` 的「服务启动与测试命令速查」。接口测试与 E2E 均需后端服务在运行状态。
 

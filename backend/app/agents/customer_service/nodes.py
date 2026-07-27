@@ -10,27 +10,19 @@ from typing import Any, Dict
 
 from langchain_core.messages import HumanMessage
 
+from app.agents.customer_service.prompts import SYSTEM_PROMPT_BASE
 from app.agents.llm import get_llm
+from app.core.database import AsyncSessionLocal
+from app.services.retrieval_service import hybrid_search
 from utils.logger_setup import logger
-
-# 系统提示词 (作为首条用户消息注入, 适配不支持 system role 的 API)
-SYSTEM_PROMPT = (
-    "【系统指令】你是一个专业的智能客服助手，名为「智能客服」。\n\n"
-    "你的职责是：\n"
-    "1. 友好、耐心地回答用户的问题\n"
-    "2. 语气专业且亲切，使用中文回复\n"
-    "3. 如果用户的问题超出你的知识范围，请如实告知\n"
-    "4. 保持回答简洁清晰\n\n"
-    "请开始对话。"
-)
 
 
 async def entry_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    入口节点: 记录会话信息, 确保 system prompt 存在
+    入口节点: 记录会话信息
     :param state: 当前状态
     :type state: Dict[str, Any]
-    :return: 状态更新 (空, system prompt 由 llm_call 动态注入)
+    :return: 状态更新 (空, 由下游节点处理)
     :rtype: Dict[str, Any]
     """
     logger.info(
@@ -39,34 +31,61 @@ async def entry_node(state: Dict[str, Any]) -> Dict[str, Any]:
         state.get("agent_id"),
         state.get("user_id", 0),
     )
-    # 无需修改 state, 交给 llm_call_node 处理
     return {}
 
 
-async def llm_call_node(state: Dict[str, Any]) -> Dict[str, Any]:
+async def retrieve_node(state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    LLM 调用节点: 注入 system prompt 并调用 LLM 生成回复
-    :param state: 当前状态 (含历史 messages)
+    检索节点: 从用户最新问题中检索知识库, 召回 top3 上下文
+    :param state: 当前状态 (含 messages)
+    :type state: Dict[str, Any]
+    :return: 包含检索上下文的状态更新
+    :rtype: Dict[str, Any]
+    """
+    messages = state.get("messages", [])
+    if not messages:
+        logger.warning("retrieve_node: 消息列表为空, 跳过检索")
+        return {"retrieved_context": []}
+
+    last_message = messages[-1]
+    query = last_message.content if hasattr(last_message, "content") else str(last_message)
+
+    try:
+        async with AsyncSessionLocal() as db:
+            context = await hybrid_search(db, query)
+    except Exception:
+        logger.exception("检索失败, 降级空 context")
+        context = []
+
+    return {"retrieved_context": context}
+
+
+async def generate_node(state: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    LLM 生成节点: 以 SYSTEM_PROMPT_BASE 为静态人设基础, 命中时动态拼接知识库段,
+    结合历史消息序列调用 LLM 生成回复
+    :param state: 当前状态 (含历史 messages 和检索上下文)
     :type state: Dict[str, Any]
     :return: 包含 AI 回复消息的状态更新
     :rtype: Dict[str, Any]
     """
     llm = get_llm()
-
-    # 从 state 中提取历史消息
     messages = list(state.get("messages", []))
+    context = state.get("retrieved_context", [])
 
-    # 部分 API 网关不支持 system role, 用 HumanMessage 承载系统指令
-    has_system = any(
-        getattr(m, "type", None) == "system" or (isinstance(m, HumanMessage) and m.content.startswith("【系统指令】"))
-        for m in messages
-    )
-    if not has_system:
-        messages = [HumanMessage(content=SYSTEM_PROMPT)] + messages
+    # 三段分离: 静态人设基础 SYSTEM_PROMPT_BASE + (命中时)动态拼接的知识库段;
+    # 未命中不再强制转人工, 由 LLM 依据 SYSTEM_PROMPT_BASE 的补丁段规则自行判定
+    if context:
+        kb_sections = "\n".join(f"{i + 1}. Q: {item['question']} A: {item['answer']}" for i, item in enumerate(context))
+        system_prompt = f"{SYSTEM_PROMPT_BASE}\n【知识库】\n{kb_sections}"
+    else:
+        system_prompt = SYSTEM_PROMPT_BASE
 
-    logger.debug(f"LLM call: messages count={len(messages)}")
+    # 部分 API 网关不支持 system role, 用 HumanMessage 承载系统指令并置于序列首位
+    messages = [HumanMessage(content=system_prompt)] + messages
 
-    # 调用 LLM
+    logger.debug(f"LLM call: messages count={len(messages)}, context_hit={bool(context)}")
+
     response = await llm.ainvoke(messages)
 
     return {"messages": [response]}

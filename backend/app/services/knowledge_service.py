@@ -21,7 +21,7 @@ from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.database import AsyncSessionLocal
 from app.core.exceptions import AppException
-from app.core.qdrant import qdrant_client
+from app.core.qdrant import get_qdrant_client
 from app.models.knowledge import Knowledge
 from app.repositories.knowledge import KnowledgeRepository
 from app.schemas.knowledge import (
@@ -125,7 +125,7 @@ async def execute_import(
             return result
 
         try:
-            vectors = embed_texts(texts_to_embed)
+            vectors = await embed_texts(texts_to_embed)
         except Exception as e:
             raise AppException(
                 code=ErrorCode.INTERNAL_ERROR,
@@ -138,7 +138,7 @@ async def execute_import(
 
         await db.flush()
 
-        qc = qdrant_client
+        qc = await get_qdrant_client()
         for i, record in enumerate(knowledge_records):
             point = PointStruct(
                 id=record.id,
@@ -155,7 +155,7 @@ async def execute_import(
             points.append(point)
 
         if points:
-            qc.upsert(
+            await qc.upsert(
                 collection_name=settings.QDRANT_COLLECTION,
                 points=points,
             )
@@ -281,8 +281,9 @@ async def update_knowledge(
         record.last_modified_time = int(time.time() * 1000)
         if req.original_text is not None:
             try:
-                vector = embed_texts([record.original_text])[0]
-                qdrant_client.upsert(
+                vector = (await embed_texts([record.original_text]))[0]
+                qc = await get_qdrant_client()
+                await qc.upsert(
                     collection_name=settings.QDRANT_COLLECTION,
                     points=[
                         PointStruct(
@@ -337,7 +338,8 @@ async def set_knowledge_status(
     await repo.update(record)
     await db.commit()
 
-    qdrant_client.set_payload(
+    qc = await get_qdrant_client()
+    await qc.set_payload(
         collection_name=settings.QDRANT_COLLECTION,
         payload={"status": req.status},
         points=[req.id],
@@ -370,7 +372,8 @@ async def delete_knowledge(
     await repo.physical_delete(knowledge_id)
     await db.commit()
 
-    qdrant_client.delete(
+    qc = await get_qdrant_client()
+    await qc.delete(
         collection_name=settings.QDRANT_COLLECTION,
         points_selector=[knowledge_id],
     )

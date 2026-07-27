@@ -35,6 +35,7 @@ import {
   getMessages,
 } from '@/api/modules/conversation'
 import { useChatWs } from '@/composables/useChatWs'
+import { useSystemNotices } from '@/composables/useSystemNotices'
 
 const ICON_MAP: Record<string, Component> = {
   Robot: RobotOutlined,
@@ -61,6 +62,7 @@ const agents = ref<Agent[]>([])
 const conversations = ref<Conversation[]>([])
 const currentSessionId = ref<string | null>(null)
 const messages = ref<MessagePair[]>([])
+const { notices, handleWelcome, resetNotices } = useSystemNotices(messages)
 const inputText = ref('')
 const sending = ref(false)
 const selectedAgentId = ref<string>('')
@@ -81,9 +83,7 @@ const {
   authenticated,
   reconnecting,
 } = useChatWs({
-  onWelcome: (welcome) => {
-    if (welcome) message.info(welcome)
-  },
+  onWelcome: handleWelcome,
   onReply: (reply) => {
     const { msg_id: replyMsgId, session_id: replySid, ...pair } = reply
     const time = pendingByMsgId.get(replyMsgId)
@@ -163,6 +163,7 @@ async function fetchConversations() {
 
 async function handleCreateConversation() {
   messages.value = []
+  resetNotices()
   inputText.value = ''
   currentSessionId.value = null
   const token = localStorage.getItem(TOKEN_KEY)
@@ -173,6 +174,7 @@ async function handleSelectConversation(sessionId: string) {
   if (sessionId === currentSessionId.value) return
   currentSessionId.value = sessionId
   messages.value = []
+  resetNotices()
   inputText.value = ''
   await fetchMessages(sessionId)
   const token = localStorage.getItem(TOKEN_KEY)
@@ -208,6 +210,7 @@ function handleSelectAgent(agentId: string) {
   selectedAgentId.value = agentId
   currentSessionId.value = null
   messages.value = []
+  resetNotices()
   inputText.value = ''
   const token = localStorage.getItem(TOKEN_KEY)
   if (token) wsConnect(token) // 新建模式重连 (不带 session_id)
@@ -265,6 +268,7 @@ async function handleDeleteConversation(sessionId: string) {
     if (currentSessionId.value === sessionId) {
       currentSessionId.value = null
       messages.value = []
+      resetNotices()
     }
     message.success('会话已删除')
   } catch {
@@ -516,6 +520,14 @@ onUnmounted(() => {
             <n-spin v-if="loadingMessages" style="margin: 48px auto" />
             <n-scrollbar v-else ref="scrollbarRef" style="height: 100%">
               <div class="msg-list">
+                <template v-for="notice in notices" :key="`notice-${notice.at}`">
+                  <div class="msg-row msg-row--ai">
+                    <div class="msg-bubble msg-bubble--ai">
+                      <div class="msg-text">{{ notice.content }}</div>
+                      <div class="msg-time">{{ formatTime(notice.at) }}</div>
+                    </div>
+                  </div>
+                </template>
                 <template v-for="pair in messages" :key="pair.question_at">
                   <div class="msg-row msg-row--user">
                     <div class="msg-bubble msg-bubble--user">

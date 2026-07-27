@@ -27,13 +27,19 @@ export interface RegistrationCodeListParams {
 export function listRegistrationCodes(
   params: RegistrationCodeListParams = {},
 ): Promise<RegistrationCodePublic[]> {
-  return request.get('/registration-codes', { params }) as unknown as Promise<RegistrationCodePublic[]>
+  return request.get('/registration-codes', { params }) as unknown as Promise<
+    RegistrationCodePublic[]
+  >
 }
 
-export function createRegistrationCode(data: RegistrationCodeCreate): Promise<RegistrationCodePublic> {
+export function createRegistrationCode(
+  data: RegistrationCodeCreate,
+): Promise<RegistrationCodePublic> {
   return request.post('/registration-codes', data) as unknown as Promise<RegistrationCodePublic>
 }
 
 export function deleteRegistrationCode(codeId: number): Promise<RegistrationCodePublic> {
-  return request.delete(`/registration-codes/${codeId}`) as unknown as Promise<RegistrationCodePublic>
+  return request.delete(
+    `/registration-codes/${codeId}`,
+  ) as unknown as Promise<RegistrationCodePublic>
 }

@@ -14,7 +14,13 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
-import { deleteUser, listUsers, resetUserPassword, setUserActive, updateUser } from '@/api/modules/user'
+import {
+  deleteUser,
+  listUsers,
+  resetUserPassword,
+  setUserActive,
+  updateUser,
+} from '@/api/modules/user'
 import { listRoles } from '@/api/modules/role'
 import type { RolePublic } from '@/api/modules/role'
 import type { UserPublic } from '@/api/modules/user'
@@ -54,7 +60,11 @@ const columns: DataTableColumns<UserPublic> = [
     title: '状态',
     key: 'is_active',
     render: (row) =>
-      h(NTag, { type: row.is_active ? 'success' : 'error', size: 'small' }, { default: () => (row.is_active ? '启用' : '禁用') }),
+      h(
+        NTag,
+        { type: row.is_active ? 'success' : 'error', size: 'small' },
+        { default: () => (row.is_active ? '启用' : '禁用') },
+      ),
   },
   { title: '角色', key: 'role', render: (row) => row.role?.name ?? '-' },
   { title: '创建时间', key: 'created_at' },
@@ -65,18 +75,30 @@ const columns: DataTableColumns<UserPublic> = [
     render: (row) => {
       const buttons = [
         h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => '编辑' }),
-        h(NButton, { size: 'small', onClick: () => onToggleActive(row) }, { default: () => (row.is_active ? '禁用' : '启用') }),
+        h(
+          NButton,
+          { size: 'small', onClick: () => onToggleActive(row) },
+          { default: () => (row.is_active ? '禁用' : '启用') },
+        ),
       ]
       if (isAdmin.value) {
         buttons.push(
-          h(NButton, { size: 'small', type: 'warning', onClick: () => openReset(row) }, { default: () => '重置密码' }),
+          h(
+            NButton,
+            { size: 'small', type: 'warning', onClick: () => openReset(row) },
+            { default: () => '重置密码' },
+          ),
         )
       }
       buttons.push(
-        h(NPopconfirm, { onPositiveClick: () => onDelete(row) }, {
-          default: () => '确认删除该用户？',
-          trigger: () => h(NButton, { size: 'small', type: 'error' }, { default: () => '删除' }),
-        }),
+        h(
+          NPopconfirm,
+          { onPositiveClick: () => onDelete(row) },
+          {
+            default: () => '确认删除该用户？',
+            trigger: () => h(NButton, { size: 'small', type: 'error' }, { default: () => '删除' }),
+          },
+        ),
       )
       return h(NSpace, { size: 8 }, { default: () => buttons })
     },
@@ -92,7 +114,10 @@ async function load(): Promise<void> {
       keyword: keyword.value || undefined,
     })
     items.value = res
-    pagination.itemCount = (pagination.page - 1) * pagination.pageSize + res.length + (res.length === pagination.pageSize ? pagination.pageSize : 0)
+    pagination.itemCount =
+      (pagination.page - 1) * pagination.pageSize +
+      res.length +
+      (res.length === pagination.pageSize ? pagination.pageSize : 0)
   } finally {
     loading.value = false
   }

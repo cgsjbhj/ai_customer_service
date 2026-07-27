@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = Field(...)  # 必填, 无默认值
     LLM_BASE_URL: str = "https://api.openai.com/v1"
     LLM_MODEL: str = "gpt-4o-mini"
+    # 单次 LLM 请求超时 (秒): 避免 API hang 时永久阻塞单线程消费者 worker (AgentTask max_workers)
+    LLM_REQUEST_TIMEOUT: int = 30
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]
@@ -97,6 +99,18 @@ class Settings(BaseSettings):
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str = ""
     QDRANT_COLLECTION: str = "knowledge"
+
+    # ---- RAG 混合检索 ----
+    # 稠密向量检索权重 (与关键词权重之和须为 1.0)
+    RAG_DENSE_WEIGHT: float = 0.6
+    # 关键词检索权重 (PG jieba 词级 ILIKE)
+    RAG_KEYWORD_WEIGHT: float = 0.4
+    # 最终返回的 top-K 结果数
+    RAG_TOP_K: int = 3
+    # 检索结果最低分数阈值
+    RAG_SCORE_THRESHOLD: float = 0.4
+    # 候选检索数量 (重排序前)
+    RAG_CANDIDATE_LIMIT: int = 10
 
     # ---- 向量化模型 (阿里百炼) ----
     EMBEDDING_API_KEY: str = Field(...)  # 必填, 无默认值

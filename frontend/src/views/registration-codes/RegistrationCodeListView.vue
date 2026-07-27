@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { h, onMounted, reactive, ref } from 'vue'
 import type { VNodeChild } from 'vue'
-import { NButton, NDataTable, NInput, NInputNumber, NModal, NPopconfirm, NSelect, NSpace, NTag } from 'naive-ui'
+import {
+  NButton,
+  NDataTable,
+  NInput,
+  NInputNumber,
+  NModal,
+  NPopconfirm,
+  NSelect,
+  NSpace,
+  NTag,
+} from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
 import {
@@ -53,10 +63,14 @@ const columns: DataTableColumns<RegistrationCodePublic> = [
     key: 'status',
     width: 100,
     render: (row) =>
-      h(NTag, {
-        type: row.status === RegistrationCodeStatus.Exhausted ? 'warning' : 'success',
-        size: 'small',
-      }, { default: () => row.status === RegistrationCodeStatus.Exhausted ? '已耗尽' : '可用' }),
+      h(
+        NTag,
+        {
+          type: row.status === RegistrationCodeStatus.Exhausted ? 'warning' : 'success',
+          size: 'small',
+        },
+        { default: () => (row.status === RegistrationCodeStatus.Exhausted ? '已耗尽' : '可用') },
+      ),
   },
   { title: '创建时间', key: 'created_at' },
   { title: '操作', key: 'actions', width: 100, render: renderActions },

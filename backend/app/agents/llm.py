@@ -25,4 +25,5 @@ def get_llm() -> Any:
         model=settings.LLM_MODEL,
         api_key=settings.LLM_API_KEY,
         base_url=settings.LLM_BASE_URL,
+        request_timeout=settings.LLM_REQUEST_TIMEOUT,
     )

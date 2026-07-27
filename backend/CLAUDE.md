@@ -54,6 +54,22 @@ FastAPI + LangGraph 驱动的 AI 客服后端，当前为骨架阶段。
 ### DB session
 进程级唯一 async engine，**禁每请求新建**；session 经 `get_db` 注入。
 
+### 异步上下文禁止同步阻塞调用
+
+异步上下文（`async def` 函数、消费者 `process_message`、FastAPI 异步端点、`asyncio.run` 入口）内，**禁止直接调用同步阻塞 IO**：
+
+- **禁止**：同步 SDK / HTTP 客户端（`openai.OpenAI`、`requests`、同步 `qdrant_client.QdrantClient` 等）、同步数据库驱动、`time.sleep`、大文件同步 IO。
+- **必须**使用 async 等价物：`AsyncOpenAI`、`AsyncQdrantClient`、`asyncpg`、`asyncio.sleep`、`aiofiles` 等。
+
+> 原因：后端是 FastAPI + 消费者全异步架构，多个消费者/请求共享同一事件循环。同步阻塞调用会独占事件循环、冻结全部并发协程（实例：同步 `embed_texts` 678 条阻塞 28.5s，冻结全部客服对话处理）。
+
+**例外（三项全部满足、PR 标注评审通过后方可）**：
+1. 库确无 async 版本（评审确认，非「图省事」）；
+2. 用 `asyncio.to_thread(...)` 包裹，不在事件循环线程执行；
+3. 单次调用耗时短或有明确上限。
+
+违反此规则的代码不得合并。
+
 ### 统一响应
 成功/错误均为 `{code, msg, data}`。业务层**禁止直接抛 `HTTPException`**，必须抛 `AppException` 子类，错误码取 `core/constants.py:ErrorCode`。
 

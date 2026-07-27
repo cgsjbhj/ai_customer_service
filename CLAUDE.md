@@ -39,7 +39,7 @@
 | 测试 | 后端单测试 | `cd backend && .venv/bin/python -m pytest tests/integration/test_auth.py::TestLogin::test_login_success -v` | 指定测试 |
 | 测试 | 前端全量 | `cd frontend && npx vitest run` | 跑全部 12+ 测试 |
 | 测试 | 前端覆盖率 | `cd frontend && npx vitest run --coverage` | 含覆盖率报告 |
-| 测试 | 前端 E2E | 由 tester 子代理执行(playwright-mcp 驱动浏览器) | 详见 tester skill;不走 `npx playwright test` |
+| 测试 | 前端 E2E | 启动后端+前端+消费者,先写 Playwright spec,再 `cd frontend && npx playwright test`(headless) | 详见 tester skill |
 
 ## 全局环境变量
 - 所有敏感配置（数据库连接、密钥）必须通过 `.env` 文件注入,严禁硬编码。

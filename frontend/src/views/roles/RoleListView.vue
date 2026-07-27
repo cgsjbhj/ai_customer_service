@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { h, onMounted, reactive, ref } from 'vue'
 import type { VNodeChild } from 'vue'
-import { NButton, NDataTable, NForm, NFormItem, NInput, NModal, NPopconfirm, NSpace } from 'naive-ui'
+import {
+  NButton,
+  NDataTable,
+  NForm,
+  NFormItem,
+  NInput,
+  NModal,
+  NPopconfirm,
+  NSpace,
+} from 'naive-ui'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
 import { createRole, deleteRole, listRoles, updateRole } from '@/api/modules/role'
@@ -34,28 +43,23 @@ const rules: FormRules = {
 }
 
 function renderActions(row: RolePublic): VNodeChild {
-  return h(NSpace, { size: 8 }, {
-    default: () => [
-      h(
-        NButton,
-        { size: 'small', onClick: () => openEdit(row) },
-        { default: () => '编辑' },
-      ),
-      h(
-        NPopconfirm,
-        { onPositiveClick: () => onDelete(row) },
-        {
-          default: () => '确认删除该角色？',
-          trigger: () =>
-            h(
-              NButton,
-              { size: 'small', type: 'error' },
-              { default: () => '删除' },
-            ),
-        },
-      ),
-    ],
-  })
+  return h(
+    NSpace,
+    { size: 8 },
+    {
+      default: () => [
+        h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => '编辑' }),
+        h(
+          NPopconfirm,
+          { onPositiveClick: () => onDelete(row) },
+          {
+            default: () => '确认删除该角色？',
+            trigger: () => h(NButton, { size: 'small', type: 'error' }, { default: () => '删除' }),
+          },
+        ),
+      ],
+    },
+  )
 }
 
 const columns: DataTableColumns<RolePublic> = [
@@ -164,39 +168,39 @@ onMounted(() => {
 
     <!-- 数据表格 -->
     <n-data-table
-        remote
-        :columns="columns"
-        :data="items"
-        :loading="loading"
-        :pagination="pagination"
-        :bordered="false"
-        @update:page="onPageChange"
-        @update:page-size="onPageSizeChange"
-      />
-    </n-space>
+      remote
+      :columns="columns"
+      :data="items"
+      :loading="loading"
+      :pagination="pagination"
+      :bordered="false"
+      @update:page="onPageChange"
+      @update:page-size="onPageSizeChange"
+    />
+  </n-space>
 
-    <n-modal
-      v-model:show="dialogVisible"
-      preset="card"
-      :title="form.id !== null ? '编辑角色' : '新增角色'"
-      style="width: 480px"
-    >
-      <n-form ref="formRef" :model="form" :rules="rules" label-placement="top">
-        <n-form-item label="名称" path="name">
-          <n-input v-model:value="form.name" placeholder="角色名称" />
-        </n-form-item>
-        <n-form-item v-if="form.id === null" label="编码" path="code">
-          <n-input v-model:value="form.code" placeholder="角色编码 (创建后不可改)" />
-        </n-form-item>
-        <n-form-item label="描述" path="description">
-          <n-input v-model:value="form.description" type="textarea" placeholder="角色描述" />
-        </n-form-item>
-      </n-form>
-      <template #footer>
-        <n-space justify="end">
-          <n-button @click="dialogVisible = false">取消</n-button>
-          <n-button type="primary" @click="onSave">保存</n-button>
-        </n-space>
-      </template>
-    </n-modal>
+  <n-modal
+    v-model:show="dialogVisible"
+    preset="card"
+    :title="form.id !== null ? '编辑角色' : '新增角色'"
+    style="width: 480px"
+  >
+    <n-form ref="formRef" :model="form" :rules="rules" label-placement="top">
+      <n-form-item label="名称" path="name">
+        <n-input v-model:value="form.name" placeholder="角色名称" />
+      </n-form-item>
+      <n-form-item v-if="form.id === null" label="编码" path="code">
+        <n-input v-model:value="form.code" placeholder="角色编码 (创建后不可改)" />
+      </n-form-item>
+      <n-form-item label="描述" path="description">
+        <n-input v-model:value="form.description" type="textarea" placeholder="角色描述" />
+      </n-form-item>
+    </n-form>
+    <template #footer>
+      <n-space justify="end">
+        <n-button @click="dialogVisible = false">取消</n-button>
+        <n-button type="primary" @click="onSave">保存</n-button>
+      </n-space>
+    </template>
+  </n-modal>
 </template>

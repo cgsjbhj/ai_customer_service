@@ -140,8 +140,8 @@ const groupColumns: DataTableColumns<ChatRecordGroupItem> = [
     },
   },
   {
-    "title": "采集日期",
-    key: "collect_date",
+    title: '采集日期',
+    key: 'collect_date',
     width: 120,
   },
   {
@@ -175,7 +175,7 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
     width: 120,
   },
   {
-    "title": '发送人类型',
+    title: '发送人类型',
     key: 'sender_type',
     width: 120,
     render(row: ChatMessageItem) {
@@ -192,7 +192,6 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
           break
         default:
           typeText = '未知'
-        
       }
       return h('span', typeText)
     },
@@ -201,7 +200,11 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
     title: '发送内容',
     key: 'content',
     render(row: ChatMessageItem) {
-      return h('span', { style: 'white-space: pre-wrap; word-break: break-word;' }, row.content || (row.msgtype === 'image' ? '【图片】' : ''))
+      return h(
+        'span',
+        { style: 'white-space: pre-wrap; word-break: break-word;' },
+        row.content || (row.msgtype === 'image' ? '【图片】' : ''),
+      )
     },
   },
   {
@@ -298,5 +301,4 @@ onMounted(() => {
   </NCard>
 </template>
 
-<style scoped>
-</style>
+<style scoped></style>

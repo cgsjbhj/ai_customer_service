@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.knowledge import Knowledge
@@ -105,3 +106,30 @@ class KnowledgeRepository(BaseRepository[Knowledge]):
         stmt = select(func.count()).select_from(Knowledge).where(Knowledge.content_md5 == content_md5)
         result = await self.db.execute(stmt)
         return result.scalar_one()
+
+    async def batch_get_active_by_ids(self, ids: List[int]) -> List[Knowledge]:
+        """
+        按主键批量查询 (不过滤 is_deleted, 因为知识库使用物理删除)
+
+        :param ids: 主键列表
+        :type ids: List[int]
+        :return: Knowledge 实例列表
+        :rtype: List[Knowledge]
+        """
+        stmt = select(Knowledge).where(Knowledge.id.in_(ids))
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def increment_recall(self, ids: List[int]) -> None:
+        """
+        批量递增知识库的召回次数 (物理删除, 不过滤 is_deleted)
+
+        :param ids: 主键列表
+        :type ids: List[int]
+        :return: None
+        :rtype: None
+        """
+        if not ids:
+            return
+        stmt = sa_update(Knowledge).where(Knowledge.id.in_(ids)).values(recall_count=Knowledge.recall_count + 1)
+        await self.db.execute(stmt)

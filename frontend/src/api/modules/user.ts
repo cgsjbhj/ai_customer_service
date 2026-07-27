@@ -48,6 +48,9 @@ export function deleteUser(userId: number): Promise<UserPublic> {
   return request.delete(`/users/${userId}`) as unknown as Promise<UserPublic>
 }
 
-export function resetUserPassword(userId: number, data: ChangePasswordRequest): Promise<UserPublic> {
+export function resetUserPassword(
+  userId: number,
+  data: ChangePasswordRequest,
+): Promise<UserPublic> {
   return request.post(`/users/${userId}/reset-password`, data) as unknown as Promise<UserPublic>
 }

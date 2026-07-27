@@ -108,7 +108,7 @@ class BaseConsumer(ABC):
                 failure_stage="unpack",
                 exception_type=exc.__class__.__name__,
                 raw_message_size=len(raw_message),
-            ).warning("消费者消息解包失败")
+            ).opt(exception=True).warning("消费者消息解包失败")
             return ConsumerResult.DROP
 
         try:
@@ -120,21 +120,21 @@ class BaseConsumer(ABC):
                 queue_name=self.queue_name,
                 failure_stage="process",
                 exception_type=exc.__class__.__name__,
-            ).warning("消费者发生永久业务失败")
+            ).opt(exception=True).warning("消费者发生永久业务失败")
             return ConsumerResult.DROP
         except TransientConsumerError as exc:
             logger.bind(
                 queue_name=self.queue_name,
                 failure_stage="process",
                 exception_type=exc.__class__.__name__,
-            ).warning("消费者发生瞬时业务失败")
+            ).opt(exception=True).warning("消费者发生瞬时业务失败")
             return ConsumerResult.RETRY
         except Exception as exc:
             logger.bind(
                 queue_name=self.queue_name,
                 failure_stage="process",
                 exception_type=exc.__class__.__name__,
-            ).error("消费者发生未分类异常")
+            ).opt(exception=True).error("消费者发生未分类异常")
             return ConsumerResult.RETRY
 
         return ConsumerResult.SUCCESS

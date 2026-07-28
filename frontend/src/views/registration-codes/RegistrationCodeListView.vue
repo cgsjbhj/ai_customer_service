@@ -13,6 +13,7 @@ import {
   NTag,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
+import type { SelectMixedOption } from 'naive-ui/es/select/src/interface'
 import { message } from '@/plugins/naive-ui'
 import {
   createRegistrationCode,
@@ -26,11 +27,11 @@ const items = ref<RegistrationCodePublic[]>([])
 const loading = ref(false)
 const statusFilter = ref<RegistrationCodeStatus | null>(null)
 
-const statusOptions: Array<{ label: string; value: RegistrationCodeStatus | null }> = [
+const statusOptions = [
   { label: '全部', value: null },
   { label: '可用', value: RegistrationCodeStatus.Active },
   { label: '已耗尽', value: RegistrationCodeStatus.Exhausted },
-]
+] as SelectMixedOption[]
 
 const pagination = reactive({
   page: 1,

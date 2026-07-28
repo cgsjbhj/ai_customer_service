@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { zhCN, dateZhCN, darkTheme } from 'naive-ui'
+import { zhCN, dateZhCN } from 'naive-ui'
 
 // 主色 #2d8cf0 及其亮化色
 const appTheme = '#2d8cf0'

@@ -14,9 +14,6 @@ import {
   NTag,
   NUpload,
   NCard,
-  NDivider,
-  NText,
-  NFormItemGi,
   NGrid,
   NGi,
 } from 'naive-ui'

@@ -119,12 +119,19 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: QDRANT_API_KEY
+            - name: QDRANT_URL
+              value: "http://$(QDRANT_HOST):$(QDRANT_HTTP_PORT)"
             # 应用
             - name: APP_NAME
               valueFrom:
                 configMapKeyRef:
                   name: gmcs-config
                   key: APP_NAME
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: APP_ENV
             - name: DEBUG
               valueFrom:
                 configMapKeyRef:
@@ -170,6 +177,26 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: LLM_MODEL
+            - name: EMBEDDING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: EMBEDDING_API_KEY
+            - name: EMBEDDING_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_BASE_URL
+            - name: EMBEDDING_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_MODEL
+            - name: EMBEDDING_DIMENSIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_DIMENSIONS
             - name: CORS_ORIGINS
               valueFrom:
                 configMapKeyRef:

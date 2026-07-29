@@ -44,7 +44,7 @@ spec:
             - "0.0.0.0"
             - --port
             - "8000"
-            - --limit-max-connections
+            - --limit-concurrency
             - "2000"
             - --backlog
             - "2048"

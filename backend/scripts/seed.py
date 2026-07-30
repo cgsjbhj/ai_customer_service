@@ -36,6 +36,7 @@ async def seed() -> None:
         if user is None:
             user_data = {
                 "username": "admin",
+                "nickname": "admin",
                 "password_hash": hash_password("gm_123456"),
                 "is_active": True,
                 "role_id": role.id,

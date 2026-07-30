@@ -1,48 +1,41 @@
 # ─── Ingress ─────────────────────────────────────────────────────────
-# 统一 HTTP 入口路由
-# /      → gm-frontend-svc:80   (Vue SPA)
-# /api/* → gm-backend-api-svc:8000  (FastAPI)
-# /ws/*  → gm-backend-api-svc:8000  (WebSocket)
+# 按超时需求拆为两个 Ingress 资源：
+#   gmcs-ingress-api  — 30s 超时，handle /api rewrite + 前端 /
+#   gmcs-ingress-ws   — 86400s 超时，handle /ws 长连接
 #
 # 前置条件：集群需安装 Ingress Controller（如 nginx-ingress）
-# TLS 证书后续单独配置
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: gmcs-ingress
+  name: gmcs-ingress-api
   namespace: gmcs
   labels:
     app.kubernetes.io/name: gmcs
     app.kubernetes.io/part-of: GMCustomerService
   annotations:
-    # WebSocket 需要增加超时和 buffer 防止连接被 Ingress Controller 断开
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "86400"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "86400"
-    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
-    nginx.ingress.kubernetes.io/websocket-services: "gm-backend-api-svc"
+    nginx.ingress.kubernetes.io/proxy-body-size: "125m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "30"
+    # /api/xxx → /xxx 去掉前缀再转发给 API 服务
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/use-regex: "true"
 spec:
-  ingressClassName: nginx
+  ingressClassName: external
+  tls:
+    - hosts:
+        - gmcs.guanmai.cn
+      secretName: tls-guanmai.cn
   rules:
-    - host: gmcs.example.com  # 部署前替换为实际域名
+    - host: gmcs.guanmai.cn
       http:
         paths:
-          # WebSocket 路由（最长匹配优先，先匹配 /ws）
-          - path: /ws
-            pathType: Prefix
+          - path: /api(/|$)(.*)
+            pathType: ImplementationSpecific
             backend:
               service:
                 name: gm-backend-api-svc
                 port:
                   number: 8000
-          # API 路由
-          - path: /api
-            pathType: Prefix
-            backend:
-              service:
-                name: gm-backend-api-svc
-                port:
-                  number: 8000
-          # 前端 SPA
           - path: /
             pathType: Prefix
             backend:
@@ -50,3 +43,30 @@ spec:
                 name: gm-frontend-svc
                 port:
                   number: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gmcs-ingress-ws
+  namespace: gmcs
+  labels:
+    app.kubernetes.io/name: gmcs
+    app.kubernetes.io/part-of: GMCustomerService
+  annotations:
+    # WebSocket：匹配应用 IDLE_TIMEOUT=100s，前端 30s ping 保活
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "100"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "100"
+    nginx.ingress.kubernetes.io/websocket-services: "gm-backend-api-svc"
+spec:
+  ingressClassName: external
+  rules:
+    - host: gmcs.guanmai.cn
+      http:
+        paths:
+          - path: /ws
+            pathType: Prefix
+            backend:
+              service:
+                name: gm-backend-api-svc
+                port:
+                  number: 8000

@@ -35,6 +35,10 @@ RUN yarn install --immutable
 
 # 复制源码并构建（含 vue-tsc 类型检查 + vite build）
 COPY . .
+
+# 构建时注入环境变量（.env.production 不进 git，通过 ENV 在 Dockerfile 中固化）
+ENV VITE_API_BASE_URL=/api
+
 RUN yarn build
 
 # ── 2. 运行阶段 ──────────────────────────────────────────────────────

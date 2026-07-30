@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     WEWORK_RSA_PRIVATE_KEY_PATH: str = ""
     WEWORK_SDK_LIB_PATH: str = "./lib/libWeWorkFinanceSdk_C.so"
     WEWORK_TIMEOUT: int = 30
-    WEWORK_TARGET_USERID: str = "jiedanzhuli6"
+    WEWORK_TARGET_USERID: str = "maiyun"
 
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"

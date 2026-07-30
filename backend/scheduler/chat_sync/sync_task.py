@@ -63,7 +63,7 @@ def _load_config() -> None:
     _config.corp_secret = os.getenv("WEWORK_CORP_SECRET", "")
     _config.rsa_key_path = os.getenv("WEWORK_RSA_PRIVATE_KEY_PATH", "")
     _config.sdk_lib_path = os.getenv("WEWORK_SDK_LIB_PATH", "")
-    _config.target_userid = os.getenv("WEWORK_TARGET_USERID", "jiedanzhuli6")
+    _config.target_userid = os.getenv("WEWORK_TARGET_USERID", "maiyun")
 
     if not _config.corpid:
         logger.warning("企微配置未完全设置: WEWORK_CORPID 缺失")

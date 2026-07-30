@@ -48,5 +48,5 @@ data:
 
   # ── 企微会话存档 ──
   WEWORK_TIMEOUT: "30"
-  WEWORK_TARGET_USERID: "jiedanzhuli6"
+  WEWORK_TARGET_USERID: "maiyun"
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"

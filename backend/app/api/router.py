@@ -8,15 +8,31 @@
 
 from fastapi import APIRouter
 
-from app.api.endpoints import chat_record, conversations, knowledge, registration_codes, roles, users, wecom_user
+from app.api.endpoints import (
+    chat_analysis_report,
+    chat_record,
+    conversations,
+    departments,
+    group_daily_chat_summary,
+    knowledge,
+    registration_codes,
+    roles,
+    staff,
+    users,
+    wecom_user,
+)
 
 # 业务 endpoint 均挂根路径无前缀; 新增路由需避开 /health /docs /openapi.json /redoc 等占用路径
 # 注意: auth.router 不在本聚合中, 由 urls.py 单独挂载以绕过全局认证
 router = APIRouter()
+router.include_router(chat_analysis_report.router)
 router.include_router(chat_record.router)
 router.include_router(conversations.router)
+router.include_router(departments.router)
+router.include_router(group_daily_chat_summary.router)
 router.include_router(knowledge.router)
 router.include_router(registration_codes.router)
 router.include_router(roles.router)
+router.include_router(staff.router)
 router.include_router(users.router)
 router.include_router(wecom_user.router)

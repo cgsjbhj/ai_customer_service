@@ -75,7 +75,15 @@ def test_resume_locks_original_agent() -> None:
             resp = _auth(ws, session_id="sess_resume")
             assert resp["code"] == 0
             ws.send_bytes(
-                pack_msg({"type": "message", "content": "续聊问", "msg_id": "m1", "agent_id": "agent_y", "v": 1})
+                pack_msg(
+                    {
+                        "type": "message",
+                        "content": "续聊问",
+                        "msg_id": "m1",
+                        "agent_id": "agent_y",
+                        "v": 1,
+                    }
+                )
             )
             unpack_msg(ws.receive_bytes())
             # call_agent 第1参数为 agent_id, 应为续聊锁定的 agent_x 而非帧内 agent_y
@@ -94,10 +102,28 @@ def test_new_session_locks_first_message_agent() -> None:
         mock_repo_cls = _patch_session_factory(chat_ws_mod)
         with client.websocket_connect("/ws/chat") as ws:
             _auth(ws)
-            ws.send_bytes(pack_msg({"type": "message", "content": "q1", "msg_id": "m1", "agent_id": "agent_z", "v": 1}))
+            ws.send_bytes(
+                pack_msg(
+                    {
+                        "type": "message",
+                        "content": "q1",
+                        "msg_id": "m1",
+                        "agent_id": "agent_z",
+                        "v": 1,
+                    }
+                )
+            )
             unpack_msg(ws.receive_bytes())
             ws.send_bytes(
-                pack_msg({"type": "message", "content": "q2", "msg_id": "m2", "agent_id": "agent_other", "v": 1})
+                pack_msg(
+                    {
+                        "type": "message",
+                        "content": "q2",
+                        "msg_id": "m2",
+                        "agent_id": "agent_other",
+                        "v": 1,
+                    }
+                )
             )
             unpack_msg(ws.receive_bytes())
             used_agents = [call.args[0] for call in mock_call.await_args_list]

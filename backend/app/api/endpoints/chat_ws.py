@@ -223,7 +223,13 @@ async def _handle_message(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, A
     content = msg.get("content")
     msg_id = msg.get("msg_id", "")
     if not isinstance(content, str) or not content:
-        await _send(ws, MSG_TYPE_REPLY, ErrorCode.INVALID_REQUEST, "消息内容不能为空", {"msg_id": msg_id})
+        await _send(
+            ws,
+            MSG_TYPE_REPLY,
+            ErrorCode.INVALID_REQUEST,
+            "消息内容不能为空",
+            {"msg_id": msg_id},
+        )
         return
     # 新建场景首条消息锁定 agent (仅首条), 续聊场景已在 auth 锁定
     if not state["agent_locked"]:
@@ -237,7 +243,13 @@ async def _handle_message(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, A
         reply_content = await call_agent(agent_id, state["session_id"], state["user_id"], history, content)
     except Exception:
         logger.exception("call_agent 异常: session_id={}", state["session_id"])
-        await _send(ws, MSG_TYPE_REPLY, ErrorCode.INTERNAL_ERROR, "系统繁忙,请稍后再试", {"msg_id": msg_id})
+        await _send(
+            ws,
+            MSG_TYPE_REPLY,
+            ErrorCode.INTERNAL_ERROR,
+            "系统繁忙,请稍后再试",
+            {"msg_id": msg_id},
+        )
         return
     answer_at = _now_ms()
     seq = len(state["pending"]) + 1

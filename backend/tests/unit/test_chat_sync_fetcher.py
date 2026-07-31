@@ -33,7 +33,10 @@ def _make_fetcher() -> ChatFetcher:
 
 
 def _make_msg(
-    from_user: str, msgtype: str = "text", roomid: str = _KNOWN_ROOMID, msgtime: int = 1_750_000_000_000
+    from_user: str,
+    msgtype: str = "text",
+    roomid: str = _KNOWN_ROOMID,
+    msgtime: int = 1_750_000_000_000,
 ) -> Dict[str, Any]:
     """
     构造一条解密后的消息 dict（模拟 MessageDecryptor.decrypt_raw_item 的输出）

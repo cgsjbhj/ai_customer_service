@@ -51,7 +51,12 @@ def setup_sqlalchemy_logging() -> None:
     level_map = {"DEBUG": logging.DEBUG, "INFO": logging.INFO}
     level = level_map.get(level_name, logging.INFO if DEBUG else logging.WARNING)
 
-    for name in ["sqlalchemy.engine", "sqlalchemy.pool", "sqlalchemy.dialects", "asyncpg"]:
+    for name in [
+        "sqlalchemy.engine",
+        "sqlalchemy.pool",
+        "sqlalchemy.dialects",
+        "asyncpg",
+    ]:
         target_logger = logging.getLogger(name)
         target_logger.handlers = [handler]
         target_logger.setLevel(level)

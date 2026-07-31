@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { h, onMounted, ref } from 'vue'
+import { h, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   NButton,
   NCard,
@@ -17,6 +18,7 @@ import type { ChatMessageItem, ChatRecordGroupItem } from '@/api/modules/chat-re
 import GPagination from '@/components/common/Pagination.vue'
 
 const message = useMessage()
+const route = useRoute()
 
 // ── 状态 ──────────────────────────────────────────────
 
@@ -219,10 +221,31 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
 
 // ── 初始化 ────────────────────────────────────────────
 
-onMounted(() => {
+async function applySummaryDeepLink(): Promise<boolean> {
+  const collectDate = typeof route.query.collect_date === 'string' ? route.query.collect_date : undefined
+  const roomid = typeof route.query.roomid === 'string' ? route.query.roomid : undefined
+  if (!collectDate || !roomid || !/^\d{4}-\d{2}-\d{2}$/.test(collectDate)) return false
+  const timestamp = new Date(`${collectDate}T00:00:00`).getTime()
+  if (Number.isNaN(timestamp)) return false
+  selectedDate.value = timestamp
+  await loadGroups()
+  await openMessageModal(roomid, groups.value.find((item) => item.roomid === roomid)?.room_name)
+  return true
+}
+
+watch(
+  () => [route.query.collect_date, route.query.roomid],
+  () => { void applySummaryDeepLink() },
+)
+
+onMounted(async () => {
+  if (await applySummaryDeepLink()) {
+    await loadDates()
+    return
+  }
   selectedDate.value = getYesterdayTs()
-  loadDates()
-  loadGroups()
+  await loadDates()
+  await loadGroups()
 })
 </script>
 

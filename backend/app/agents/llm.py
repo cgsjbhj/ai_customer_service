@@ -20,7 +20,11 @@ def get_llm() -> Any:
     :return: ChatOpenAI 客户端实例 (兼容 DeepSeek 等 OpenAI API 格式)
     :rtype: Any
     """
-    logger.info("初始化 LLM 客户端: model=%s, base_url=%s", settings.LLM_MODEL, settings.LLM_BASE_URL)
+    logger.info(
+        "初始化 LLM 客户端: model=%s, base_url=%s",
+        settings.LLM_MODEL,
+        settings.LLM_BASE_URL,
+    )
     return ChatOpenAI(
         model=settings.LLM_MODEL,
         api_key=settings.LLM_API_KEY,

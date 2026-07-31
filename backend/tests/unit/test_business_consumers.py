@@ -108,7 +108,11 @@ def test_business_consumers_use_unique_logical_queues_and_legacy_module_is_remov
     :return: None
     :rtype: None
     """
-    consumers = [AgentTaskConsumer(), ConversationPersistenceConsumer(), KnowledgeImportConsumer()]
+    consumers = [
+        AgentTaskConsumer(),
+        ConversationPersistenceConsumer(),
+        KnowledgeImportConsumer(),
+    ]
 
     assert {consumer.queue_name for consumer in consumers} == {
         AGENT_TASK_QUEUE,
@@ -120,7 +124,9 @@ def test_business_consumers_use_unique_logical_queues_and_legacy_module_is_remov
 
 
 @pytest.mark.parametrize("raw_message", [b"\xff", b""])
-async def test_agent_task_invalid_protobuf_or_contract_is_dropped(raw_message: bytes) -> None:
+async def test_agent_task_invalid_protobuf_or_contract_is_dropped(
+    raw_message: bytes,
+) -> None:
     """
     验证无法解析或缺少业务字段的 Agent 任务被丢弃
     :param raw_message: 无效 Agent 任务字节
@@ -139,10 +145,19 @@ async def test_agent_task_completes_conversation_and_invokes_webhook() -> None:
     :return: None
     :rtype: None
     """
-    current_pair: Dict[str, Any] = {"question_seq_id": 2, "question": "退款规则是什么？", "answer": ""}
+    current_pair: Dict[str, Any] = {
+        "question_seq_id": 2,
+        "question": "退款规则是什么？",
+        "answer": "",
+    }
     conversation = SimpleNamespace(
         messages_json=[
-            {"question_seq_id": 1, "answer_seq_id": 1, "question": "历史", "answer": "历史回答"},
+            {
+                "question_seq_id": 1,
+                "answer_seq_id": 1,
+                "question": "历史",
+                "answer": "历史回答",
+            },
             current_pair,
         ]
     )
@@ -151,13 +166,22 @@ async def test_agent_task_completes_conversation_and_invokes_webhook() -> None:
     redis_client.get_seq_id = AsyncMock(return_value=3)
 
     with (
-        patch("consumer.agent_task_consumer.AsyncSessionLocal", return_value=database_context),
+        patch(
+            "consumer.agent_task_consumer.AsyncSessionLocal",
+            return_value=database_context,
+        ),
         patch(
             "consumer.agent_task_consumer._get_conversation",
             new=AsyncMock(return_value=conversation),
         ),
-        patch("consumer.agent_task_consumer.call_agent", new=AsyncMock(return_value="支持七天退款")) as call_agent,
-        patch("consumer.agent_task_consumer.get_redis_client", new=AsyncMock(return_value=redis_client)),
+        patch(
+            "consumer.agent_task_consumer.call_agent",
+            new=AsyncMock(return_value="支持七天退款"),
+        ) as call_agent,
+        patch(
+            "consumer.agent_task_consumer.get_redis_client",
+            new=AsyncMock(return_value=redis_client),
+        ),
         patch("consumer.agent_task_consumer._now_ms", side_effect=[1000, 1040]),
         patch("consumer.agent_task_consumer.set_request_id") as set_request_id,
         patch("consumer.agent_task_consumer.invoke_callback", new=AsyncMock()) as invoke_callback,
@@ -195,7 +219,10 @@ async def test_agent_task_database_failure_is_retried() -> None:
     database_context = AsyncSessionContext()
 
     with (
-        patch("consumer.agent_task_consumer.AsyncSessionLocal", return_value=database_context),
+        patch(
+            "consumer.agent_task_consumer.AsyncSessionLocal",
+            return_value=database_context,
+        ),
         patch(
             "consumer.agent_task_consumer._get_conversation",
             new=AsyncMock(side_effect=ConnectionError("database unavailable")),
@@ -215,7 +242,9 @@ async def test_agent_task_database_failure_is_retried() -> None:
         json.dumps({"session_id": "session-1", "user_id": True, "pair": {}}).encode(),
     ],
 )
-async def test_conversation_persistence_invalid_message_is_dropped(payload: bytes) -> None:
+async def test_conversation_persistence_invalid_message_is_dropped(
+    payload: bytes,
+) -> None:
     """
     验证无效对话持久化消息被丢弃且不进入数据库处理
     :param payload: 无效 JSON 消息
@@ -237,7 +266,11 @@ async def test_conversation_persistence_appends_with_row_lock_and_commits() -> N
     database_context = AsyncSessionContext()
     repository = MagicMock()
     repository.append_message = AsyncMock()
-    payload = {"session_id": "session-1", "user_id": 7, "pair": {"question": "q", "answer": "a"}}
+    payload = {
+        "session_id": "session-1",
+        "user_id": 7,
+        "pair": {"question": "q", "answer": "a"},
+    }
 
     with (
         patch(
@@ -283,7 +316,9 @@ async def test_conversation_persistence_database_failure_is_retried_without_comm
     database_context.session.commit.assert_not_awaited()
 
 
-async def test_knowledge_import_success_logs_result_and_removes_temporary_file(tmp_path: Path) -> None:
+async def test_knowledge_import_success_logs_result_and_removes_temporary_file(
+    tmp_path: Path,
+) -> None:
     """
     验证知识导入成功后记录结果并清理临时文件
     :param tmp_path: pytest 临时目录
@@ -312,7 +347,9 @@ async def test_knowledge_import_success_logs_result_and_removes_temporary_file(t
     assert not temporary_file.exists()
 
 
-async def test_knowledge_import_failure_is_dropped_after_cleanup(tmp_path: Path) -> None:
+async def test_knowledge_import_failure_is_dropped_after_cleanup(
+    tmp_path: Path,
+) -> None:
     """
     验证 execute_import 失败保持清理并终止当前消息的原行为
     :param tmp_path: pytest 临时目录
@@ -333,7 +370,9 @@ async def test_knowledge_import_failure_is_dropped_after_cleanup(tmp_path: Path)
     assert not temporary_file.exists()
 
 
-async def test_knowledge_import_cancellation_propagates_after_cleanup(tmp_path: Path) -> None:
+async def test_knowledge_import_cancellation_propagates_after_cleanup(
+    tmp_path: Path,
+) -> None:
     """
     验证知识导入取消异常不会被吞掉且 finally 仍清理临时文件
     :param tmp_path: pytest 临时目录
@@ -356,7 +395,9 @@ async def test_knowledge_import_cancellation_propagates_after_cleanup(tmp_path: 
     assert not temporary_file.exists()
 
 
-async def test_knowledge_import_cleanup_failure_does_not_retry_successful_import(tmp_path: Path) -> None:
+async def test_knowledge_import_cleanup_failure_does_not_retry_successful_import(
+    tmp_path: Path,
+) -> None:
     """
     验证导入成功后的临时文件清理失败保持只记录日志并确认消息
     :param tmp_path: pytest 临时目录
@@ -373,7 +414,10 @@ async def test_knowledge_import_cleanup_failure_does_not_retry_successful_import
             "consumer.knowledge_import_consumer.execute_import",
             new=AsyncMock(return_value=import_result),
         ),
-        patch("consumer.knowledge_import_consumer.os.remove", side_effect=OSError("permission denied")),
+        patch(
+            "consumer.knowledge_import_consumer.os.remove",
+            side_effect=OSError("permission denied"),
+        ),
     ):
         result = await KnowledgeImportConsumer().consume(build_knowledge_task(temporary_file))
 

@@ -25,7 +25,12 @@ async def seed() -> None:
         # ── 1. 创建管理员角色 ──────────────────────────────────
         role = await role_repo.get_by_code("admin")
         if role is None:
-            role = Role(name="管理员", code="admin", description="系统管理员，拥有全部权限", is_admin=True)
+            role = Role(
+                name="管理员",
+                code="admin",
+                description="系统管理员，拥有全部权限",
+                is_admin=True,
+            )
             role = await role_repo.add(role)
             print(f"✅ 管理员角色已创建: id={role.id}")
         else:

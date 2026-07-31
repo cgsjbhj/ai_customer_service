@@ -16,6 +16,7 @@ from app.models.department import Department
 from app.models.group_daily_chat_summary import GroupDailyChatSummary
 from app.models.knowledge import Knowledge
 from app.models.registration_code import RegistrationCode, RegistrationCodeStatus
+from app.models.room import Room
 from app.models.role import Role
 from app.models.staff import Staff
 from app.models.user import User
@@ -33,6 +34,7 @@ __all__ = [
     "Knowledge",
     "RegistrationCode",
     "RegistrationCodeStatus",
+    "Room",
     "Role",
     "Staff",
     "User",

@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: report_task.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告定时任务 — 每日凌晨 03:00（Asia/Shanghai）处理前一日数据
 
@@ -18,7 +18,8 @@ CST = timezone(timedelta(hours=8))
 
 async def daily_chat_analysis_report() -> None:
     """
-    每日聊天分析报告批处理：回收僵死 generating，处理前一日数据。
+    每日聊天分析报告批处理：回收僵死 generating，清空并重生成前一日 day + evening 两时段。
+    报告生成完成后由 process_date 自动触发企微推送。
     :return: None
     :rtype: None
     """
@@ -30,10 +31,10 @@ async def daily_chat_analysis_report() -> None:
         if reclaimed:
             await db.commit()
         service = ChatAnalysisReportService(db)
-        outcome = await service.process_date(target)
+        outcomes = await service.process_date(target, clear_existing=True)
     logger.info(
-        "聊天分析报告批处理完成: date=%s outcome=%s reclaimed=%s",
+        "聊天分析报告批处理完成: date=%s outcomes=%s reclaimed=%s",
         target.isoformat(),
-        outcome,
+        outcomes,
         reclaimed,
     )

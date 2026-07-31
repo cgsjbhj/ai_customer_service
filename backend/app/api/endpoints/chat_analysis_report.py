@@ -2,9 +2,9 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: chat_analysis_report.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告查询端点（全部 POST，受 get_current_user 保护）
+# @Desc: 聊天分析报告查询端点（全部 POST，受 get_current_user 保护；按 report_date + time_slot 查询）
 
 from datetime import date
 from typing import Any, Dict, Optional
@@ -15,10 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
-from app.repositories.chat_analysis_report import (
-    ChatAnalysisReportRepository,
-    DEFAULT_TOP_N,
-)
+from app.repositories.chat_analysis_report import ChatAnalysisReportRepository, DEFAULT_TOP_N
 from app.schemas.chat_analysis_report import (
     CustomerVolumeRequest,
     OverviewRequest,
@@ -33,39 +30,41 @@ from app.schemas.common import ApiResponse, success
 router = APIRouter(tags=["chat-analysis"])
 
 
-def _require_succeeded(report: Optional[Any], target_date: date) -> Any:
+def _require_succeeded(report: Optional[Any], target_date: date, time_slot: str) -> Any:
     """校验报告存在且 succeeded，否则抛 404。"""
     if report is None or report.status != "succeeded":
         raise AppException(
             code=ErrorCode.NOT_FOUND,
-            message=f"{target_date.isoformat()} 报告尚未生成",
+            message=f"{target_date.isoformat()} {time_slot} 报告尚未生成",
             status_code=status.HTTP_404_NOT_FOUND,
         )
     return report
 
 
 @router.post("/chat-analysis/dates")
-async def list_report_dates(
-    db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[str]]:
-    """返回含成功报告的日期列表（倒序）。"""
-    dates = await ChatAnalysisReportRepository(db).list_success_dates()
-    return success(data=[d.isoformat() for d in dates])
+async def list_report_dates(db: AsyncSession = Depends(get_db)) -> ApiResponse[list[Dict[str, str]]]:
+    """返回含成功报告的 (日期, 时段) 列表（倒序）。"""
+    pairs = await ChatAnalysisReportRepository(db).list_success_date_slots()
+    return success(data=[{"report_date": d.isoformat(), "time_slot": s} for d, s in pairs])
 
 
 @router.post("/chat-analysis/overview")
 async def get_overview(req: OverviewRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """一览图 KPI。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.overview_json or {})
 
 
 @router.post("/chat-analysis/behavior")
 async def get_behavior(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """行为数据分析（发言时段/活跃分层/@客服）。"""
+    """行为数据分析。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.behavior_analysis_json or {})
 
 
@@ -75,7 +74,9 @@ async def get_staff_timeliness(
 ) -> ApiResponse[Dict[str, Any]]:
     """员工时效分布（按部门分组）。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     data = report.staff_snapshot_json or {}
     if req.department_id is not None and isinstance(data.get("departments"), list):
         data = {
@@ -93,17 +94,19 @@ async def get_customer_volume(
     """客户咨询量 TOP N。"""
     target = date.fromisoformat(req.report_date)
     repo = ChatAnalysisReportRepository(db)
-    report = _require_succeeded(await repo.get_by_date(target), target)
+    report = _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
     top_n = req.top_n or DEFAULT_TOP_N
-    items = await repo.aggregate_customer_volume(target, top_n)
+    items = await repo.aggregate_customer_volume(target, req.time_slot, top_n)
     return success(data={"items": items, "generated_at": report.generated_at})
 
 
 @router.post("/chat-analysis/demand")
 async def get_demand(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """诉求内容分析（主题 + 5 类诉求 + 高频问题）。"""
+    """诉求内容分析。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.demand_analysis_json or {})
 
 
@@ -111,7 +114,9 @@ async def get_demand(req: ReportDateRequest, db: AsyncSession = Depends(get_db))
 async def get_sentiment(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """客户情绪分析。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.sentiment_analysis_json or {})
 
 
@@ -121,7 +126,9 @@ async def get_service_quality(
 ) -> ApiResponse[Dict[str, Any]]:
     """服务效果分析。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.service_quality_json or {})
 
 
@@ -129,7 +136,9 @@ async def get_service_quality(
 async def get_product_issues(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """产品/活动问题。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.product_issues_json or {})
 
 
@@ -137,7 +146,9 @@ async def get_product_issues(req: ReportDateRequest, db: AsyncSession = Depends(
 async def get_risk(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """社群风险分析。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.risk_analysis_json or {})
 
 
@@ -145,7 +156,9 @@ async def get_risk(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -
 async def get_segmentation(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """客户分层画像。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
     return success(data=report.customer_segmentation_json or {})
 
 
@@ -153,11 +166,14 @@ async def get_segmentation(req: ReportDateRequest, db: AsyncSession = Depends(ge
 async def get_markdown(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
     """返回报告 Markdown 全文（供前端下载）。"""
     target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(await ChatAnalysisReportRepository(db).get_by_date(target), target)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot), target, req.time_slot
+    )
+    slot_suffix = "" if req.time_slot == "day" else f"_{req.time_slot}"
     return success(
         data={
             "markdown": report.report_markdown or "",
-            "filename": f"chat_analysis_{target.isoformat()}.md",
+            "filename": f"chat_analysis_{target.isoformat()}{slot_suffix}.md",
         }
     )
 
@@ -169,8 +185,10 @@ async def get_timeout_conversations(
     """超 15 分钟会话清单，支持分页与桶过滤。"""
     target = date.fromisoformat(req.report_date)
     repo = ChatAnalysisReportRepository(db)
-    _require_succeeded(await repo.get_by_date(target), target)
-    events, total = await repo.list_timeout_conversations(target, req.bucket_filter, req.page, req.page_size)
+    _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
+    events, total = await repo.list_timeout_conversations(
+        target, req.time_slot, req.bucket_filter, req.page, req.page_size
+    )
     items = [
         TimeoutConversationItem(
             id=e.id,

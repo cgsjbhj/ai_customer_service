@@ -171,53 +171,68 @@ export interface TimeoutConversationsResponse {
   total: number
 }
 
+// ── 时段选项 ──────────────────────────────────────────
+export type TimeSlot = 'day' | 'evening'
+export const SLOT_OPTIONS: { label: string; value: TimeSlot }[] = [
+  { label: '白天 (09:00-18:30)', value: 'day' },
+  { label: '晚间 (18:30-21:00)', value: 'evening' },
+]
+
+export interface ReportDateSlot {
+  report_date: string
+  time_slot: TimeSlot
+}
+
 // ── API 函数 ──────────────────────────────────────────
-export function listReportDates(): Promise<string[]> {
-  return request.post('/chat-analysis/dates', {}) as unknown as Promise<string[]>
+export function listReportDateSlots(): Promise<ReportDateSlot[]> {
+  return request.post('/chat-analysis/dates', {}) as unknown as Promise<ReportDateSlot[]>
 }
-export function getOverview(report_date: string): Promise<OverviewKpi> {
-  return request.post('/chat-analysis/overview', { report_date }) as unknown as Promise<OverviewKpi>
+export function getOverview(report_date: string, time_slot: TimeSlot): Promise<OverviewKpi> {
+  return request.post('/chat-analysis/overview', { report_date, time_slot }) as unknown as Promise<OverviewKpi>
 }
-export function getBehavior(report_date: string): Promise<BehaviorData> {
-  return request.post('/chat-analysis/behavior', { report_date }) as unknown as Promise<BehaviorData>
+export function getBehavior(report_date: string, time_slot: TimeSlot): Promise<BehaviorData> {
+  return request.post('/chat-analysis/behavior', { report_date, time_slot }) as unknown as Promise<BehaviorData>
 }
-export function getStaffTimeliness(report_date: string, department_id?: number | null): Promise<StaffTimelinessData> {
+export function getStaffTimeliness(
+  report_date: string, time_slot: TimeSlot, department_id?: number | null
+): Promise<StaffTimelinessData> {
   return request.post('/chat-analysis/staff-timeliness', {
-    report_date, department_id: department_id ?? undefined,
+    report_date, time_slot, department_id: department_id ?? undefined,
   }) as unknown as Promise<StaffTimelinessData>
 }
-export function getCustomerVolume(report_date: string, top_n?: number): Promise<CustomerVolumeData> {
+export function getCustomerVolume(report_date: string, time_slot: TimeSlot, top_n?: number): Promise<CustomerVolumeData> {
   return request.post('/chat-analysis/customer-volume', {
-    report_date, top_n: top_n ?? undefined,
+    report_date, time_slot, top_n: top_n ?? undefined,
   }) as unknown as Promise<CustomerVolumeData>
 }
-export function getDemand(report_date: string): Promise<DemandData> {
-  return request.post('/chat-analysis/demand', { report_date }) as unknown as Promise<DemandData>
+export function getDemand(report_date: string, time_slot: TimeSlot): Promise<DemandData> {
+  return request.post('/chat-analysis/demand', { report_date, time_slot }) as unknown as Promise<DemandData>
 }
-export function getSentiment(report_date: string): Promise<SentimentData> {
-  return request.post('/chat-analysis/sentiment', { report_date }) as unknown as Promise<SentimentData>
+export function getSentiment(report_date: string, time_slot: TimeSlot): Promise<SentimentData> {
+  return request.post('/chat-analysis/sentiment', { report_date, time_slot }) as unknown as Promise<SentimentData>
 }
-export function getServiceQuality(report_date: string): Promise<ServiceQualityData> {
-  return request.post('/chat-analysis/service-quality', { report_date }) as unknown as Promise<ServiceQualityData>
+export function getServiceQuality(report_date: string, time_slot: TimeSlot): Promise<ServiceQualityData> {
+  return request.post('/chat-analysis/service-quality', { report_date, time_slot }) as unknown as Promise<ServiceQualityData>
 }
-export function getProductIssues(report_date: string): Promise<ProductIssuesData> {
-  return request.post('/chat-analysis/product-issues', { report_date }) as unknown as Promise<ProductIssuesData>
+export function getProductIssues(report_date: string, time_slot: TimeSlot): Promise<ProductIssuesData> {
+  return request.post('/chat-analysis/product-issues', { report_date, time_slot }) as unknown as Promise<ProductIssuesData>
 }
-export function getRisk(report_date: string): Promise<RiskData> {
-  return request.post('/chat-analysis/risk', { report_date }) as unknown as Promise<RiskData>
+export function getRisk(report_date: string, time_slot: TimeSlot): Promise<RiskData> {
+  return request.post('/chat-analysis/risk', { report_date, time_slot }) as unknown as Promise<RiskData>
 }
-export function getSegmentation(report_date: string): Promise<SegmentationData> {
-  return request.post('/chat-analysis/segmentation', { report_date }) as unknown as Promise<SegmentationData>
+export function getSegmentation(report_date: string, time_slot: TimeSlot): Promise<SegmentationData> {
+  return request.post('/chat-analysis/segmentation', { report_date, time_slot }) as unknown as Promise<SegmentationData>
 }
 export interface ReportMarkdown {
   markdown: string
   filename: string
 }
-export function getReportMarkdown(report_date: string): Promise<ReportMarkdown> {
-  return request.post('/chat-analysis/markdown', { report_date }) as unknown as Promise<ReportMarkdown>
+export function getReportMarkdown(report_date: string, time_slot: TimeSlot): Promise<ReportMarkdown> {
+  return request.post('/chat-analysis/markdown', { report_date, time_slot }) as unknown as Promise<ReportMarkdown>
 }
 export function getTimeoutConversations(requestData: {
   report_date: string
+  time_slot: TimeSlot
   bucket_filter?: string[]
   page?: number
   page_size?: number

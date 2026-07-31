@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: staff.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 员工 Repository — 唯一性查询、分页（连部门名）、按 wx_user_id 批量查询
 

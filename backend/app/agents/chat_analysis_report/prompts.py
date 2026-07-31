@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: prompts.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告 LLM 提示词（消息意图分类 + 6 维分析）
 
@@ -42,9 +42,10 @@ SENTIMENT_PROMPT = """请逐条分析以下多群单日聊天记录中**客户�
 仅对带有明显情绪色彩的客户发言产出条目（中性客观提问可跳过）。
 返回 JSON：
 {"summary": {"positive_count": n, "neutral_count": n, "negative_count": n, "high_intensity_negative": n},
- "items": [{"polarity": "positive|neutral|negative", "intensity": "low|medium|high", "category": "compliment|criticism|complaint|recommendation", "target_staff_name": "员工名(可空)", "target_wx_user_id": "员工userid(可空)", "content": "客户原话摘要", "evidence_message_ids": [...]}]}
+ "items": [{"polarity": "positive|neutral|negative", "intensity": "low|medium|high", "category": "compliment|criticism|complaint|recommendation", "target_staff_name": "员工名(可空)", "target_wx_user_id": "员工userid(可空)", "content": "客户原话摘要", "customer_wx_user_id": "该客户消息发送人 userid", "roomid": "该消息所在群 roomid", "evidence_message_ids": [该条客户消息的 msgid]}]}
 - intensity：负面烈度，high=愤怒/威胁差评/投诉工商/集体维权
 - high_intensity_negative：summary 中统计 polarity=negative 且 intensity=high 的条数
+- customer_wx_user_id / roomid / evidence_message_ids 必须从输入消息中如实摘取（消息头格式 [msgid] time sender(type)，群头 ===== 群: name (roomid) =====）
 仅保留有真实证据的条目。"""
 
 # ── 3. 服务效果分析 ────────────────────────────────────

@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: chat_analysis_pairing.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 「客户问 → 员工答」配对算法（纯函数，不依赖 DB）
 
@@ -65,15 +65,29 @@ class ReplyPairingService:
     设计 reconciliation：spec 中「15 分钟未回复即 unanswered」与「15-30 / >30 分钟仍算回复」
     存在矛盾。本算法采用后者（与 6 个分桶设计一致）：扫描找出第一条回复，按时长归入对应已回复桶；
     unanswered 仅在剩余消息流中完全不存在机器人/员工回复时产出。
+
+    可选参数：
+    - ``slot_start_ms`` / ``slot_end_ms``：时段窗口（毫秒时间戳）。提供时，只产出 question 落入窗口
+      的回合；question 落在窗口外但 reply 落入窗口也保留（窗口边界跨接）。未提供时不过滤。
+    - ``bound_responder_user_ids``：绑定员工 wx_user_id 集合。提供时，只有该集合内员工的回复算
+      有效回复（机器人/其他员工回复被忽略，找不到则 unanswered）。
     """
 
-    def pair(self, messages: List[Dict[str, Any]]) -> List[PairingEvent]:
+    def pair(
+        self,
+        messages: List[Dict[str, Any]],
+        slot_start_ms: Optional[int] = None,
+        slot_end_ms: Optional[int] = None,
+        bound_responder_user_ids: Optional[set] = None,
+    ) -> List[PairingEvent]:
         """
         对单个群已规范化的消息流执行配对，产出回合事件列表。
 
         :param messages: 规范化消息列表，每项需含 msgid/sender_type/msgtime，
                          可选 content/from_user/from_user_name
-        :type messages: List[Dict[str, Any]]
+        :param slot_start_ms: 时段下界（毫秒），None 表示不过滤
+        :param slot_end_ms: 时段上界（毫秒），None 表示不过滤
+        :param bound_responder_user_ids: 绑定员工 wx_user_id 集合；非空时只认这些员工的回复
         :return: 回合事件列表
         :rtype: List[PairingEvent]
         """
@@ -93,17 +107,19 @@ class ReplyPairingService:
             if int(current.get("sender_type") or 0) != SENDER_TYPE_CUSTOMER:
                 i += 1
                 continue
-            # 内层向前扫描：找到第一条 sender_type∈{1,2} 的回复
+            q_time = int(current.get("msgtime") or 0)
+            # 内层向前扫描：找到第一条合格回复
             j = i + 1
-            while j < n and int(ordered[j].get("sender_type") or 0) not in (
-                SENDER_TYPE_BOT,
-                SENDER_TYPE_STAFF,
-            ):
+            while j < n and not self._is_valid_reply(ordered[j], bound_responder_user_ids):
                 j += 1
             if j < n:
                 reply = ordered[j]
-                duration_ms = int(reply.get("msgtime") or 0) - int(current.get("msgtime") or 0)
+                duration_ms = int(reply.get("msgtime") or 0) - q_time
                 duration_sec = max(duration_ms // 1000, 0)
+                # 时段过滤：question 在窗口内 或 reply 在窗口内（窗口边界跨接）
+                if not self._in_slot(q_time, int(reply.get("msgtime") or 0), slot_start_ms, slot_end_ms):
+                    i = j + 1
+                    continue
                 events.append(
                     self._build_event(
                         current=current,
@@ -114,17 +130,35 @@ class ReplyPairingService:
                 )
                 i = j + 1
             else:
-                # 剩余消息流无任何机器人/员工回复：本回合 unanswered，吸收后续客户消息
-                events.append(
-                    self._build_event(
-                        current=current,
-                        reply=None,
-                        duration_sec=None,
-                        bucket="unanswered",
-                    )
-                )
+                # 无合格回复：unanswered；仅当 question 落在窗口内才产出
+                if not self._in_slot(q_time, None, slot_start_ms, slot_end_ms):
+                    i = n
+                    continue
+                events.append(self._build_event(current=current, reply=None, duration_sec=None, bucket="unanswered"))
                 i = n
         return events
+
+    @staticmethod
+    def _is_valid_reply(msg: Dict[str, Any], bound_responder_user_ids: Optional[set]) -> bool:
+        """判断一条消息是否为合格回复（sender_type∈{1,2}；绑定时只认绑定员工）。"""
+        st = int(msg.get("sender_type") or 0)
+        if st not in (SENDER_TYPE_BOT, SENDER_TYPE_STAFF):
+            return False
+        if bound_responder_user_ids is not None and st == SENDER_TYPE_STAFF:
+            # 绑定模式：只认绑定员工的回复，机器人回复被忽略
+            return str(msg.get("from_user") or "") in bound_responder_user_ids
+        return True
+
+    @staticmethod
+    def _in_slot(q_time: int, r_time: Optional[int], slot_start: Optional[int], slot_end: Optional[int]) -> bool:
+        """时段过滤：未给窗口时不过滤；否则要求 question 或 reply 任一落在窗口内。"""
+        if slot_start is None or slot_end is None:
+            return True
+        if slot_start <= q_time <= slot_end:
+            return True
+        if r_time is not None and slot_start <= r_time <= slot_end:
+            return True
+        return False
 
     @staticmethod
     def _bucket_of(seconds: int) -> str:

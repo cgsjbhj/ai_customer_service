@@ -49,7 +49,20 @@
       "Bash(.venv/Scripts/python.exe -c \":*)",
       "Bash(.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''app/services/chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); ast.parse\\(open\\(''scripts/run_chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); print\\(''syntax OK''\\)\")",
       "Bash(.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''app/services/chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); ast.parse\\(open\\(''app/api/endpoints/chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); print\\(''backend syntax OK''\\)\")",
-      "Bash(.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''app/services/chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); print\\(''service syntax OK''\\)\")"
+      "Bash(.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''app/services/chat_analysis_report.py'', encoding=''utf-8''\\).read\\(\\)\\); print\\(''service syntax OK''\\)\")",
+      "Bash(.venv/Scripts/python.exe -c \"import openpyxl; print\\(''openpyxl'', openpyxl.__version__\\)\")",
+      "Bash(.venv/Scripts/python.exe -c \"from app.services.knowledge_strategies import get_strategy; s = get_strategy\\(''''xlsx''''\\); print\\(''''ExcelStrategy OK:'''', type\\(s\\).__name__\\)\")",
+      "Bash(while read:*)",
+      "Bash(do sed:*)",
+      "Bash(.venv/Scripts/python.exe -c \"import ast; ast.parse\\(open\\(''app/services/chat_analysis_pairing.py'',encoding=''utf-8''\\).read\\(\\)\\); print\\(''pairing OK''\\)\")",
+      "Bash(.venv/Scripts/python.exe -c \"from app.services.chat_analysis_report import ChatAnalysisReportService; print\\(''''import OK''''\\)\")",
+      "Bash(.venv/Scripts/python.exe -c \"from app.services.chat_analysis_report import ChatAnalysisReportService; from app.api.endpoints import chat_analysis_report; print\\(''''imports OK''''\\)\")",
+      "Bash(rm -f app/models/room_staff_binding.py app/repositories/room_staff_binding.py app/services/room_staff_binding_service.py app/schemas/room_staff_binding.py app/api/endpoints/room_staff_bindings.py)",
+      "Bash(ls app/models/room*.py app/repositories/room*.py)",
+      "Bash(rm -f src/api/modules/room-staff-binding.ts src/views/room-bindings/RoomBindingView.vue)",
+      "Bash(rmdir src/views/room-bindings)",
+      "Bash(.venv/Scripts/python.exe -c \"from app.services.chat_analysis_report import ChatAnalysisReportService; print\\(''''OK''''\\)\")",
+      "Bash(grep -n \"useRouter\\\\|router\\\\b\\\\|from ''''vue-router''''\" src/views/chat-analysis/ChatAnalysisView.vue)"
     ]
   },
   "disabledMcpjsonServers": [

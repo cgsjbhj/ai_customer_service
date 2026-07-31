@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: test_departments_staff_api.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 部门/员工管理端点集成测试
 

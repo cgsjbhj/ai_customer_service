@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: chat_analysis_report.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 6 维 LLM 分析 + 行为聚合
 
@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
 from app.agents.chat_analysis_report.prompts import (
     CONSOLIDATION_PROMPT,
@@ -42,17 +41,29 @@ from app.agents.chat_analysis_report.schemas import (
 )
 from app.agents.llm import get_llm
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
-from app.models.chat_record import ChatRecordDay
-from app.models.collection_tracker import CollectionTracker
-from app.models.department import Department
 from app.repositories.chat_analysis_report import ChatAnalysisReportRepository, DEFAULT_TOP_N
+from app.repositories.chat_record import ChatRecordRepository
+from app.repositories.department import DepartmentRepository
+from app.repositories.room import RoomRepository
+from app.repositories.staff import StaffRepository
+from app.repositories.wecom_user import WecomExternalUserRepository
 from app.services.chat_analysis_pairing import PairingEvent, ReplyPairingService
-from app.services.staff_service import map_active_by_wx_user_ids
+from app.services.room_service import map_roomid_to_owner_userid
+
+# 企微推送暂未启用，保留 import 以便快速恢复（取消 process_date 内注释即可）
+from app.services.wecom_notify_service import send_report_markdown  # noqa: F401
 from utils.logger_setup import logger
 
 MAX_RETRY_COUNT = 3
 MAX_TRANSCRIPT_CHARS = 24000
 CST = timezone(timedelta(hours=8))
+
+# 时段定义：day=09:00-18:30，evening=18:30-21:00（上海时区）
+TIME_SLOTS: Dict[str, Tuple[int, int]] = {
+    "day": (9, 0, 18, 30),
+    "evening": (18, 30, 21, 0),
+}
+SLOT_LABELS: Dict[str, str] = {"day": "白天(09:00-18:30)", "evening": "晚间(18:30-21:00)"}
 
 
 # 发言时段分桶（上海时区小时）
@@ -76,20 +87,9 @@ class ChatAnalysisReportService:
 
     # ---------------- 源数据 ----------------
 
-    async def _load_group_records(self, report_date: date) -> List[ChatRecordDay]:
-        """加载某日采集成功的全部群日记录。"""
-        result = await self.db.execute(
-            select(ChatRecordDay)
-            .join(CollectionTracker, CollectionTracker.collect_date == ChatRecordDay.collect_date)
-            .where(
-                ChatRecordDay.collect_date == report_date,
-                ChatRecordDay.is_deleted == 0,
-                CollectionTracker.status == "success",
-                CollectionTracker.is_deleted == 0,
-            )
-            .order_by(ChatRecordDay.roomid.asc())
-        )
-        return list(result.scalars().all())
+    async def _load_group_records(self, report_date: date) -> List[Any]:
+        """加载某日采集成功的全部群日记录（走 ChatRecordRepository）。"""
+        return await ChatRecordRepository(self.db).list_completed_by_date(report_date)
 
     def normalize_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """规范化并稳定排序源消息。"""
@@ -280,8 +280,21 @@ class ChatAnalysisReportService:
             return self._filter_evidence(list(merged.values()), all_valid_ids)
 
     async def _analyze_sentiment(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> SentimentAnalysisResult:
-        """客户情绪分析。"""
-        return await self._run_dimension(groups, SENTIMENT_PROMPT, SentimentAnalysisResult, "items")
+        """客户情绪分析（LLM 输出后补客户名/群名，供前端跳转）。"""
+        result = await self._run_dimension(groups, SENTIMENT_PROMPT, SentimentAnalysisResult, "items")
+        # 用 LLM 输出的 customer_wx_user_id / roomid 反查名称补齐
+        roomids = list({it.roomid for it in result.items if it.roomid})
+        customer_ids = list({it.customer_wx_user_id for it in result.items if it.customer_wx_user_id})
+        room_name_map = await RoomRepository(self.db).map_roomid_to_room_name(roomids) if roomids else {}
+        customer_map = (
+            await WecomExternalUserRepository(self.db).batch_get_by_wx_user_ids(customer_ids) if customer_ids else {}
+        )
+        for it in result.items:
+            if it.roomid and not it.room_name:
+                it.room_name = room_name_map.get(it.roomid)
+            if it.customer_wx_user_id and not it.customer_name:
+                it.customer_name = getattr(customer_map.get(it.customer_wx_user_id), "name", None)
+        return result
 
     async def _analyze_service_quality(
         self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
@@ -396,26 +409,43 @@ class ChatAnalysisReportService:
     async def _build_events(
         self,
         report_date: date,
+        time_slot: str,
         groups: List[Tuple[str, str, List[Dict[str, Any]]]],
         exclude_msgids: Set[str],
+        slot_start_ms: Optional[int] = None,
+        slot_end_ms: Optional[int] = None,
+        bindings_map: Optional[Dict[str, str]] = None,
     ) -> Tuple[List[ChatAnalysisReplyEvent], Dict[str, Any]]:
-        """对每个群跑配对算法（排除收尾话术），拼装 ORM 事件。返回 (事件列表, 意图分类摘要)。"""
-        from app.repositories.wecom_user import WecomExternalUserRepository
+        """
+        对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤、绑定群只认绑定员工），拼装 ORM 事件。
 
+        :param slot_start_ms: 时段下界（毫秒）
+        :param slot_end_ms: 时段上界（毫秒）
+        :param bindings_map: roomid → 绑定员工 wx_user_id（仅绑定群传非空 set）
+        :return: (事件列表, 意图分类摘要)
+        """
         all_userids: List[str] = []
         for _, _, msgs in groups:
             for m in msgs:
                 uid = str(m.get("from_user") or "")
                 if uid:
                     all_userids.append(uid)
-        staff_map = await map_active_by_wx_user_ids(self.db, all_userids)
+        staff_map = await StaffRepository(self.db).map_active_by_wx_user_ids(all_userids)
         customer_map = await WecomExternalUserRepository(self.db).batch_get_by_wx_user_ids(all_userids)
 
         events: List[ChatAnalysisReplyEvent] = []
         for roomid, room_name, msgs in groups:
             # 过滤掉被意图分类标记为 acknowledgment/noise 的客户消息
             filtered = [m for m in msgs if m["msgid"] not in exclude_msgids]
-            pair_events: List[PairingEvent] = self.pairing.pair(filtered)
+            # 绑定群：只认绑定员工的回复
+            bound_uid = bindings_map.get(roomid) if bindings_map else None
+            bound_set = {bound_uid} if bound_uid else None
+            pair_events: List[PairingEvent] = self.pairing.pair(
+                filtered,
+                slot_start_ms=slot_start_ms,
+                slot_end_ms=slot_end_ms,
+                bound_responder_user_ids=bound_set,
+            )
             msgid2sender = {m["msgid"]: m for m in msgs}
             for pe in pair_events:
                 responder_staff = None
@@ -427,6 +457,7 @@ class ChatAnalysisReportService:
                 events.append(
                     ChatAnalysisReplyEvent(
                         report_date=report_date,
+                        time_slot=time_slot,
                         roomid=roomid,
                         room_name=room_name,
                         customer_wx_user_id=pe.customer_wx_user_id,
@@ -452,22 +483,39 @@ class ChatAnalysisReportService:
 
     # ---------------- 主流程 ----------------
 
-    async def process_date(
+    def _slot_window_ms(self, report_date: date, time_slot: str) -> Tuple[int, int]:
+        """
+        按 TIME_SLOTS 配置计算时段窗口的毫秒时间戳（上海时区）。
+        :return: (slot_start_ms, slot_end_ms)
+        :rtype: Tuple[int, int]
+        """
+        sh, sm, eh, em = TIME_SLOTS[time_slot]
+        start = datetime(report_date.year, report_date.month, report_date.day, sh, sm, tzinfo=CST)
+        end = datetime(report_date.year, report_date.month, report_date.day, eh, em, tzinfo=CST)
+        return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+
+    async def process_slot(
         self,
         report_date: date,
+        time_slot: str,
         skip_llm: bool = False,
         max_llm_rooms: Optional[int] = None,
         markdown: bool = True,
     ) -> str:
         """
-        处理某日的跨群聊天分析报告。
-        :param report_date: 报告日期（已采集的成功日期）
-        :param skip_llm: True 时跳过 LLM 分析（仅算配对+KPI+行为，对应段留空），用于快速验证主链路
-        :param max_llm_rooms: 仅对消息数最多的前 N 个群跑 LLM 分析（None=全部）；配对+KPI 始终全量
-        :param markdown: True 时生成 Markdown 全文写入 report_markdown 字段
+        处理某日某时段的跨群聊天分析报告。
+        :param report_date: 报告日期
+        :param time_slot: day / evening
+        :param skip_llm: True 时跳过 LLM 分析
+        :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
+        :param markdown: True 时生成 Markdown 全文
         :return: succeeded / skipped / failed
         :rtype: str
         """
+        slot_start_ms, slot_end_ms = self._slot_window_ms(report_date, time_slot)
+        scan_start = datetime.fromtimestamp(slot_start_ms / 1000, tz=CST)
+        scan_end = datetime.fromtimestamp(slot_end_ms / 1000, tz=CST)
+
         records = await self._load_group_records(report_date)
         groups_raw: List[Tuple[str, str, List[Dict[str, Any]]]] = []
         for rec in records:
@@ -475,18 +523,16 @@ class ChatAnalysisReportService:
             groups_raw.append((rec.roomid, rec.room_name or "", msgs))
         fingerprint = self.source_fingerprint([(roomid, msgs) for roomid, _, msgs in groups_raw])
 
-        existing = await self.repository.get_by_date(report_date)
+        existing = await self.repository.get_by_date_and_slot(report_date, time_slot)
         if existing and existing.status == "succeeded" and existing.source_fingerprint == fingerprint:
             return "skipped"
         if existing and existing.source_fingerprint == fingerprint and existing.retry_count >= MAX_RETRY_COUNT:
             return "skipped"
 
-        scan_start = datetime.combine(report_date, datetime.min.time(), tzinfo=CST)
-        scan_end = scan_start + timedelta(days=1) - timedelta(seconds=1)
-
         if existing is None:
             report = ChatAnalysisReport(
                 report_date=report_date,
+                time_slot=time_slot,
                 status="generating",
                 source_fingerprint=fingerprint,
                 scan_window_start=scan_start,
@@ -518,9 +564,21 @@ class ChatAnalysisReportService:
                     last_error = type(exc).__name__[:200]
                     logger.warning("意图分类异常: error=%s", type(exc).__name__)
 
-            # 1. 配对 → 事件落库（排除收尾话术）
-            events, intent_summary = await self._build_events(report_date, groups_raw, exclude_msgids)
-            await self.repository.replace_events(report_date, events)
+            # 0.1 加载群负责人（绑定的群只考核负责人回复）
+            roomids = [r.roomid for r in records]
+            bindings_map = await map_roomid_to_owner_userid(self.db, roomids)
+
+            # 1. 配对 → 事件落库（排除收尾话术 + slot 窗口 + 绑定过滤）
+            events, intent_summary = await self._build_events(
+                report_date,
+                time_slot,
+                groups_raw,
+                exclude_msgids,
+                slot_start_ms=slot_start_ms,
+                slot_end_ms=slot_end_ms,
+                bindings_map=bindings_map,
+            )
+            await self.repository.replace_events(report_date, time_slot, events)
 
             # 2. 行为数据（算法算，始终全量）
             behavior = self._compute_behavior_analysis(groups_raw)
@@ -533,7 +591,7 @@ class ChatAnalysisReportService:
             risk_result = RiskAnalysisResult()
             segmentation_result = CustomerSegmentationResult()
             if skip_llm:
-                logger.info("已跳过 LLM 分析（skip_llm=True）")
+                logger.info("已跳过 LLM 分析（skip_llm=True）slot=%s", time_slot)
             else:
                 groups_for_llm = groups_raw
                 if max_llm_rooms is not None:
@@ -570,10 +628,10 @@ class ChatAnalysisReportService:
                     last_error = last_error or type(exc).__name__[:200]
                     logger.warning("客户分层分析失败: error=%s", type(exc).__name__)
 
-            # 4. KPI / 员工时效 / 客户咨询量从事件表 SQL 聚合
-            overview = await self.repository.aggregate_overview(report_date)
-            staff_timeliness = await self.repository.aggregate_staff_timeliness(report_date)
-            customer_volume = await self.repository.aggregate_customer_volume(report_date, DEFAULT_TOP_N)
+            # 4. KPI / 员工时效 / 客户咨询量从事件表 SQL 聚合（按 time_slot 过滤）
+            overview = await self.repository.aggregate_overview(report_date, time_slot)
+            staff_timeliness = await self.repository.aggregate_staff_timeliness(report_date, time_slot)
+            customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
 
             dept_ids = {s["department_id"] for s in staff_timeliness if s["department_id"] is not None}
             dept_name_map = await self._map_department_names(list(dept_ids))
@@ -617,7 +675,7 @@ class ChatAnalysisReportService:
             if markdown:
                 try:
                     timeout_events, timeout_total = await self.repository.list_timeout_conversations(
-                        report_date, None, 1, 50
+                        report_date, time_slot, None, 1, 50
                     )
                     report.report_markdown = self._build_markdown(
                         report=report,
@@ -634,8 +692,9 @@ class ChatAnalysisReportService:
                     logger.warning("Markdown 生成失败: error=%s", type(exc).__name__)
             await self.db.commit()
             logger.info(
-                "聊天分析报告生成成功 date=%s rooms=%s events=%s excluded=%s",
+                "聊天分析报告生成成功 date=%s slot=%s rooms=%s events=%s excluded=%s",
                 report_date,
+                time_slot,
                 len(groups_raw),
                 len(events),
                 len(exclude_msgids),
@@ -643,21 +702,50 @@ class ChatAnalysisReportService:
             return "succeeded"
         except Exception as exc:
             await self.db.rollback()
-            report = await self.repository.get_by_date(report_date)
+            report = await self.repository.get_by_date_and_slot(report_date, time_slot)
             if report is not None:
                 report.status = "failed"
                 report.retry_count += 1
                 report.last_error = type(exc).__name__[:200]
                 await self.db.commit()
-            logger.warning("聊天分析报告生成失败 date=%s error=%s", report_date, type(exc).__name__)
+            logger.warning("聊天分析报告生成失败 date=%s slot=%s error=%s", report_date, time_slot, type(exc).__name__)
             return "failed"
 
+    async def process_date(
+        self,
+        report_date: date,
+        skip_llm: bool = False,
+        max_llm_rooms: Optional[int] = None,
+        markdown: bool = True,
+        time_slots: Optional[List[str]] = None,
+        clear_existing: bool = False,
+    ) -> Dict[str, str]:
+        """
+        处理某日的全部时段报告（编排层：循环 day + evening 两槽）。
+        :param time_slots: 指定时段子集，默认 ["day", "evening"]
+        :param clear_existing: True 时先硬删除该日全部时段的报告+事件，强制重生成（跳过幂等）
+        :return: {time_slot: outcome}
+        :rtype: Dict[str, str]
+        """
+        if clear_existing:
+            cleared = await self.repository.clear_by_date(report_date)
+            await self.db.commit()
+            logger.info("已清空 %s 旧报告 %s 份（含事件），即将重生成", report_date, cleared)
+        slots = time_slots or list(TIME_SLOTS.keys())
+        results: Dict[str, str] = {}
+        for slot in slots:
+            results[slot] = await self.process_slot(
+                report_date, slot, skip_llm=skip_llm, max_llm_rooms=max_llm_rooms, markdown=markdown
+            )
+        # 企微机器人推送（暂未启用：需先在企微后台配置「企业可信 IP」+ 校验 Secret）
+        # 待 IP 白名单与 Secret 就绪后，取消下方注释即可自动推送成功的报告
+        # for report in await self.repository.list_succeeded_by_date(report_date):
+        #     await send_report_markdown(report)
+        return results
+
     async def _map_department_names(self, department_ids: List[int]) -> Dict[int, str]:
-        """批量查询部门 id → 名称映射。"""
-        if not department_ids:
-            return {}
-        result = await self.db.execute(select(Department.id, Department.name).where(Department.id.in_(department_ids)))
-        return {row[0]: row[1] for row in result.all()}
+        """批量查询部门 id → 名称映射（走 DepartmentRepository）。"""
+        return await DepartmentRepository(self.db).map_names_by_ids(department_ids)
 
     @staticmethod
     def _group_staff_by_department(
@@ -724,9 +812,11 @@ class ChatAnalysisReportService:
     ) -> str:
         """把全部维度结果拼装成管理层日报 Markdown 全文。"""
         rd = report.report_date.isoformat()
-        lines: List[str] = [f"# {rd} 聊天分析报告", ""]
+        slot_label = SLOT_LABELS.get(report.time_slot, report.time_slot)
+        lines: List[str] = [f"# {rd} 聊天分析报告（{slot_label}）", ""]
         gen_at = report.generated_at.strftime("%Y-%m-%d %H:%M:%S") if report.generated_at else "-"
         lines += [
+            f"> 时段: {slot_label}",
             f"> 生成时间: {gen_at}",
             f"> 数据范围: {report.scan_window_start.strftime('%Y-%m-%d %H:%M')} ~ "
             f"{report.scan_window_end.strftime('%Y-%m-%d %H:%M')}",
@@ -805,11 +895,12 @@ class ChatAnalysisReportService:
             f"- 正向 **{summ.positive_count}** / 中性 **{summ.neutral_count}** / 负向 **{summ.negative_count}**（高烈度 **{summ.high_intensity_negative}**）"
         )
         if sentiment_result.items:
-            lines += ["", "| 极性 | 烈度 | 对象 | 内容摘要 |", "|---|---|---|---|"]
+            lines += ["", "| 极性 | 烈度 | 客户 | 群 | 内容摘要 |", "|---|---|---|---|---|"]
             for it in sentiment_result.items[:30]:
-                target = it.target_staff_name or it.target_wx_user_id or "-"
+                customer = it.customer_name or it.customer_wx_user_id or "-"
+                room = it.room_name or it.roomid or "-"
                 content = (it.content or "")[:50].replace("|", "/").replace("\n", " ")
-                lines.append(f"| {it.polarity} | {it.intensity} | {target} | {content} |")
+                lines.append(f"| {it.polarity} | {it.intensity} | {customer} | {room} | {content} |")
         lines.append("")
 
         # 五、服务效果

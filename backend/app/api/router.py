@@ -17,6 +17,7 @@ from app.api.endpoints import (
     knowledge,
     registration_codes,
     roles,
+    rooms,
     staff,
     users,
     wecom_user,
@@ -33,6 +34,7 @@ router.include_router(group_daily_chat_summary.router)
 router.include_router(knowledge.router)
 router.include_router(registration_codes.router)
 router.include_router(roles.router)
+router.include_router(rooms.router)
 router.include_router(staff.router)
 router.include_router(users.router)
 router.include_router(wecom_user.router)

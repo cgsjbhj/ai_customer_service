@@ -2,11 +2,11 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: department.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 部门 Repository — 含逻辑删除的唯一性查询与分页
 
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,6 +72,18 @@ class DepartmentRepository(BaseRepository[Department]):
             .order_by(Department.sort_order.asc(), Department.id.asc())
         )
         return list(result.scalars().all())
+
+    async def map_names_by_ids(self, department_ids: List[int]) -> Dict[int, str]:
+        """
+        批量查询部门 id → 名称映射。
+        :param department_ids: 部门 ID 列表
+        :return: id → name 映射
+        :rtype: Dict[int, str]
+        """
+        if not department_ids:
+            return {}
+        result = await self.db.execute(select(Department.id, Department.name).where(Department.id.in_(department_ids)))
+        return {row[0]: row[1] for row in result.all()}
 
     async def count_active_staff(self, department_id: int) -> int:
         """

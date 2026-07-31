@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: chat_analysis_report.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告查询 API 的请求/响应契约
 
@@ -14,9 +14,10 @@ from app.schemas.common import CSTBaseModel
 
 
 class ReportDateRequest(CSTBaseModel):
-    """按日期查询报告的请求。"""
+    """按日期+时段查询报告的请求。"""
 
     report_date: str = Field(..., description="报告日期 ISO 字符串")
+    time_slot: str = Field(default="day", description="时段 day/evening")
 
 
 class OverviewRequest(ReportDateRequest):

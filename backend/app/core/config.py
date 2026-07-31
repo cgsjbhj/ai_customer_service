@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     WEWORK_TIMEOUT: int = 30
     WEWORK_TARGET_USERID: str = "jiedanzhuli6"
 
+    # ---- 企微应用消息推送（聊天分析报告）----
+    WEWORK_BOT_AGENT_ID: str = ""
+    WEWORK_BOT_SECRET: str = ""
+    # 接收人 userid 列表（JSON 字符串，pydantic-settings 会自动解析）
+    WEWORK_BOT_RECEIVERS: List[str] = ["wansilei"]
+
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str = ""

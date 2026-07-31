@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: chat_analysis_report.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告 ORM 模型 — 报告头(chat_analysis_reports) + 配对事件流水(chat_analysis_reply_events)
 
@@ -19,6 +19,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,8 +51,12 @@ class ChatAnalysisReport(Base):
     """
 
     __tablename__ = "chat_analysis_reports"
+    __table_args__ = (UniqueConstraint("report_date", "time_slot", name="uq_chat_analysis_reports_date_slot"),)
 
-    report_date: Mapped[date] = mapped_column(Date, nullable=False, unique=True, comment="报告日期（唯一）")
+    report_date: Mapped[date] = mapped_column(Date, nullable=False, index=True, comment="报告日期")
+    time_slot: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="day", comment="时段 day(09:00-18:30) / evening(18:30-21:00)"
+    )
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True, comment="报告状态")
     source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, comment="源消息 SHA-256 指纹")
     scan_window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, comment="扫描下界")
@@ -128,6 +133,7 @@ class ChatAnalysisReplyEvent(Base):
     __tablename__ = "chat_analysis_reply_events"
 
     report_date: Mapped[date] = mapped_column(Date, nullable=False, index=True, comment="报告日期")
+    time_slot: Mapped[str] = mapped_column(String(16), nullable=False, default="day", comment="时段 day/evening")
     roomid: Mapped[str] = mapped_column(String(255), nullable=False, comment="群 ID")
     room_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="群名快照")
     customer_wx_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="客户企微 userid")

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   NButton,
   NCard,
@@ -15,6 +16,17 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
+
+const router = useRouter()
+
+// 跳转到群聊记录页（自动打开该群该日消息弹窗）
+function jumpToChatRecord(roomid: string | null | undefined): void {
+  if (!roomid || !selectedDate.value) {
+    message.warning('缺少群信息，无法跳转')
+    return
+  }
+  router.push({ path: '/chat-records', query: { collect_date: selectedDate.value, roomid } })
+}
 import {
   getBehavior,
   getCustomerVolume,
@@ -28,7 +40,8 @@ import {
   getServiceQuality,
   getStaffTimeliness,
   getTimeoutConversations,
-  listReportDates,
+  listReportDateSlots,
+  SLOT_OPTIONS,
 } from '@/api/modules/chat-analysis-report'
 import type {
   BehaviorData,
@@ -37,19 +50,32 @@ import type {
   DemandData,
   OverviewKpi,
   ProductIssuesData,
+  ReportDateSlot,
   RiskData,
   SegmentationData,
   SentimentData,
   ServiceQualityData,
   StaffTimelinessData,
+  TimeSlot,
   TimeoutConversationItem,
 } from '@/api/modules/chat-analysis-report'
 
-// ── 日期 ──────────────────────────────────────────────
-const availableDates = ref<string[]>([])
+// ── 日期 + 时段 ───────────────────────────────────────
+const availableSlots = ref<ReportDateSlot[]>([])
 const selectedDate = ref<string | null>(null)
+const selectedSlot = ref<TimeSlot>('day')
 const loadingDates = ref(false)
-const dateOptions = computed(() => availableDates.value.map((d) => ({ label: d, value: d })))
+// 按已选日期过滤出有时段的选项
+const slotOptions = computed(() => {
+  const have = new Set(
+    availableSlots.value.filter((s) => s.report_date === selectedDate.value).map((s) => s.time_slot)
+  )
+  return SLOT_OPTIONS.filter((o) => have.has(o.value))
+})
+const dateOptions = computed(() => {
+  const dates = Array.from(new Set(availableSlots.value.map((s) => s.report_date)))
+  return dates.map((d) => ({ label: d, value: d }))
+})
 
 // ── 数据 ──────────────────────────────────────────────
 const overview = ref<OverviewKpi | null>(null)
@@ -103,6 +129,10 @@ const demandCatType: Record<string, 'info' | 'warning' | 'error' | 'success' | '
 const productKindLabels: Record<string, string> = {
   product_pain: '产品痛点', activity_bug: '活动bug',
   copy_ambiguity: '文案歧义', feature_gap: '功能缺失',
+}
+const serviceCatLabels: Record<string, string> = {
+  unresolved: '未解决', repeat_question: '重复追问', vague_answer: '回答含糊',
+  shirk: '推诿', knowledge_gap: '知识盲区', slow_handling: '处理慢',
 }
 const riskKindLabels: Record<string, string> = {
   advertisement: '广告引流', public_opinion: '舆情',
@@ -163,8 +193,11 @@ const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
 async function loadDates(): Promise<void> {
   loadingDates.value = true
   try {
-    availableDates.value = await listReportDates()
-    if (availableDates.value.length > 0 && !selectedDate.value) selectedDate.value = availableDates.value[0]
+    availableSlots.value = await listReportDateSlots()
+    if (availableSlots.value.length > 0 && !selectedDate.value) {
+      selectedDate.value = availableSlots.value[0].report_date
+      selectedSlot.value = availableSlots.value[0].time_slot
+    }
   } finally { loadingDates.value = false }
 }
 
@@ -173,17 +206,18 @@ async function loadDetail(): Promise<void> {
   loadingDetail.value = true
   try {
     const d = selectedDate.value
+    const s = selectedSlot.value
     const [ov, beh, st, cv, dm, se, sq, pi, rk, sg] = await Promise.all([
-      getOverview(d).catch(() => null),
-      getBehavior(d).catch(() => null),
-      getStaffTimeliness(d).catch(() => null),
-      getCustomerVolume(d).catch(() => null),
-      getDemand(d).catch(() => null),
-      getSentiment(d).catch(() => null),
-      getServiceQuality(d).catch(() => null),
-      getProductIssues(d).catch(() => null),
-      getRisk(d).catch(() => null),
-      getSegmentation(d).catch(() => null),
+      getOverview(d, s).catch(() => null),
+      getBehavior(d, s).catch(() => null),
+      getStaffTimeliness(d, s).catch(() => null),
+      getCustomerVolume(d, s).catch(() => null),
+      getDemand(d, s).catch(() => null),
+      getSentiment(d, s).catch(() => null),
+      getServiceQuality(d, s).catch(() => null),
+      getProductIssues(d, s).catch(() => null),
+      getRisk(d, s).catch(() => null),
+      getSegmentation(d, s).catch(() => null),
     ])
     overview.value = ov; behavior.value = beh; staffTimeliness.value = st; customerVolume.value = cv
     demand.value = dm; sentiment.value = se; serviceQuality.value = sq; productIssues.value = pi
@@ -196,7 +230,10 @@ async function loadDetail(): Promise<void> {
 async function loadTimeout(): Promise<void> {
   if (!selectedDate.value) return
   try {
-    const res = await getTimeoutConversations({ report_date: selectedDate.value, page: timeoutPagination.page, page_size: timeoutPagination.pageSize })
+    const res = await getTimeoutConversations({
+      report_date: selectedDate.value, time_slot: selectedSlot.value,
+      page: timeoutPagination.page, page_size: timeoutPagination.pageSize,
+    })
     timeoutItems.value = res.items
     timeoutPagination.itemCount = res.total
   } catch { /* 报告未生成时 404 忽略 */ }
@@ -204,7 +241,14 @@ async function loadTimeout(): Promise<void> {
 function onTimeoutPageChange(page: number): void { timeoutPagination.page = page; void loadTimeout() }
 function onTimeoutPageSizeChange(size: number): void { timeoutPagination.pageSize = size; timeoutPagination.page = 1; void loadTimeout() }
 
-watch(selectedDate, () => { if (selectedDate.value) void loadDetail() })
+// 日期或时段切换都重新加载
+watch([selectedDate, selectedSlot], () => {
+  // 切换日期后，若当前时段不在该日期可用列表里，自动选第一个可用时段
+  if (selectedDate.value && !slotOptions.value.some((o) => o.value === selectedSlot.value)) {
+    if (slotOptions.value.length > 0) selectedSlot.value = slotOptions.value[0].value
+  }
+  if (selectedDate.value) void loadDetail()
+})
 
 // ── 下载 ──────────────────────────────────────────────
 const downloading = ref(false)
@@ -212,7 +256,7 @@ async function onDownloadMarkdown(): Promise<void> {
   if (!selectedDate.value) return
   downloading.value = true
   try {
-    const res = await getReportMarkdown(selectedDate.value)
+    const res = await getReportMarkdown(selectedDate.value, selectedSlot.value)
     if (!res.markdown) { message.warning('该报告尚未生成 Markdown 内容'); return }
     const blob = new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -226,19 +270,21 @@ async function onDownloadMarkdown(): Promise<void> {
 
 onMounted(() => {
   void loadDates().then(() => {
-    if (!selectedDate.value && availableDates.value.length === 0) message.info('暂无已生成的报告')
+    if (!selectedDate.value && availableSlots.value.length === 0) message.info('暂无已生成的报告')
   })
 })
 </script>
 
 <template>
   <div class="chat-analysis-view">
-    <!-- 顶部日期 + 下载 -->
+    <!-- 顶部日期 + 时段 + 下载 -->
     <n-card title="聊天分析报告" :bordered="false" class="filter-card">
       <n-space align="center" justify="space-between" wrap>
         <n-space align="center" :size="12">
           <span class="filter-label">报告日期</span>
-          <n-select v-model:value="selectedDate" :options="dateOptions" :loading="loadingDates" placeholder="选择报告日期" style="width: 220px" />
+          <n-select v-model:value="selectedDate" :options="dateOptions" :loading="loadingDates" placeholder="选择报告日期" style="width: 200px" />
+          <span class="filter-label">时段</span>
+          <n-select v-model:value="selectedSlot" :options="slotOptions" placeholder="选择时段" style="width: 220px" />
         </n-space>
         <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
       </n-space>
@@ -327,8 +373,11 @@ onMounted(() => {
             :columns="([
               { title: '极性', key: 'polarity', width: 80, render: (r) => h(NTag, { type: r.polarity === 'positive' ? 'success' : (r.polarity === 'negative' ? 'error' : 'default'), size: 'small' }, { default: () => r.polarity }) },
               { title: '烈度', key: 'intensity', width: 80 },
-              { title: '对象', key: 'target_staff_name', width: 120, render: (r) => r.target_staff_name || r.target_wx_user_id || '-' },
+              { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name || r.customer_wx_user_id || '-' },
+              { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name || r.roomid || '-' },
+              { title: '对象', key: 'target_staff_name', width: 110, render: (r) => r.target_staff_name || r.target_wx_user_id || '-' },
               { title: '内容', key: 'content', ellipsis: { tooltip: true } },
+              { title: '操作', key: 'action', width: 90, render: (r) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
             ] as any)"
             :data="sentiment.items"
             :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -362,7 +411,7 @@ onMounted(() => {
           <n-data-table
             v-if="serviceQuality.issues?.length"
             :columns="([
-              { title: '类别', key: 'category', width: 100 },
+              { title: '类别', key: 'category', width: 100, render: (r) => serviceCatLabels[r.category] || r.category },
               { title: '描述', key: 'description', ellipsis: { tooltip: true } },
               { title: '员工', key: 'staff_name', width: 110, render: (r) => r.staff_name || '-' },
             ] as any)"

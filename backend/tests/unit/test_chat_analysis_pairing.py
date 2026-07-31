@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: test_chat_analysis_pairing.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: ReplyPairingService 纯函数单测 — 覆盖 spec 全部边界场景
 

@@ -2,6 +2,6 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: __init__.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告调度任务包

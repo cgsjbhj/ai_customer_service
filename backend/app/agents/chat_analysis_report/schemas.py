@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: schemas.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 6 维分析）
 
@@ -70,6 +70,11 @@ class SentimentItem(_EvidenceBase):
     target_wx_user_id: Optional[str] = None
     content: str = ""
     category: str = "neutral"  # compliment / criticism / complaint / recommendation
+    # 发送人（客户）与群信息（LLM 输出标识，后端补名称），用于前端跳转聊天记录
+    customer_wx_user_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    roomid: Optional[str] = None
+    room_name: Optional[str] = None
 
 
 class SentimentSummary(CSTBaseModel):

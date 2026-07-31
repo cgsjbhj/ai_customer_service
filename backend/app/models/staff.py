@@ -2,7 +2,7 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: staff.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 员工主数据 ORM 模型 — 通过 wx_user_id 关联聊天记录发言人，归属部门
 

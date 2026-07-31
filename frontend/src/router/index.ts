@@ -74,6 +74,12 @@ const router = createRouter({
           component: () => import('@/views/staff/StaffView.vue'),
         },
         {
+          path: 'rooms',
+          name: 'rooms',
+          meta: { title: '群绑定管理' },
+          component: () => import('@/views/rooms/RoomView.vue'),
+        },
+        {
           path: 'roles',
           name: 'roles',
           meta: { title: '角色权限' },

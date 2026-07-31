@@ -2,20 +2,19 @@
 # -*- coding: UTF-8 -*-
 # @Project: GMCustomerService
 # @File: staff_service.py
-# @Author: Claude
+# @Author: 万思磊
 # @Date: 2026/7/31
 # @Desc: 员工管理业务逻辑（列表/新增/编辑/删除）
 
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import status
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
-from app.models.department import Department
 from app.models.staff import Staff
+from app.repositories.department import DepartmentRepository
 from app.repositories.staff import StaffRepository
 from app.schemas.staff import StaffCreate, StaffUpdate
 
@@ -31,20 +30,14 @@ def _staff_not_found() -> AppException:
 
 async def _ensure_department_active(db: AsyncSession, department_id: Optional[int]) -> None:
     """
-    校验部门存在且未删除、未停用。
+    校验部门存在且未删除、未停用（走 DepartmentRepository）。
     :param db: 数据库 session
     :param department_id: 部门 ID，None 跳过
     :raises AppException: 部门不存在或已停用
     """
     if department_id is None:
         return
-    result = await db.execute(
-        select(Department).where(
-            Department.id == department_id,
-            Department.is_deleted == 0,
-        )
-    )
-    department = result.scalar_one_or_none()
+    department = await DepartmentRepository(db).get_by_id(department_id)
     if department is None or not department.is_active:
         raise AppException(
             code=ErrorCode.INVALID_REQUEST,

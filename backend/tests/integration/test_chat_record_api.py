@@ -149,7 +149,11 @@ class TestChatRecordFromUserName:
         """不存在的日期+roomid 返回空列表"""
         response = await auth_client.get(
             "/chat-records/messages",
-            params={"collect_date": "2025-01-01", "roomid": "nonexistent", "page_size": 0},
+            params={
+                "collect_date": "2025-01-01",
+                "roomid": "nonexistent",
+                "page_size": 0,
+            },
         )
         assert response.status_code == 200
         data = response.json()

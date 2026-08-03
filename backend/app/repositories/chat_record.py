@@ -90,6 +90,31 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_completed_by_date(self, collect_date: date) -> List[ChatRecordDay]:
+        """
+        查询某日采集成功（CollectionTracker.status=success）的全部群日记录，按 roomid 排序。
+
+        :param collect_date: 采集日期
+        :type collect_date: date
+        :return: 群日记录列表
+        :rtype: List[ChatRecordDay]
+        """
+        result = await self.db.execute(
+            select(ChatRecordDay)
+            .join(
+                CollectionTracker,
+                CollectionTracker.collect_date == ChatRecordDay.collect_date,
+            )
+            .where(
+                ChatRecordDay.collect_date == collect_date,
+                ChatRecordDay.is_deleted == 0,
+                CollectionTracker.status == "success",
+                CollectionTracker.is_deleted == 0,
+            )
+            .order_by(ChatRecordDay.roomid.asc())
+        )
+        return list(result.scalars().all())
+
     async def upsert(
         self,
         collect_date: date,

@@ -55,7 +55,13 @@ class TestBatchGetByWxUserIds:
 
     async def test_logical_deleted_excluded(self, repo: WecomExternalUserRepository) -> None:
         """逻辑删除的记录不返回"""
-        u1 = WecomExternalUser(wx_user_id="user_a", user_type=2, group_name="群1", name="用户A", is_deleted=1)
+        u1 = WecomExternalUser(
+            wx_user_id="user_a",
+            user_type=2,
+            group_name="群1",
+            name="用户A",
+            is_deleted=1,
+        )
         repo.db.add(u1)
         await repo.db.flush()
 
@@ -69,7 +75,14 @@ class TestBulkUpsertFromGroup:
 
     async def test_member_type_1_to_employee(self, repo: WecomExternalUserRepository) -> None:
         """member.type=1（员工）映射为 user_type=2"""
-        members = [{"userid": "staff_a", "type": 1, "join_time": 1_700_000_000, "name": "员工A"}]
+        members = [
+            {
+                "userid": "staff_a",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "员工A",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("room1", "测试群", members, "bot1")
 
         assert "staff_a" in result
@@ -92,11 +105,24 @@ class TestBulkUpsertFromGroup:
 
     async def test_existing_skipped(self, repo: WecomExternalUserRepository) -> None:
         """已存在的 userid 跳过不覆盖"""
-        existing = WecomExternalUser(wx_user_id="staff_a", user_type=4, group_name="旧群", name="旧名称", group_id=99)
+        existing = WecomExternalUser(
+            wx_user_id="staff_a",
+            user_type=4,
+            group_name="旧群",
+            name="旧名称",
+            group_id=99,
+        )
         repo.db.add(existing)
         await repo.db.flush()
 
-        members = [{"userid": "staff_a", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members = [
+            {
+                "userid": "staff_a",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("new_room", "新群", members, "bot1")
 
         assert "staff_a" in result
@@ -108,7 +134,14 @@ class TestBulkUpsertFromGroup:
 
     async def test_join_time_millisecond_conversion(self, repo: WecomExternalUserRepository) -> None:
         """join_time 秒级转毫秒（×1000）"""
-        members = [{"userid": "new_user", "type": 2, "join_time": 1_700_000_000, "name": "新用户"}]
+        members = [
+            {
+                "userid": "new_user",
+                "type": 2,
+                "join_time": 1_700_000_000,
+                "name": "新用户",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("room1", "测试群", members, "bot1")
 
         assert result["new_user"].join_time == 1_700_000_000_000
@@ -116,8 +149,17 @@ class TestBulkUpsertFromGroup:
     async def test_unknown_type_default_to_4(self, repo: WecomExternalUserRepository) -> None:
         """其他/缺失 type 映射为 user_type=4（未知）"""
         members = [
-            {"userid": "unknown_1", "type": 99, "join_time": 1_700_000_000, "name": "未知1"},
-            {"userid": "unknown_2", "join_time": 1_700_000_000, "name": "未知2"},  # 无 type
+            {
+                "userid": "unknown_1",
+                "type": 99,
+                "join_time": 1_700_000_000,
+                "name": "未知1",
+            },
+            {
+                "userid": "unknown_2",
+                "join_time": 1_700_000_000,
+                "name": "未知2",
+            },  # 无 type
         ]
         result = await repo.bulk_upsert_from_group("room1", "测试群", members, "bot1")
 
@@ -132,12 +174,23 @@ class TestBulkUpsertFromGroup:
     async def test_existing_but_deleted_skipped(self, repo: WecomExternalUserRepository) -> None:
         """is_deleted=1 的记录被跳过，不会重复 INSERT 引发 UniqueViolation"""
         existing = WecomExternalUser(
-            wx_user_id="deleted_user", user_type=2, group_name="群1", name="已删除", is_deleted=1
+            wx_user_id="deleted_user",
+            user_type=2,
+            group_name="群1",
+            name="已删除",
+            is_deleted=1,
         )
         repo.db.add(existing)
         await repo.db.flush()
 
-        members: List[Dict] = [{"userid": "deleted_user", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members: List[Dict] = [
+            {
+                "userid": "deleted_user",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         # 不抛 UniqueViolation 即通过
         result = await repo.bulk_upsert_from_group("room1", "测试群", members, "bot1")
 
@@ -161,7 +214,14 @@ class TestBulkUpsertUpdateExisting:
         await repo.db.flush()
         old_id = existing.id
 
-        members: List[Dict] = [{"userid": "staff_a", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members: List[Dict] = [
+            {
+                "userid": "staff_a",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("new_room", "新群", members, "bot1", update_existing=True)
 
         assert "staff_a" in result
@@ -173,11 +233,24 @@ class TestBulkUpsertUpdateExisting:
 
     async def test_group_id_not_updated(self, repo: WecomExternalUserRepository) -> None:
         """update_existing=True 时 group_id 不被更新"""
-        existing = WecomExternalUser(wx_user_id="staff_b", user_type=4, group_name="旧群", name="旧名称", group_id=99)
+        existing = WecomExternalUser(
+            wx_user_id="staff_b",
+            user_type=4,
+            group_name="旧群",
+            name="旧名称",
+            group_id=99,
+        )
         repo.db.add(existing)
         await repo.db.flush()
 
-        members = [{"userid": "staff_b", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members = [
+            {
+                "userid": "staff_b",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("new_room", "新群", members, "bot1", update_existing=True)
 
         assert result["staff_b"].group_id == 99  # 不更新
@@ -188,7 +261,14 @@ class TestBulkUpsertUpdateExisting:
         repo.db.add(existing)
         await repo.db.flush()
 
-        members = [{"userid": "staff_c", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members = [
+            {
+                "userid": "staff_c",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("new_room", "新群", members, "bot1")
 
         assert result["staff_c"].name == "旧名称"  # 不更新
@@ -196,7 +276,14 @@ class TestBulkUpsertUpdateExisting:
 
     async def test_update_existing_new_member_inserted(self, repo: WecomExternalUserRepository) -> None:
         """update_existing=True 时新成员正常 INSERT"""
-        members = [{"userid": "new_user", "type": 2, "join_time": 1_700_000_000, "name": "新成员"}]
+        members = [
+            {
+                "userid": "new_user",
+                "type": 2,
+                "join_time": 1_700_000_000,
+                "name": "新成员",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("room1", "测试群", members, "bot1", update_existing=True)
 
         assert "new_user" in result
@@ -204,11 +291,24 @@ class TestBulkUpsertUpdateExisting:
 
     async def test_update_existing_deleted_record_updated(self, repo: WecomExternalUserRepository) -> None:
         """update_existing=True 时已逻辑删除的记录也被更新并出现在 result_map"""
-        existing = WecomExternalUser(wx_user_id="del_user", user_type=4, group_name="旧群", name="旧名称", is_deleted=1)
+        existing = WecomExternalUser(
+            wx_user_id="del_user",
+            user_type=4,
+            group_name="旧群",
+            name="旧名称",
+            is_deleted=1,
+        )
         repo.db.add(existing)
         await repo.db.flush()
 
-        members = [{"userid": "del_user", "type": 1, "join_time": 1_700_000_000, "name": "新名称"}]
+        members = [
+            {
+                "userid": "del_user",
+                "type": 1,
+                "join_time": 1_700_000_000,
+                "name": "新名称",
+            }
+        ]
         result = await repo.bulk_upsert_from_group("room1", "新群", members, "bot1", update_existing=True)
 
         assert "del_user" in result
@@ -232,7 +332,11 @@ class TestEnsurePlaceholder:
     async def test_existing_returned(self, repo: WecomExternalUserRepository) -> None:
         """已存在的 userid（含已删除）直接返回"""
         existing = WecomExternalUser(
-            wx_user_id="existing_user", user_type=2, group_name="群1", name="已有", is_deleted=1
+            wx_user_id="existing_user",
+            user_type=2,
+            group_name="群1",
+            name="已有",
+            is_deleted=1,
         )
         repo.db.add(existing)
         await repo.db.flush()

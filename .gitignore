@@ -63,4 +63,4 @@ test-results/
 playwright-report/
 uploads/
 .reasonix.toml
-.claude/worktrees
+.claude/

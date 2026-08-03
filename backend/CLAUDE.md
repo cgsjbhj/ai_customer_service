@@ -94,6 +94,7 @@ FastAPI + LangGraph 驱动的 AI 客服后端，当前为骨架阶段。
 
 ```python
 from utils.logger_setup import logger
+
 logger.info("消息")  # 自动 JSON 输出（含 level/timestamp/file_path/local_ip/request-id）
 ```
 

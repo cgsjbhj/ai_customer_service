@@ -12,7 +12,13 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
-from app.schemas.common import ApiResponse, PageMeta, PageResponse, PaginationParams, success
+from app.schemas.common import (
+    ApiResponse,
+    PageMeta,
+    PageResponse,
+    PaginationParams,
+    success,
+)
 from app.schemas.role import RoleCreate, RolePublic, RoleUpdate
 from app.services import role_service
 

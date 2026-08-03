@@ -41,7 +41,11 @@ class TestUserRepository:
     async def test_list_paginated(self, db_session: AsyncSession) -> None:
         repo = UserRepository(db_session)
         for i in range(3):
-            user = User(username=f"list-user-{i}", nickname=f"用户{i}", password_hash=hash_password("x"))
+            user = User(
+                username=f"list-user-{i}",
+                nickname=f"用户{i}",
+                password_hash=hash_password("x"),
+            )
             await repo.add(user)
         await db_session.commit()
 
@@ -51,7 +55,11 @@ class TestUserRepository:
 
     async def test_list_paginated_with_keyword(self, db_session: AsyncSession) -> None:
         repo = UserRepository(db_session)
-        user = User(username="keyword-target", nickname="关键字匹配", password_hash=hash_password("x"))
+        user = User(
+            username="keyword-target",
+            nickname="关键字匹配",
+            password_hash=hash_password("x"),
+        )
         await repo.add(user)
         await db_session.commit()
 

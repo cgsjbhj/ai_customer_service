@@ -63,7 +63,9 @@ class RedisStreamTopology:
         )
 
 
-def build_redis_stream_topologies(process_id: Optional[int] = None) -> Dict[str, RedisStreamTopology]:
+def build_redis_stream_topologies(
+    process_id: Optional[int] = None,
+) -> Dict[str, RedisStreamTopology]:
     """
     构建三个逻辑队列到现有 Redis Streams 拓扑的映射
     :param process_id: 用于生成进程唯一消费者名称的进程 ID，默认使用当前进程

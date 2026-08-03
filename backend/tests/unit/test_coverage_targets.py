@@ -63,7 +63,11 @@ class TestPasswordServiceChangePassword:
 
     async def test_change_own_password_success(self, db_session: AsyncSession) -> None:
         """验证改密成功"""
-        user = User(username="chg-pwd-svc", nickname="改密", password_hash=hash_password("OldPass1"))
+        user = User(
+            username="chg-pwd-svc",
+            nickname="改密",
+            password_hash=hash_password("OldPass1"),
+        )
         db_session.add(user)
         await db_session.flush()
         await db_session.commit()

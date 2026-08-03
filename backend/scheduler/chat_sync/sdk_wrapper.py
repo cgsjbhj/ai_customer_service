@@ -157,7 +157,11 @@ class SDKManager:
             ctypes.POINTER(Slice_t),
         ]
         self._DecryptData.restype = ctypes.c_int
-        self._DecryptData.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(Slice_t)]
+        self._DecryptData.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.POINTER(Slice_t),
+        ]
         self._NewSlice.restype = ctypes.POINTER(Slice_t)
         self._FreeSlice.argtypes = [ctypes.POINTER(Slice_t)]
         self._GetContentFromSlice.restype = ctypes.c_char_p

@@ -5,6 +5,7 @@ import request from '@/api/request'
 export interface ChatMessageItem {
   msgid: string
   from_user: string
+  from_user_name?: string | null
   msgtype: string
   content?: string | null
   sdkfileid?: string | null

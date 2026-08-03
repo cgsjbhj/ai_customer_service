@@ -40,12 +40,44 @@ const router = createRouter({
           meta: { title: '群聊记录' },
           component: () => import('@/views/chat-records/ChatRecordView.vue'),
         },
+        // 群聊摘要
+        {
+          path: 'chat-summaries',
+          name: 'chat-summaries',
+          meta: { title: '群聊摘要' },
+          component: () => import('@/views/chat-summaries/GroupDailyChatSummaryView.vue'),
+        },
+        // 聊天分析报告（跨群全局日报）
+        {
+          path: 'chat-analysis',
+          name: 'chat-analysis',
+          meta: { title: '聊天分析报告' },
+          component: () => import('@/views/chat-analysis/ChatAnalysisView.vue'),
+        },
         // 系统中心
         {
           path: 'users',
           name: 'users',
           meta: { title: '用户管理' },
           component: () => import('@/views/users/UserListView.vue'),
+        },
+        {
+          path: 'departments',
+          name: 'departments',
+          meta: { title: '部门管理' },
+          component: () => import('@/views/departments/DepartmentView.vue'),
+        },
+        {
+          path: 'staff',
+          name: 'staff',
+          meta: { title: '员工管理' },
+          component: () => import('@/views/staff/StaffView.vue'),
+        },
+        {
+          path: 'rooms',
+          name: 'rooms',
+          meta: { title: '群绑定管理' },
+          component: () => import('@/views/rooms/RoomView.vue'),
         },
         {
           path: 'roles',

@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_db
 from app.models.user import User
-from app.schemas.auth import ChangePasswordRequest, LoginRequest, LoginResponse, RegisterRequest
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    LoginRequest,
+    LoginResponse,
+    RegisterRequest,
+)
 from app.schemas.common import ApiResponse, success
 from app.schemas.user import UserPublic
 from app.services import auth_service, password_service

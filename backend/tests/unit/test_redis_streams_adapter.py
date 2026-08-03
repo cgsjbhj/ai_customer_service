@@ -6,7 +6,17 @@
 # @Date: 2026/7/23
 # @Desc: Redis Streams Broker 适配器单元测试
 
-from typing import Any, Awaitable, Callable, ClassVar, Dict, List, Optional, cast, get_type_hints
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Dict,
+    List,
+    Optional,
+    cast,
+    get_type_hints,
+)
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -185,7 +195,11 @@ def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -
     """
     topologies = build_redis_stream_topologies(process_id=321)
 
-    assert set(topologies) == {AGENT_TASK_QUEUE, CONVERSATION_PERSIST_QUEUE, KNOWLEDGE_IMPORT_QUEUE}
+    assert set(topologies) == {
+        AGENT_TASK_QUEUE,
+        CONVERSATION_PERSIST_QUEUE,
+        KNOWLEDGE_IMPORT_QUEUE,
+    }
     assert (
         topologies[AGENT_TASK_QUEUE].stream_name,
         topologies[AGENT_TASK_QUEUE].group_name,

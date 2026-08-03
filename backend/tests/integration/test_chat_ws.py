@@ -114,7 +114,16 @@ def test_third_message_publishes_persist() -> None:
         with client.websocket_connect("/ws/chat") as ws:
             _auth(ws)
             for i in range(1, 4):
-                ws.send_bytes(pack_msg({"type": "message", "content": f"q{i}", "msg_id": f"m{i}", "v": 1}))
+                ws.send_bytes(
+                    pack_msg(
+                        {
+                            "type": "message",
+                            "content": f"q{i}",
+                            "msg_id": f"m{i}",
+                            "v": 1,
+                        }
+                    )
+                )
                 unpack_msg(ws.receive_bytes())
             # 第1条内存, 第2条建壳, 第3条发 persist
             mock_publish.assert_called_once()

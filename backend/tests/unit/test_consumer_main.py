@@ -70,7 +70,9 @@ def test_build_app_registers_all_business_consumers(spy_subscriber: List[Dict[st
     }
 
 
-async def test_purge_stale_pending_only_xacks_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_purge_stale_pending_only_xacks_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     _purge_stale_pending 只 XACK idle > _STALE_PENDING_MS 的消息, 保留新消息并关闭 client
 

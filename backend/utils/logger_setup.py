@@ -129,7 +129,12 @@ def _patch_record(record) -> None:
         "uri": _request_uri_var.get() or "",
     }
     # 输出 logger.bind() 附加的已知诊断字段 (消费者异常分类等), 仅在调用方 bind 时出现
-    for field_name in ("queue_name", "failure_stage", "exception_type", "raw_message_size"):
+    for field_name in (
+        "queue_name",
+        "failure_stage",
+        "exception_type",
+        "raw_message_size",
+    ):
         if field_name in extra:
             log_entry[field_name] = extra[field_name]
 

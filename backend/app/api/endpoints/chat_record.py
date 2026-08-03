@@ -72,7 +72,7 @@ async def list_groups(
             roomid=r.roomid,
             room_name=r.room_name,
             message_count=r.message_count,
-            collect_date=r.collect_date.isoformat() if hasattr(r.collect_date, "isoformat") else str(r.collect_date),
+            collect_date=(r.collect_date.isoformat() if hasattr(r.collect_date, "isoformat") else str(r.collect_date)),
         )
         for r in records
     ]
@@ -108,7 +108,10 @@ async def list_messages(
     :return: 分页消息列表
     """
     if page_size != 0 and page_size not in ALLOWED_PAGE_SIZES:
-        raise HTTPException(status_code=422, detail=f"page_size 必须是 {ALLOWED_PAGE_SIZES} 之一，或 0 表示全部")
+        raise HTTPException(
+            status_code=422,
+            detail=f"page_size 必须是 {ALLOWED_PAGE_SIZES} 之一，或 0 表示全部",
+        )
 
     repo = ChatRecordRepository(db)
     record = await repo.get_by_date_and_room(collect_date, roomid)
@@ -154,9 +157,11 @@ async def list_messages(
         data=ListMessagesResponse(
             roomid=record.roomid,
             room_name=record.room_name,
-            collect_date=record.collect_date.isoformat()
-            if hasattr(record.collect_date, "isoformat")
-            else str(record.collect_date),
+            collect_date=(
+                record.collect_date.isoformat()
+                if hasattr(record.collect_date, "isoformat")
+                else str(record.collect_date)
+            ),
             message_count=record.message_count,
             messages=messages,
             page=page,

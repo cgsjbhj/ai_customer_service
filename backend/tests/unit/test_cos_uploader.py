@@ -9,7 +9,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-from qcloud_cos import CosServiceError
+from qcloud_cos import CosClientError, CosServiceError
 
 from utils.cos_uploader import _MODULE_NAME_RE, COSFileUploader, CosUploadResult
 
@@ -248,7 +248,7 @@ class TestDeleteObject:
         mock_client.delete_object.assert_called_once_with(Bucket="test-123", Key="reports/test.txt")
 
     @patch("utils.cos_uploader.CosS3Client")
-    async def test_delete_object_raises_on_missing_key(self, mock_client_cls):
+    async def test_delete_object_404_returns_none(self, mock_client_cls):
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
 
@@ -262,7 +262,37 @@ class TestDeleteObject:
         uploader = COSFileUploader(secret_id="id", secret_key="key", region="ap-guangzhou", bucket="test-123")
         uploader._client = mock_client
 
-        with pytest.raises(CosServiceError) as exc_info:
-            await uploader.delete_object("reports/missing.txt")
+        result = await uploader.delete_object("reports/missing.txt")
+        assert result is None
 
-        assert exc_info.value.get_status_code() == 404
+    @patch("utils.cos_uploader.CosS3Client")
+    async def test_delete_object_non_404_cos_error_raises(self, mock_client_cls):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+
+        server_error = CosServiceError(
+            method="DELETE",
+            message="<Error><Code>InternalError</Code></Error>",
+            status_code=500,
+        )
+        mock_client.delete_object.side_effect = server_error
+
+        uploader = COSFileUploader(secret_id="id", secret_key="key", region="ap-guangzhou", bucket="test-123")
+        uploader._client = mock_client
+
+        with pytest.raises(CosServiceError) as exc_info:
+            await uploader.delete_object("reports/test.txt")
+        assert exc_info.value.get_status_code() == 500
+
+    @patch("utils.cos_uploader.CosS3Client")
+    async def test_delete_object_cos_client_error_raises(self, mock_client_cls):
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+
+        mock_client.delete_object.side_effect = CosClientError("connection refused")
+
+        uploader = COSFileUploader(secret_id="id", secret_key="key", region="ap-guangzhou", bucket="test-123")
+        uploader._client = mock_client
+
+        with pytest.raises(CosClientError):
+            await uploader.delete_object("reports/test.txt")

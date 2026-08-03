@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
-from qcloud_cos import CosConfig, CosS3Client
+from qcloud_cos import CosConfig, CosS3Client, CosServiceError
 
 from app.core.config import settings
 
@@ -140,16 +140,22 @@ class COSFileUploader:
 
     async def delete_object(self, key: str) -> None:
         """
-        从 COS 删除对象
+        从 COS 删除对象 (404 幂等: 对象已不存在视为删除成功)
 
         :param key: COS 对象 Key
-        :raises CosClientError | CosServiceError: COS SDK 异常 (对象不存在为 CosServiceError 404)
+        :raises CosClientError: COS 连接错误
+        :raises CosServiceError: COS 服务端错误 (非 404, 如 5xx)
         """
+        try:
 
-        def _sync() -> None:
-            self._client.delete_object(Bucket=self._bucket, Key=key)
+            def _sync() -> None:
+                self._client.delete_object(Bucket=self._bucket, Key=key)
 
-        await asyncio.to_thread(_sync)
+            await asyncio.to_thread(_sync)
+        except CosServiceError as e:
+            if e.get_status_code() == 404:
+                return  # 对象已不存在, 视为删除成功 (幂等)
+            raise
 
     # ── 内部方法 ──────────────────────────────────────────
 

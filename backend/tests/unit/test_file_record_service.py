@@ -85,7 +85,7 @@ class TestCleanupIfZero:
         assert got is not None
 
     async def test_2_zero_double_check_ok_deletes(self, db_session) -> None:
-        """分支②: ref_count<=0 抢锁双检仍<=0 → 删 COS + 物理删 file_record, 返回 True"""
+        """分支②: ref_count<=0 抢锁双检仍<=0 → DB 物理删 + commit → COS 删, 返回 True"""
         record = await _create_record(db_session, ref_count=0)
         uploader = MagicMock()
         uploader.delete_object = AsyncMock()
@@ -132,8 +132,8 @@ class TestCleanupIfZero:
         repo_mock.physical_delete.assert_not_awaited()
         repo_mock.mark_pending_delete.assert_not_awaited()
 
-    async def test_4_cos_delete_error_marks_pending(self, db_session) -> None:
-        """分支④: COS 删除抛异常 → mark_pending_delete 且不抛出, 返回 False (锁仍释放)"""
+    async def test_4_cos_delete_error_db_already_deleted(self, db_session) -> None:
+        """分支④: COS 删除异常 → DB 行已物理删 (不可逆), 记日志返回 False, 对象残留 (锁仍释放)"""
         record = await _create_record(db_session, ref_count=0)
         uploader = MagicMock()
         uploader.delete_object = AsyncMock(
@@ -144,18 +144,18 @@ class TestCleanupIfZero:
         client = _make_lock_client()
 
         with (
+            patch("app.services.file_record_service.logger") as mock_logger,
             patch("app.services.file_record_service.get_cos_uploader", return_value=uploader),
             patch("app.services.file_record_service.get_redis_client", AsyncMock(return_value=client)),
         ):
-            result = await cleanup_if_zero(db_session, record.id)  # 不抛异常
+            result = await cleanup_if_zero(db_session, record.id)
 
         assert result is False
         # COS 异常被吞, 但锁仍由 CM 正常释放
         client.release_lock.assert_awaited_once_with(_LOCK_KEY, "token")
-        # 标记待清理
-        await db_session.refresh(record)
-        assert record.pending_delete_at is not None
-        assert record.is_deleted == 0  # 保持未删除 (仅 pending), 等 scheduler 重试
+        # DB 行已在 COS 删之前被 physical_delete + savepoint commit 移除
+        assert await FileRecordRepository(db_session).get_by_id(record.id) is None
+        mock_logger.error.assert_called_once()
 
     async def test_5_lock_acquisition_failure_marks_pending(self, db_session) -> None:
         """分支⑤: 抢锁失败 (acquire 返回 None) → mark_pending 返回 False (供 cleanup_task 兜底重试), 不释放未持有的锁"""

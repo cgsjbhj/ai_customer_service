@@ -15,6 +15,7 @@ from app.core.redis import get_redis_client
 from app.models.file_record import FileRecord
 from app.repositories.file_record_repository import FileRecordRepository
 from utils.cos_uploader import get_cos_uploader
+from utils.logger_setup import logger
 
 
 async def cleanup_if_zero(db: AsyncSession, file_record_id: int) -> bool:
@@ -29,14 +30,14 @@ async def cleanup_if_zero(db: AsyncSession, file_record_id: int) -> bool:
     2. ref_count > 0 返回 False (无锁快路径)
     3. 抢 lock:file_md5:{md5}; 失败 mark_pending 返回 False (由 cleanup_task 兜底重试)
     4. 双检: 锁内再次 SELECT ref_count; 仍 <=0 才真删, 否则放弃返回 False (防 TOCTOU 误删)
-    5. COS 删除成功 → 物理删 file_record 行, 返回 True; COS 异常 → mark_pending_delete 交给 scheduler 重试, 返回 False
+    5. DB 物理删 + 独立 commit → COS 删; COS 删失败记日志返回 False (DB 行已不可逆, 对象残留由 lifecycle 兜底)
 
     :param db: 数据库 session
     :type db: AsyncSession
     :param file_record_id: 文件资产主键
     :type file_record_id: int
     :return: True 表示已物理删 COS 对象 + file_record 行;
-        False 表示未删 (查不到 / ref>0 / 抢锁失败 mark_pending / 双检放弃 / COS 失败 mark_pending)
+        False 表示未删 (查不到 / ref>0 / 抢锁失败 mark_pending / 双检放弃 / COS 失败返回 False 对象残留)
     :rtype: bool
     """
     repo = FileRecordRepository(db)
@@ -66,12 +67,14 @@ async def cleanup_if_zero(db: AsyncSession, file_record_id: int) -> bool:
             fresh: Optional[FileRecord] = await repo.get_by_id(file_record_id)
             if fresh is None or fresh.ref_count > 0:
                 return False
-            # 事务外网络 IO (delete_object 内部已 asyncio.to_thread)
-            await get_cos_uploader().delete_object(record.file_key)
-            # 物理删 file_record 行 (破例不走逻辑删, 不保留审计痕迹); 将来同 md5 再上传 find_by_md5 查不到, 正常新建
+            # DB 物理删 + 独立 commit, 再 COS 删 (fix-cos-cleanup-orphan Decision 1):
+            # 先确认本地干净再做远程操作, 减少 "远端成功/本地失败" 的不对称窗口
+            file_key = record.file_key
             await repo.physical_delete(file_record_id)
+            await db.commit()
+            await get_cos_uploader().delete_object(file_key)
             return True
         except (CosClientError, CosServiceError):
-            # COS 删除失败: 标记待清理, 供 scheduler 兜底重试; 不向上抛, 避免污染调用方事务
-            await repo.mark_pending_delete(file_record_id)
+            # COS 删除失败: DB 行已 commit 不可逆, 对象残留; 记录日志供对账 (COS lifecycle 兜底)
+            logger.error(f"COS 删除失败 (对象残留): file_key={file_key}, file_record_id={file_record_id}")
             return False

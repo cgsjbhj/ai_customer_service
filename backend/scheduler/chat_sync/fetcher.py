@@ -200,6 +200,9 @@ class ChatFetcher:
         for roomid in new_roomids:
             try:
                 group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
+                if group_detail is False:
+                    await asyncio.sleep(0.3)
+                    continue
                 # 检查 member_list 中是否有 target_userid
                 members = group_detail.get("member_list", [])
                 userids = [m.get("userid", "") for m in members]

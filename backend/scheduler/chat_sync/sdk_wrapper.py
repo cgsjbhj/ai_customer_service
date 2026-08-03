@@ -283,7 +283,7 @@ class SDKManager:
         finally:
             self._FreeSlice(msg)
 
-    def get_media_data(self, sdkfileid: str) -> bytes:
+    def get_media_data(self, sdkfileid: str) -> Optional[bytes]:
         """
         按 sdkfileid 分片拉取完整媒体文件（图片）
 
@@ -292,8 +292,8 @@ class SDKManager:
 
         :param sdkfileid: 图片消息中的 sdkfileid
         :type sdkfileid: str
-        :return: 拼接完整的媒体文件字节
-        :rtype: bytes
+        :return: 拼接完整的媒体文件字节，文件过大 (10010) 返回 None
+        :rtype: Optional[bytes]
         :raises RuntimeError: SDK 未初始化或分片拉取失败时抛出
         """
         self._require_available()
@@ -319,13 +319,16 @@ class SDKManager:
                     self.timeout,
                     media,
                 )
+                if ret == 10010:
+                    logger.warning(f"GetMediaData 图片过大无法下载 sdkfileid={sdkfileid}")
+                    return None
                 if ret != 0:
                     raise RuntimeError(f"GetMediaData 返回错误码: {ret}")
 
                 chunks.append(self._read_media_data(media))
-                if media.is_finish == 1:
+                if media.contents.is_finish == 1:
                     break
-                indexbuf = media.outindexbuf
+                indexbuf = media.contents.outindexbuf
             finally:
                 self._FreeMediaData(media)
 

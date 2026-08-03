@@ -110,16 +110,16 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         name="每日企微群聊记录采集",
     )
 
-    # ── 每日 1:30 群聊记录 30 天过期清理 (须在 daily_chat_sync 采集之后运行) ──
-    scheduler.add_task(
-        cleanup_expired_chat_records,
-        trigger="cron",
-        hour="1",
-        minute="30",
-        id="cleanup_expired_chat_records",
-        replace_existing=True,
-        name="群聊记录30天过期清理",
-    )
+    # # ── 每日 1:30 群聊记录 30 天过期清理 (须在 daily_chat_sync 采集之后运行) ──
+    # scheduler.add_task(
+    #     cleanup_expired_chat_records,
+    #     trigger="cron",
+    #     hour="1",
+    #     minute="30",
+    #     id="cleanup_expired_chat_records",
+    #     replace_existing=True,
+    #     name="群聊记录30天过期清理",
+    # )
 
     # ── 每 5 分钟文件资产归零兜底清理 (COS 删除失败重试) ──
     scheduler.add_task(

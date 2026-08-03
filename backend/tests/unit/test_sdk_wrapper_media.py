@@ -39,14 +39,14 @@ class _FakeMediaSdk:
         self.freed_count = 0
         self.seen_indexbufs: List[bytes] = []
 
-    def new_media_data(self) -> MediaData_t:
+    def new_media_data(self) -> Any:
         """
-        模拟 NewMediaData：返回一块新分配的空 MediaData_t
+        模拟 NewMediaData：返回 POINTER(MediaData_t)，与真实 C 函数 restype 一致
 
-        :return: 空 MediaData_t 实例
-        :rtype: MediaData_t
+        :return: POINTER(MediaData_t)
+        :rtype: Any
         """
-        return MediaData_t()
+        return ctypes.pointer(MediaData_t())
 
     def get_media_data(
         self,
@@ -81,11 +81,11 @@ class _FakeMediaSdk:
         # create_string_buffer 以精确长度创建含 NUL 的二进制缓冲区
         buf = ctypes.create_string_buffer(data, len(data))
         self._buffers.append(buf)  # 保持 buffer 存活，避免悬垂指针
-        media.data = ctypes.cast(buf, ctypes.c_char_p)
-        media.data_len = len(data)
-        media.outindexbuf = next_index
-        media.out_len = len(next_index)
-        media.is_finish = is_finish
+        media.contents.data = ctypes.cast(buf, ctypes.c_char_p)
+        media.contents.data_len = len(data)
+        media.contents.outindexbuf = next_index
+        media.contents.out_len = len(next_index)
+        media.contents.is_finish = is_finish
         return 0
 
     def free_media_data(self, media: MediaData_t) -> None:
@@ -201,6 +201,29 @@ class TestGetMediaData:
 
         assert fake.freed_count == 1
 
+    def test_ret_10010_returns_none_and_frees(self) -> None:
+        """GetMediaData 返回 10010 (数据过长) 时返回 None，不抛异常，且 finally 仍释放"""
+        fake = _FakeMediaSdk([b"x"], [])
+
+        def too_large_get(
+            sdk: Any,
+            indexbuf: bytes,
+            sdkfileid: bytes,
+            proxy: Any,
+            passwd: Any,
+            timeout: int,
+            media: MediaData_t,
+        ) -> int:
+            return 10010
+
+        fake.get_media_data = too_large_get
+        manager = _make_manager(fake)
+
+        result = manager.get_media_data("sdkfileid-1")
+
+        assert result is None
+        assert fake.freed_count == 1
+
     def test_data_containing_nul_not_truncated(self) -> None:
         """data 中含 NUL 字节时按 data_len 完整读取，不被 c_char_p .value 截断"""
         nul_chunk = b"\xff\x00\x00binary\x00\x00\x00\xfe"
@@ -243,10 +266,10 @@ class TestGetMediaData:
             captured["timeout"] = timeout
             buf = ctypes.create_string_buffer(b"data", 4)
             fake._buffers.append(buf)  # 保持 buffer 存活，避免悬垂指针
-            media.data = ctypes.cast(buf, ctypes.c_char_p)
-            media.data_len = 4
-            media.outindexbuf = b""
-            media.is_finish = 1
+            media.contents.data = ctypes.cast(buf, ctypes.c_char_p)
+            media.contents.data_len = 4
+            media.contents.outindexbuf = b""
+            media.contents.is_finish = 1
             return 0
 
         fake = _FakeMediaSdk([b"data"], [])

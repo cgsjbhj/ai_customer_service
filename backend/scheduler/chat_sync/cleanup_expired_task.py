@@ -85,8 +85,7 @@ async def cleanup_expired_chat_records(retention_days: int = 30) -> None:
         cos_deleted = 0
         for fid in set(zeroed_file_record_ids):
             try:
-                deleted = await cleanup_if_zero(session, fid)  # 事务外 COS 删除 + physical_delete
-                await session.commit()  # 让 cleanup_if_zero 的 physical_delete/mark 生效
+                deleted = await cleanup_if_zero(session, fid)
                 if deleted:
                     cos_deleted += 1
             except Exception:

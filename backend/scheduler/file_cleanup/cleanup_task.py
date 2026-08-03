@@ -48,11 +48,8 @@ async def cleanup_pending_file_records() -> None:
             for record in pending:
                 try:
                     deleted = await cleanup_if_zero(db, record.id)
-                    # 每条独立提交: COS 删除不可逆, 若循环外统一 commit + 中间失败 rollback,
-                    # 会把已成功清理的 physical_delete 连同回滚 → 孤儿行 (对象已删/行还在)
-                    await db.commit()
-                    # 仅真删 (COS 对象 + file_record 行) 才计成功, 避免锁冲突/ref>0/查不到
-                    # 等未操作也计入 → "成功 N 条" 日志虚高 (与 cleanup_expired_task 对齐)
+                    # cleanup_if_zero 内部独立 commit (fix-cos-cleanup-orphan D3);
+                    # 仅真删 (COS 对象 + file_record 行) 才计成功
                     if deleted:
                         ok_count += 1
                 except Exception:

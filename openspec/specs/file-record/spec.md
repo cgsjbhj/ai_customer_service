@@ -96,43 +96,33 @@
 - **WHEN** 清理 job 删除该行
 - **THEN** 同事务 `ref_count` 递减 2 至 1
 
-### Requirement: ref_count 归零清理
+### Requirement: ref_count 归零清理 (DB 先删后 COS 删, fix-cos-cleanup-orphan)
 
-当任何业务删除使 `ref_count` 减至 `<= 0` 时——无论是删除 Knowledge，还是删除 `chat_record_days` 行联动递减——系统 SHALL 在 DB 事务之外执行归零清理：抢 `lock:file_md5:{md5}` 锁，**双检**（再次 SELECT `ref_count`）确认仍 `<= 0` 后，物理删除 COS 对象（`delete_object`）并物理删除 file_record（`DELETE` 行）。双检发现已被并发复用（`ref_count > 0`）SHALL 放弃清理。COS 删除失败 SHALL 将该 file_record 的 `pending_delete_at` 置为当前时间，等待重试。
+当任何业务删除使 `ref_count` 减至 `<= 0` 时，系统 SHALL 在 DB 事务之外执行归零清理：抢 `lock:file_md5:{md5}` 锁，**双检**确认仍 `<= 0` 后，**先**物理删除 file_record（`DELETE` 行）并独立提交（`commit`），**再**物理删除 COS 对象（`delete_object`，已 404 幂等化）。双检 `ref_count > 0` SHALL 放弃清理。COS 删除失败 SHALL 记录 ERROR 日志（含 `file_key` 与 `file_record_id`），不置 `pending_delete_at`、不向上抛异常；DB 行已不可逆删除，COS 对象残留由 lifecycle/运维兜底。
 
-#### Scenario: 删除最后一条知识引用触发清理
+#### Scenario: COS 删除失败后对象残留可检测
 
-- **GIVEN** 某 file_record 仅剩 1 条活跃 Knowledge 引用（`ref_count = 1`）
-- **WHEN** 该条知识被删除，`ref_count` 减至 0
-- **THEN** 系统抢 `lock:file_md5:{md5}` 后双检确认仍为 0
-- **AND** 物理删除 COS 对象，物理删除 file_record（`DELETE` 行）
+- **GIVEN** cleanup_if_zero 的 physical_delete + commit 成功
+- **WHEN** COS delete_object 抛非 404 异常 (如 ConnectionError 或 5xx)
+- **THEN** DB 行已不可逆删除，COS 对象残留于存储桶
+- **AND** 系统记录 ERROR 日志 (含 file_key 与 file_record_id)，不抛异常，返回 False
+- **AND** file_record 的 pending_delete_at 不置位（行已物理删，无挂载目标）
 
-#### Scenario: 删除最后一条聊天图片引用触发清理
+### Requirement: scheduler 兜底清理 (fix-cos-cleanup-orphan 更新)
 
-- **GIVEN** 某 file_record 仅剩一个 `chat_record_days` 行引用（`ref_count = 1`）
-- **WHEN** 清理 job 删除该行使 `ref_count` 减至 0
-- **THEN** 系统抢锁后双检确认仍为 0，物理删除 COS 对象与 file_record
+系统 SHALL 在 scheduler 进程中提供定时任务，扫描 `pending_delete_at IS NOT NULL` 且超过超时阈值仍未清理的 file_record（来源：抢锁失败 mark_pending），抢 `lock:file_md5:{md5}` 双检后重试 `delete_object`（已 404 幂等）；成功则物理删除 file_record。COS 删除再次失败 SHALL 不置 `pending_delete_at`（行已删），对象残留由 lifecycle/运维兜底。
 
-#### Scenario: 双检发现已被复用则放弃清理
+### Requirement: delete_object 对已删对象幂等 (fix-cos-cleanup-orphan)
 
-- **GIVEN** `ref_count` 减至 0 触发清理流程
-- **WHEN** 抢锁后双检发现 `ref_count` 已被并发复用回升至 > 0
-- **THEN** 系统不删除 COS 对象，保留 file_record 活跃
+`cos_uploader.delete_object(key)` SHALL 对 COS 返回 HTTP 404 (NoSuchKey) 视为操作成功，不抛异常。仅非 404 非 2xx 错误 SHALL 作为异常抛出。
 
-#### Scenario: COS 删除失败标记待清理
+#### Scenario: 404 视为成功
 
-- **GIVEN** 归零清理进入 `delete_object` 阶段
-- **WHEN** COS 删除抛出网络/服务异常
-- **THEN** file_record 的 `pending_delete_at` 被置为当前时间
-- **AND** file_record 行保留（pending 状态），等待 scheduler 重试
+- **WHEN** `delete_object(key)` 收到 HTTP 404 NoSuchKey
+- **THEN** 方法正常返回不抛异常
+- **AND** cleanup_task 兜底扫描不会因 404 进入死循环
 
-### Requirement: scheduler 兜底清理
+#### Scenario: 连接/服务端错误仍抛异常
 
-系统 SHALL 在 `deployment-backend-scheduler` 进程中提供定时任务，扫描 `pending_delete_at IS NOT NULL` 且超过超时阈值仍未清理的 file_record，抢 `lock:file_md5:{md5}` 双检后重试 `delete_object`；成功则物理删除 file_record 并清空 `pending_delete_at`。
-
-#### Scenario: 标记超时的记录被重试清理
-
-- **GIVEN** 一条 file_record `pending_delete_at` 已超过超时阈值，COS 对象仍存在
-- **WHEN** scheduler 定时任务扫描到该记录
-- **THEN** 抢锁双检后重试 `delete_object`
-- **AND** 成功后物理删除 file_record 并将 `pending_delete_at` 置 NULL
+- **WHEN** `delete_object(key)` 因连接断开或 COS 返回 5xx
+- **THEN** 方法抛 `CosClientError` 或 `CosServiceError`

@@ -94,7 +94,10 @@ async def download_and_upload(sdk: "SDKManager", msg: Dict[str, Any]) -> Optiona
         return None
 
     try:
-        data: bytes = await asyncio.to_thread(sdk.get_media_data, sdkfileid)
+        data: Optional[bytes] = await asyncio.to_thread(sdk.get_media_data, sdkfileid)
+        if data is None:
+            logger.warning(f"图片过大无法下载,跳过 msgid={msgid} filesize={filesize}")
+            return None
         result = await get_cos_uploader().upload_bytes(
             data=data,
             module_name="chat-image",
@@ -102,7 +105,6 @@ async def download_and_upload(sdk: "SDKManager", msg: Dict[str, Any]) -> Optiona
             file_md5=md5sum,
             content_type="image/jpeg",
         )
-        # 构造 meta 与上传同处 try: access_url 格式异常致 _extract_cos_key 抛错时也降级为 None
         return ChatImageMeta(
             md5sum=md5sum,
             filesize_kb=max(1, filesize // 1024),
@@ -111,7 +113,7 @@ async def download_and_upload(sdk: "SDKManager", msg: Dict[str, Any]) -> Optiona
             file_key=_extract_cos_key(result.access_url),
         )
     except Exception:
-        logger.exception(f"下载/上传聊天图片失败 msgid={msgid}")
+        logger.exception(f"下载/上传聊天图片失败 msgid={msgid} filesize={filesize}")
         return None
 
 

@@ -401,16 +401,13 @@ async def delete_knowledge(
         new_ref = await FileRecordRepository(db).decrement_ref_returning(file_record_id)
     await db.commit()
 
-    # 事务外归零清理 (含 COS 网络 IO, 必须在 delete 事务 commit 之后)
+    # 事务外归零清理 (cleanup_if_zero 内部独立 commit, 调用方无需再次 commit)
     if file_record_id is not None and new_ref is not None and new_ref <= 0:
         try:
             await cleanup_if_zero(db, file_record_id)
-            # 持久化清理结果: 物理删 file_record 行或 mark_pending_delete
-            await db.commit()
         except Exception:
-            # 归零清理失败 (DB 瞬时错误等非 COS 异常): Knowledge 已删除并提交,
-            # 不应让删除接口冒 500 让用户误以为删除失败。rollback 清理 PG aborted 状态;
-            # 清理留待 scheduler 兜底 (cleanup_if_zero 内 COS 失败已 mark pending)。
+            # 归零清理异常 (DB 瞬时错误等): Knowledge 已删除并提交,
+            # 不应让删除接口冒 500 让用户误以为删除失败。rollback 清理 PG aborted 状态。
             logger.exception(f"删除知识后归零清理失败, 留待 scheduler 兜底: file_record_id={file_record_id}")
             await db.rollback()
 

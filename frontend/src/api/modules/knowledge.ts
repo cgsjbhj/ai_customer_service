@@ -23,12 +23,9 @@ export interface KnowledgeItem {
   updated_at: string
 }
 
-export interface ImportResult {
-  total: number
-  success: number
-  skipped: number
-  failed: number
-  errors: string[]
+export interface ImportTaskResponse {
+  task_id: string
+  message: string
 }
 
 export interface KnowledgeListResponse {
@@ -67,16 +64,16 @@ export async function importKnowledge(
   file: File,
   knowledgeBaseId: string,
   businessModule?: string,
-): Promise<ImportResult> {
+): Promise<ImportTaskResponse> {
   const formData = new FormData()
   formData.append('file', file)
   formData.append('knowledge_base_id', knowledgeBaseId)
   if (businessModule) {
     formData.append('business_module', businessModule)
   }
-  return request.post('/knowledge/import', formData, {
+  return request.post<ImportTaskResponse, ImportTaskResponse>('/knowledge/import', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
-  }) as unknown as Promise<ImportResult>
+  })
 }
 
 export async function listKnowledge(

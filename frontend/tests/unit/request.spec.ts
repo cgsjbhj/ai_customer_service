@@ -39,14 +39,11 @@ const localStorageMock = (() => {
 })()
 Object.defineProperty(globalThis, 'localStorage', { value: localStorageMock })
 
-// 保存原始的 window.location.href
-const originalLocation = window.location.href
-
 describe('request interceptors', () => {
   let axiosInstance: ReturnType<typeof import('axios').default.create>
-  let requestInterceptor: Function
-  let responseSuccessInterceptor: Function
-  let responseErrorInterceptor: Function
+  let requestInterceptor: (config: InternalAxiosRequestConfig) => any
+  let responseSuccessInterceptor: (response: AxiosResponse) => any
+  let responseErrorInterceptor: (error: unknown) => any
 
   beforeEach(async () => {
     vi.clearAllMocks()

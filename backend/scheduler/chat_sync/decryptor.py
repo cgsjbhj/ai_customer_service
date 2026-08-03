@@ -158,6 +158,26 @@ class MessageDecryptor:
 
         return None
 
+    @staticmethod
+    def extract_image_meta(msg: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        提取图片消息的 md5sum / filesize 元数据
+
+        :param msg: 解密后的消息字典
+        :return: 图片元数据字典；非 image 消息两键均为 None
+        :rtype: Dict[str, Any]
+        """
+        msgtype: str = msg.get("msgtype", "")
+        msg_data = msg.get("image", {})
+
+        if msgtype == "image":
+            return {
+                "md5sum": msg_data.get("md5sum"),
+                "filesize": msg_data.get("filesize"),
+            }
+
+        return {"md5sum": None, "filesize": None}
+
     # ── 批量处理 ───────────────────────────────────────
 
     def process_raw_items(
@@ -220,12 +240,16 @@ class MessageDecryptor:
             logger.debug("消息缺少必要字段: msgid=%s, roomid=%s", msgid, roomid)
             return None
 
+        image_meta: Dict[str, Any] = MessageDecryptor.extract_image_meta(msg)
+
         return {
             "msgid": msgid,
             "from_user": msg.get("from", ""),
             "msgtype": msgtype,
             "content": MessageDecryptor.extract_content(msg),
             "sdkfileid": MessageDecryptor.extract_sdkfileid(msg),
+            "md5sum": image_meta["md5sum"],
+            "filesize": image_meta["filesize"],
             "msgtime": msgtime,
             "roomid": roomid,
         }

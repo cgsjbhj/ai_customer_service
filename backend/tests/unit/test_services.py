@@ -231,7 +231,11 @@ class TestPasswordService:
 
     async def test_reset_password_success(self, db_session: AsyncSession) -> None:
         """验证管理员重置密码成功"""
-        user = User(username="reset-test", nickname="重置测试", password_hash=hash_password("OldPass1"))
+        user = User(
+            username="reset-test",
+            nickname="重置测试",
+            password_hash=hash_password("OldPass1"),
+        )
         db_session.add(user)
         await db_session.flush()
         await db_session.commit()
@@ -265,7 +269,11 @@ class TestPasswordService:
 
     async def test_change_own_password_wrong_old(self, db_session: AsyncSession) -> None:
         """验证旧密码错误抛 OLD_PASSWORD_INCORRECT"""
-        user = User(username="change-pwd-test", nickname="改密", password_hash=hash_password("CorrectOld"))
+        user = User(
+            username="change-pwd-test",
+            nickname="改密",
+            password_hash=hash_password("CorrectOld"),
+        )
         db_session.add(user)
         await db_session.flush()
         await db_session.commit()

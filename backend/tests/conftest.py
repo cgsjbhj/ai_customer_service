@@ -7,11 +7,12 @@
 # @Desc: pytest 全局夹具 (TestClient、事务级回滚的测试 DB session 与覆盖 get_db 的端点客户端)
 
 from typing import AsyncGenerator, Iterator
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import NullPool
+from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.core.config import settings
@@ -49,17 +50,27 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     :rtype: AsyncGenerator[AsyncSession, None]
     """
     async with test_engine.connect() as connection:
-        # 幂等建表 (checkfirst=True, 表已存在则跳过)
-        await connection.run_sync(Base.metadata.create_all)
-        session = AsyncSession(
-            bind=connection,
-            expire_on_commit=False,
-            autoflush=False,
-            join_transaction_mode="create_savepoint",
-        )
-        yield session
-        await session.close()
-        await connection.rollback()
+        schema_name = f"test_{uuid4().hex}"
+        await connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+        await connection.commit()
+        try:
+            connection = await connection.execution_options(schema_translate_map={None: schema_name})
+            transaction = await connection.begin()
+            await connection.run_sync(Base.metadata.create_all)
+            session = AsyncSession(
+                bind=connection,
+                expire_on_commit=False,
+                autoflush=False,
+                join_transaction_mode="create_savepoint",
+            )
+            try:
+                yield session
+            finally:
+                await session.close()
+                await transaction.rollback()
+        finally:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+            await connection.commit()
 
 
 @pytest.fixture

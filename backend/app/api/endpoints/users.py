@@ -14,7 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_admin
 from app.models.user import User
 from app.schemas.auth import ChangePasswordRequest
-from app.schemas.common import ApiResponse, PageMeta, PageResponse, PaginationParams, success
+from app.schemas.common import (
+    ApiResponse,
+    PageMeta,
+    PageResponse,
+    PaginationParams,
+    success,
+)
 from app.schemas.user import UserPublic, UserUpdate
 from app.services import password_service, user_service
 

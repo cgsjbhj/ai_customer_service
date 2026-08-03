@@ -46,11 +46,7 @@ class ActiveQuery[ModelT: Base]:
         :return: Select[Tuple[int]]
         """
         stmt = (
-            select(func.count())
-            .select_from(self.model)
-            .where(
-                self.model.is_deleted == 0  # type: ignore[arg-type]
-            )
+            select(func.count()).select_from(self.model).where(self.model.is_deleted == 0)  # type: ignore[arg-type]
         )
         if whereclause:
             stmt = stmt.where(*whereclause)

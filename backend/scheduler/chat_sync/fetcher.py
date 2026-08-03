@@ -422,7 +422,12 @@ class ChatFetcher:
         :rtype: Dict[date, List[Dict[str, Any]]]
         """
         grouped: Dict[date, List[Dict[str, Any]]] = defaultdict(list)
-        discard = {"unknown_room": 0, "invalid_msgtype": 0, "parse_fail": 0, "not_in_target": 0}
+        discard = {
+            "unknown_room": 0,
+            "invalid_msgtype": 0,
+            "parse_fail": 0,
+            "not_in_target": 0,
+        }
 
         for msg in msgs:
             roomid = msg.get("roomid", "")

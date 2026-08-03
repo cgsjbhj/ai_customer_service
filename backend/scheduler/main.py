@@ -12,7 +12,10 @@ from datetime import datetime
 
 # ⚠ 预加载 C-SDK: 必须在导入任何 utils.* 模块之前,
 #    否则 python:3.12-slim 容器环境中 libc free() 会崩溃
-from scheduler.chat_sync._preload import PRELOADED_LIB, PRELOADED_LIB_PATH  # noqa: F401  # isort: skip
+from scheduler.chat_sync._preload import (
+    PRELOADED_LIB,
+    PRELOADED_LIB_PATH,
+)  # noqa: F401  # isort: skip
 
 from scheduler.scheduler import run_scheduler
 from utils.logger_setup import logger

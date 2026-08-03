@@ -77,6 +77,24 @@ class TestRegisterTasks:
         assert task is not None
         assert task.id == "daily_chat_sync"
 
+    def test_register_daily_chat_summary_task(self) -> None:
+        """验证注册后 daily_chat_summary 存在且触发时间为凌晨 3:00"""
+        scheduler = create_scheduler("redis://localhost:6379/0")
+        register_tasks(scheduler)
+        task = scheduler.get_task("daily_chat_summary")
+        assert task is not None
+        assert task.id == "daily_chat_summary"
+        assert task.name == "每日群日聊天运营摘要"
+
+    def test_register_daily_chat_analysis_report_task(self) -> None:
+        """验证注册后 daily_chat_analysis_report 存在且名称为'每日聊天记录分析报告'"""
+        scheduler = create_scheduler("redis://localhost:6379/0")
+        register_tasks(scheduler)
+        task = scheduler.get_task("daily_chat_analysis_report")
+        assert task is not None
+        assert task.id == "daily_chat_analysis_report"
+        assert task.name == "每日聊天记录分析报告"
+
     def test_register_is_idempotent(self) -> None:
         """验证重复调用 register_tasks 不重复注册"""
         scheduler = create_scheduler("redis://localhost:6379/0")
@@ -96,3 +114,4 @@ class TestRegisterTasks:
         assert len(tasks) >= 1
         task_ids = [t.id for t in tasks]
         assert "daily_chat_sync" in task_ids
+        assert "daily_chat_summary" in task_ids

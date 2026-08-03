@@ -158,7 +158,7 @@ const overviewBucketRows = computed(() => {
 const staffTimelinessColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '员工 / 回复人', key: 'staff_name', width: 160,
-    render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-',
+    render: (r: Record<string, string>) => r.staff_name ?? r.responder_wx_user_id ?? '-',
   },
   ...bucketOrder.map((k) => ({
     title: bucketMeta[k].label, key: k, width: 90,
@@ -180,13 +180,13 @@ function formatDuration(sec: number | null): string {
   return `${Math.floor(sec / 3600)}时${Math.floor((sec % 3600) / 60)}分`
 }
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
-  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
-  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name ?? r.customer_wx_user_id },
-  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r) => r.question_content ?? '-' },
-  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r) => formatMsgtime(r.question_msgtime) },
-  { title: '回复人', key: 'staff_name', width: 100, render: (r) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
-  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r) => formatDuration(r.reply_duration_seconds) },
-  { title: '分桶', key: 'bucket', width: 100, render: (r) => {
+  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name ?? '-' },
+  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name ?? r.customer_wx_user_id },
+  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.question_content ?? '-' },
+  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r: Record<string, string>) => formatMsgtime(r.question_msgtime) },
+  { title: '回复人', key: 'staff_name', width: 100, render: (r: Record<string, string>) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
+  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r: Record<string, string>) => formatDuration(r.reply_duration_seconds) },
+  { title: '分桶', key: 'bucket', width: 100, render: (r: Record<string, string>) => {
     const m = bucketMeta[r.bucket] ?? { label: r.bucket, type: 'default' as const }
     return h(NTag, { type: m.type, size: 'small', round: true }, { default: () => m.label })
   } },
@@ -393,7 +393,7 @@ onMounted(() => {
           <n-data-table
             v-if="demand.demands?.length"
             :columns="([
-              { title: '类别', key: 'category', width: 90, render: (r) => h(NTag, { type: demandCatType[r.category] || 'default', size: 'small', round: true }, { default: () => demandCatLabels[r.category] || r.category }) },
+              { title: '类别', key: 'category', width: 90, render: (r: Record<string, string>) => h(NTag, { type: demandCatType[r.category] || 'default', size: 'small', round: true }, { default: () => demandCatLabels[r.category] || r.category }) },
               { title: '诉求', key: 'title' },
               { title: '说明', key: 'detail', ellipsis: { tooltip: true } },
             ] as any)"
@@ -416,13 +416,13 @@ onMounted(() => {
           <n-data-table
             v-if="sentiment.items?.length"
             :columns="([
-              { title: '极性', key: 'polarity', width: 80, render: (r) => h(NTag, { type: r.polarity === 'positive' ? 'success' : (r.polarity === 'negative' ? 'error' : 'default'), size: 'small' }, { default: () => r.polarity }) },
+              { title: '极性', key: 'polarity', width: 80, render: (r: Record<string, string>) => h(NTag, { type: r.polarity === 'positive' ? 'success' : (r.polarity === 'negative' ? 'error' : 'default'), size: 'small' }, { default: () => r.polarity }) },
               { title: '烈度', key: 'intensity', width: 80 },
-              { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name || r.customer_wx_user_id || '-' },
-              { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name || r.roomid || '-' },
-              { title: '对象', key: 'target_staff_name', width: 110, render: (r) => r.target_staff_name || r.target_wx_user_id || '-' },
+              { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id || '-' },
+              { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name || r.roomid || '-' },
+              { title: '对象', key: 'target_staff_name', width: 110, render: (r: Record<string, string>) => r.target_staff_name || r.target_wx_user_id || '-' },
               { title: '内容', key: 'content', ellipsis: { tooltip: true } },
-              { title: '操作', key: 'action', width: 90, render: (r) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
+              { title: '操作', key: 'action', width: 90, render: (r: Record<string, string>) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
             ] as any)"
             :data="sentiment.items"
             :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -456,9 +456,9 @@ onMounted(() => {
           <n-data-table
             v-if="serviceQuality.issues?.length"
             :columns="([
-              { title: '类别', key: 'category', width: 100, render: (r) => serviceCatLabels[r.category] || r.category },
+              { title: '类别', key: 'category', width: 100, render: (r: Record<string, string>) => serviceCatLabels[r.category] || r.category },
               { title: '描述', key: 'description', ellipsis: { tooltip: true } },
-              { title: '员工', key: 'staff_name', width: 110, render: (r) => r.staff_name || '-' },
+              { title: '员工', key: 'staff_name', width: 110, render: (r: Record<string, string>) => r.staff_name || '-' },
             ] as any)"
             :data="serviceQuality.issues"
             :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -472,10 +472,10 @@ onMounted(() => {
         <n-data-table
           v-else
           :columns="([
-            { title: '类别', key: 'kind', width: 110, render: (r) => h(NTag, { size: 'small', round: true }, { default: () => productKindLabels[r.kind] || r.kind }) },
+            { title: '类别', key: 'kind', width: 110, render: (r: Record<string, string>) => h(NTag, { size: 'small', round: true }, { default: () => productKindLabels[r.kind] || r.kind }) },
             { title: '问题', key: 'title' },
             { title: '建议', key: 'detail', ellipsis: { tooltip: true } },
-            { title: '严重度', key: 'severity', width: 90, render: (r) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
+            { title: '严重度', key: 'severity', width: 90, render: (r: Record<string, string>) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
           ] as any)"
           :data="productIssues.items"
           :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -490,9 +490,9 @@ onMounted(() => {
           <n-data-table
             v-if="risk.items?.length"
             :columns="([
-              { title: '类别', key: 'kind', width: 110, render: (r) => h(NTag, { type: 'warning', size: 'small', round: true }, { default: () => riskKindLabels[r.kind] || r.kind }) },
+              { title: '类别', key: 'kind', width: 110, render: (r: Record<string, string>) => h(NTag, { type: 'warning', size: 'small', round: true }, { default: () => riskKindLabels[r.kind] || r.kind }) },
               { title: '描述', key: 'description', ellipsis: { tooltip: true } },
-              { title: '严重度', key: 'severity', width: 90, render: (r) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
+              { title: '严重度', key: 'severity', width: 90, render: (r: Record<string, string>) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
             ] as any)"
             :data="risk.items"
             :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -507,8 +507,8 @@ onMounted(() => {
         <n-data-table
           v-else
           :columns="([
-            { title: '客户', key: 'customer_name', render: (r) => r.customer_name || r.customer_wx_user_id },
-            { title: '标签', key: 'tag', width: 120, render: (r) => h(NTag, { type: tagType[r.tag] || 'default', size: 'small', round: true }, { default: () => tagLabels[r.tag] || r.tag }) },
+            { title: '客户', key: 'customer_name', render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id },
+            { title: '标签', key: 'tag', width: 120, render: (r: Record<string, string>) => h(NTag, { type: tagType[r.tag] || 'default', size: 'small', round: true }, { default: () => tagLabels[r.tag] || r.tag }) },
             { title: '依据', key: 'reason', ellipsis: { tooltip: true } },
             { title: '发言数', key: 'message_count', width: 90 },
           ] as any)"
@@ -523,8 +523,8 @@ onMounted(() => {
         <n-data-table
           v-else
           :columns="([
-            { title: '排名', key: 'rank', width: 70, render: (_r, i) => i + 1 },
-            { title: '客户', key: 'customer_name', render: (r) => r.customer_name ?? r.customer_wx_user_id },
+            { title: '排名', key: 'rank', width: 70, render: (_r: unknown, i: number) => i + 1 },
+            { title: '客户', key: 'customer_name', render: (r: Record<string, string>) => r.customer_name ?? r.customer_wx_user_id },
             { title: '咨询回合数', key: 'turn_count', width: 120 },
           ] as any)"
           :data="customerVolume.items"

@@ -180,13 +180,13 @@ function formatDuration(sec: number | null): string {
   return `${Math.floor(sec / 3600)}时${Math.floor((sec % 3600) / 60)}分`
 }
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
-  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name ?? '-' },
-  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name ?? r.customer_wx_user_id },
-  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.question_content ?? '-' },
-  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r: Record<string, string>) => formatMsgtime(r.question_msgtime) },
-  { title: '回复人', key: 'staff_name', width: 100, render: (r: Record<string, string>) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
-  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r: Record<string, string>) => formatDuration(r.reply_duration_seconds) },
-  { title: '分桶', key: 'bucket', width: 100, render: (r: Record<string, string>) => {
+  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
+  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name ?? r.customer_wx_user_id },
+  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r) => r.question_content ?? '-' },
+  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r) => formatMsgtime(r.question_msgtime) },
+  { title: '回复人', key: 'staff_name', width: 100, render: (r) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
+  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r) => formatDuration(r.reply_duration_seconds) },
+  { title: '分桶', key: 'bucket', width: 100, render: (r) => {
     const m = bucketMeta[r.bucket] ?? { label: r.bucket, type: 'default' as const }
     return h(NTag, { type: m.type, size: 'small', round: true }, { default: () => m.label })
   } },

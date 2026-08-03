@@ -29,7 +29,10 @@ COPY package.json yarn.lock ./
 COPY .yarn/ ./.yarn/
 
 # 离线模式：移除 packageManager 字段避免 Corepack 拦截，直接用提交的 yarn 二进制
-ENV NODE_OPTIONS=--dns-result-order=ipv4first
+ENV NODE_OPTIONS=--dns-result-order=ipv4first \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=Asia/Shanghai
 RUN sed -i '/"packageManager"/d' package.json \
     && node .yarn/releases/yarn-4.5.3.cjs install --immutable \
     && cp .yarn/releases/yarn-4.5.3.cjs /usr/local/bin/yarn \

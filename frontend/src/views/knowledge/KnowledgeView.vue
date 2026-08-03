@@ -233,17 +233,12 @@ async function onImportSubmit(): Promise<void> {
   }
   importSubmitting.value = true
   try {
-    const result = await importKnowledge(
+    await importKnowledge(
       importFile.value,
       importKnowledgeBaseId.value,
       importBusinessModule.value || undefined,
     )
-    message.success(
-      `导入完成: 成功 ${result.success} 条, 跳过 ${result.skipped} 条, 失败 ${result.failed} 条`,
-    )
-    if (result.errors.length > 0) {
-      console.warn('导入警告:', result.errors.slice(0, 5))
-    }
+    message.success('导入任务已提交，后台处理中')
     importVisible.value = false
     load(true)
   } catch (e: any) {

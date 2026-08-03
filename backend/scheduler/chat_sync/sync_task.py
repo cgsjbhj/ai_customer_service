@@ -16,12 +16,15 @@
 import os
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
+from app.models.file_record import FileRecord
 from app.repositories.chat_record import CollectionTrackerRepository
+from app.repositories.file_record_repository import FileRecordRepository
+from app.services.chat_image_service import ChatImageMeta, resolve_image_meta
 from scheduler.chat_sync.crypto import RSADecryptor
 from scheduler.chat_sync.decryptor import MessageDecryptor
 from scheduler.chat_sync.fetcher import ChatFetcher
@@ -173,9 +176,13 @@ async def daily_chat_sync() -> None:
 
         # ── 5. 持久化 ──
         if messages_by_date:
+            # 阶段A: 事务外解析 image 消息元数据 (DB 预检跨批去重 + 批内去重, 杜绝孤儿 COS 对象)
+            image_metas = await _resolve_image_metas(session, sdk, messages_by_date)
+
             date_counts = await persister.persist_by_date(
                 messages_by_date=messages_by_date,
                 last_seq=latest_seq,
+                image_metas=image_metas,
             )
 
             logger.info(f"采集完成: {len(date_counts)} 个日期, 共 {sum(date_counts.values())} 条消息")
@@ -196,6 +203,47 @@ async def daily_chat_sync() -> None:
     logger.info("=" * 60)
     logger.info("每日群聊记录采集任务结束")
     logger.info("=" * 60)
+
+
+async def _resolve_image_metas(
+    session: AsyncSession, sdk: SDKManager, messages_by_date: Dict[date, List[Dict[str, Any]]]
+) -> Dict[str, ChatImageMeta]:
+    """
+    事务外解析本批 image 消息元数据: DB 预检去重 + 批内去重 + 下载上传
+
+    先按本批所有 image md5 批量预检 DB (跨批去重), 命中则复用既有 file_record 跳过下载上传;
+    再逐条经 resolve_image_meta (批内同 md5 复用), 仅对确属新图调 download_and_upload。
+    杜绝重复图各自上传产生孤儿 COS 对象。
+
+    :param session: 数据库 session (只读预检, 不在此 commit)
+    :type session: AsyncSession
+    :param sdk: 已初始化的企微 C-SDK 管理器
+    :type sdk: SDKManager
+    :param messages_by_date: 按日期分组的消息
+    :type messages_by_date: Dict[date, List[Dict[str, Any]]]
+    :return: msgid → ChatImageMeta (供 persist_by_date 事务内登记)
+    :rtype: Dict[str, ChatImageMeta]
+    """
+    image_md5s: List[str] = list(
+        {
+            msg.get("md5sum")
+            for messages in messages_by_date.values()
+            for msg in messages
+            if msg.get("msgtype") == "image" and msg.get("md5sum")
+        }
+    )
+    existing_records: List[FileRecord] = await FileRecordRepository(session).find_existing_by_md5s(image_md5s)
+    existing_by_md5: Dict[str, FileRecord] = {fr.file_md5: fr for fr in existing_records}
+    uploaded_by_md5: Dict[str, ChatImageMeta] = {}
+    image_metas: Dict[str, ChatImageMeta] = {}
+    for messages in messages_by_date.values():
+        for msg in messages:
+            if msg.get("msgtype") != "image":
+                continue
+            meta: Optional[ChatImageMeta] = await resolve_image_meta(sdk, msg, existing_by_md5, uploaded_by_md5)
+            if meta is not None:
+                image_metas[msg.get("msgid", "")] = meta
+    return image_metas
 
 
 # ── 辅助函数 ─────────────────────────────────────────

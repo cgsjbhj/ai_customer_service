@@ -50,3 +50,7 @@ data:
   WEWORK_TIMEOUT: "30"
   WEWORK_TARGET_USERID: "maiyun"
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"
+
+  # ── COS (腾讯云对象存储) ──
+  COS_REGION: "ap-guangzhou"
+  COS_BUCKET: "ai-application-1251112841"

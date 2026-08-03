@@ -135,7 +135,16 @@ class Settings(BaseSettings):
 
     # ---- 文件上传 ----
     KNOWLEDGE_MAX_FILE_SIZE_MB: int = 10
-    KNOWLEDGE_UPLOAD_DIR: str = "uploads/knowledge"
+
+    # ---- COS (腾讯云对象存储) ----
+    COS_SECRET_ID: str = Field(...)  # 必填, 无默认值
+    COS_SECRET_KEY: str = Field(...)  # 必填, 无默认值
+    COS_REGION: str = Field(...)  # 必填, 无默认值
+    COS_BUCKET: str = Field(...)  # 必填, 无默认值
+
+    # ---- 文件资产兜底清理 (scheduler) ----
+    KNOWLEDGE_CLEANUP_INTERVAL_MINUTES: int = 5  # job 扫描间隔 (分钟)
+    KNOWLEDGE_CLEANUP_PENDING_TIMEOUT_MINUTES: int = 10  # pending_delete_at 超时阈值 (分钟)
 
     @property
     def FASTSTREAM_REDIS_URL(self) -> str:

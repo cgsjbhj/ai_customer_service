@@ -139,6 +139,8 @@ async def list_messages(
             sdkfileid=m.get("sdkfileid"),
             msgtime=_format_msgtime(m.get("msgtime", 0)),
             sender_type=m.get("sender_type", 0),
+            image_url=m.get("image_url"),
+            file_record_id=m.get("file_record_id"),
         )
         for m in (record.messages_json or [])
     ]

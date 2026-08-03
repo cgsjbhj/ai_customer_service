@@ -9,7 +9,6 @@
 import asyncio
 import importlib.util
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -82,18 +81,17 @@ def build_agent_task() -> bytes:
     )
 
 
-def build_knowledge_task(file_path: Path) -> bytes:
+def build_knowledge_task() -> bytes:
     """
-    构建有效知识导入 JSON 任务
-    :param file_path: 临时文件路径
-    :type file_path: Path
+    构建有效知识导入 JSON 任务 (cos_key + file_record_id 契约)
     :return: 知识导入任务字节串
     :rtype: bytes
     """
     return json.dumps(
         {
             "task_id": "task-1",
-            "file_path": str(file_path),
+            "cos_key": "ai-customer-service/knowledge/2026-08-03/knowledge.txt",
+            "file_record_id": 1,
             "file_name": "knowledge.txt",
             "uploader": "tester",
             "knowledge_base_id": "base-1",
@@ -316,73 +314,52 @@ async def test_conversation_persistence_database_failure_is_retried_without_comm
     database_context.session.commit.assert_not_awaited()
 
 
-async def test_knowledge_import_success_logs_result_and_removes_temporary_file(
-    tmp_path: Path,
-) -> None:
+async def test_knowledge_import_success_logs_result() -> None:
     """
-    验证知识导入成功后记录结果并清理临时文件
-    :param tmp_path: pytest 临时目录
-    :type tmp_path: Path
+    验证知识导入成功后记录结果并确认消息
     :return: None
     :rtype: None
     """
-    temporary_file = tmp_path / "knowledge.txt"
-    temporary_file.write_text("knowledge", encoding="utf-8")
     import_result = SimpleNamespace(total=2, success=1, skipped=1, errors=["重复内容"])
 
     with patch(
         "consumer.knowledge_import_consumer.execute_import",
         new=AsyncMock(return_value=import_result),
     ) as execute_import:
-        result = await KnowledgeImportConsumer().consume(build_knowledge_task(temporary_file))
+        result = await KnowledgeImportConsumer().consume(build_knowledge_task())
 
     assert result is ConsumerResult.SUCCESS
     execute_import.assert_awaited_once_with(
-        file_path=str(temporary_file),
+        cos_key="ai-customer-service/knowledge/2026-08-03/knowledge.txt",
+        file_record_id=1,
         file_name="knowledge.txt",
         uploader="tester",
         knowledge_base_id="base-1",
         business_module="售后",
     )
-    assert not temporary_file.exists()
 
 
-async def test_knowledge_import_failure_is_dropped_after_cleanup(
-    tmp_path: Path,
-) -> None:
+async def test_knowledge_import_generic_failure_is_retried() -> None:
     """
-    验证 execute_import 失败保持清理并终止当前消息的原行为
-    :param tmp_path: pytest 临时目录
-    :type tmp_path: Path
+    验证 execute_import 未分类异常默认按瞬时重试 (RETRY), 不确认消息
     :return: None
     :rtype: None
     """
-    temporary_file = tmp_path / "knowledge.txt"
-    temporary_file.write_text("knowledge", encoding="utf-8")
-
     with patch(
         "consumer.knowledge_import_consumer.execute_import",
         new=AsyncMock(side_effect=RuntimeError("import failed")),
     ):
-        result = await KnowledgeImportConsumer().consume(build_knowledge_task(temporary_file))
+        result = await KnowledgeImportConsumer().consume(build_knowledge_task())
 
-    assert result is ConsumerResult.DROP
-    assert not temporary_file.exists()
+    assert result is ConsumerResult.RETRY
 
 
-async def test_knowledge_import_cancellation_propagates_after_cleanup(
-    tmp_path: Path,
-) -> None:
+async def test_knowledge_import_cancellation_propagates() -> None:
     """
-    验证知识导入取消异常不会被吞掉且 finally 仍清理临时文件
-    :param tmp_path: pytest 临时目录
-    :type tmp_path: Path
+    验证知识导入取消异常不会被吞掉 (继续向上传播取消信号)
     :return: None
     :rtype: None
     """
-    temporary_file = tmp_path / "knowledge.txt"
-    temporary_file.write_text("knowledge", encoding="utf-8")
-
     with (
         patch(
             "consumer.knowledge_import_consumer.execute_import",
@@ -390,36 +367,4 @@ async def test_knowledge_import_cancellation_propagates_after_cleanup(
         ),
         pytest.raises(asyncio.CancelledError),
     ):
-        await KnowledgeImportConsumer().consume(build_knowledge_task(temporary_file))
-
-    assert not temporary_file.exists()
-
-
-async def test_knowledge_import_cleanup_failure_does_not_retry_successful_import(
-    tmp_path: Path,
-) -> None:
-    """
-    验证导入成功后的临时文件清理失败保持只记录日志并确认消息
-    :param tmp_path: pytest 临时目录
-    :type tmp_path: Path
-    :return: None
-    :rtype: None
-    """
-    temporary_file = tmp_path / "knowledge.txt"
-    temporary_file.write_text("knowledge", encoding="utf-8")
-    import_result = SimpleNamespace(total=1, success=1, skipped=0, errors=[])
-
-    with (
-        patch(
-            "consumer.knowledge_import_consumer.execute_import",
-            new=AsyncMock(return_value=import_result),
-        ),
-        patch(
-            "consumer.knowledge_import_consumer.os.remove",
-            side_effect=OSError("permission denied"),
-        ),
-    ):
-        result = await KnowledgeImportConsumer().consume(build_knowledge_task(temporary_file))
-
-    assert result is ConsumerResult.SUCCESS
-    assert temporary_file.exists()
+        await KnowledgeImportConsumer().consume(build_knowledge_task())

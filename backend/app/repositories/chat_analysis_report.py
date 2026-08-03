@@ -9,14 +9,21 @@
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.base import BaseRepository
 
 # 时长分桶固定顺序
-BUCKET_ORDER: Tuple[str, ...] = ("under_1", "1_5", "5_15", "15_30", "over_30", "unanswered")
+BUCKET_ORDER: Tuple[str, ...] = (
+    "under_1",
+    "1_5",
+    "5_15",
+    "15_30",
+    "over_30",
+    "unanswered",
+)
 DEFAULT_TOP_N = 10
 
 
@@ -43,8 +50,14 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         """返回含成功报告的 (日期, 时段) 列表，按日期倒序、时段正序。"""
         result = await self.db.execute(
             select(ChatAnalysisReport.report_date, ChatAnalysisReport.time_slot)
-            .where(ChatAnalysisReport.is_deleted == 0, ChatAnalysisReport.status == "succeeded")
-            .order_by(ChatAnalysisReport.report_date.desc(), ChatAnalysisReport.time_slot.asc())
+            .where(
+                ChatAnalysisReport.is_deleted == 0,
+                ChatAnalysisReport.status == "succeeded",
+            )
+            .order_by(
+                ChatAnalysisReport.report_date.desc(),
+                ChatAnalysisReport.time_slot.asc(),
+            )
         )
         return [(row[0], row[1]) for row in result.all()]
 
@@ -163,40 +176,105 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
             "buckets": bucket_counts,
         }
 
-    async def aggregate_staff_timeliness(self, report_date: date, time_slot: str) -> List[Dict[str, Any]]:
-        """聚合员工时效分布。"""
+    async def aggregate_staff_timeliness(self, report_date: date, time_slot: str) -> Dict[str, Any]:
+        """聚合员工时效及未归属事件的覆盖摘要。"""
+        base = self._slot_conds(report_date, time_slot)
+        assigned_condition = ChatAnalysisReplyEvent.staff_id.is_not(None)
+        unmatched_condition = and_(
+            ChatAnalysisReplyEvent.staff_id.is_(None),
+            ChatAnalysisReplyEvent.responder_type == 2,
+        )
+        bot_condition = and_(
+            ChatAnalysisReplyEvent.staff_id.is_(None),
+            ChatAnalysisReplyEvent.responder_type == 1,
+        )
+        coverage_row = (
+            await self.db.execute(
+                select(
+                    func.count(),
+                    func.count(case((assigned_condition, 1))),
+                    func.count(case((unmatched_condition, 1))),
+                    func.count(case((bot_condition, 1))),
+                    func.count(
+                        case(
+                            (
+                                and_(
+                                    ChatAnalysisReplyEvent.staff_id.is_(None),
+                                    ChatAnalysisReplyEvent.responder_type.is_(None),
+                                ),
+                                1,
+                            )
+                        )
+                    ),
+                ).where(*base)
+            )
+        ).one()
+        coverage = {
+            "total_event_count": int(coverage_row[0]),
+            "assigned_staff_event_count": int(coverage_row[1]),
+            "unmatched_staff_event_count": int(coverage_row[2]),
+            "bot_event_count": int(coverage_row[3]),
+            "unanswered_event_count": int(coverage_row[4]),
+        }
         rows = (
             await self.db.execute(
                 select(
                     ChatAnalysisReplyEvent.staff_id,
                     ChatAnalysisReplyEvent.staff_name,
                     ChatAnalysisReplyEvent.department_id,
+                    ChatAnalysisReplyEvent.responder_wx_user_id,
                     ChatAnalysisReplyEvent.bucket,
                     func.count(),
                 )
-                .where(*self._slot_conds(report_date, time_slot), ChatAnalysisReplyEvent.staff_id.is_not(None))
+                .where(
+                    *base,
+                    assigned_condition | (ChatAnalysisReplyEvent.responder_type == 2),
+                )
                 .group_by(
                     ChatAnalysisReplyEvent.staff_id,
                     ChatAnalysisReplyEvent.staff_name,
                     ChatAnalysisReplyEvent.department_id,
+                    ChatAnalysisReplyEvent.responder_wx_user_id,
                     ChatAnalysisReplyEvent.bucket,
                 )
             )
         ).all()
-        grouped: Dict[Tuple[Optional[int], Optional[int]], Dict[str, Any]] = {}
-        for staff_id, staff_name, department_id, bucket, cnt in rows:
-            key = (staff_id, department_id)
-            entry = grouped.setdefault(
-                key,
-                {
-                    "staff_id": staff_id,
-                    "staff_name": staff_name,
-                    "department_id": department_id,
-                    "buckets": {name: 0 for name in BUCKET_ORDER},
-                },
-            )
-            entry["buckets"][bucket] = int(cnt)
-        return list(grouped.values())
+        assigned: Dict[Tuple[int, Optional[int]], Dict[str, Any]] = {}
+        unmatched: Dict[Optional[str], Dict[str, Any]] = {}
+        for (
+            staff_id,
+            staff_name,
+            department_id,
+            responder_wx_user_id,
+            bucket,
+            count,
+        ) in rows:
+            if staff_id is not None:
+                entry = assigned.setdefault(
+                    (staff_id, department_id),
+                    {
+                        "staff_id": staff_id,
+                        "staff_name": staff_name,
+                        "department_id": department_id,
+                        "buckets": {name: 0 for name in BUCKET_ORDER},
+                    },
+                )
+            else:
+                entry = unmatched.setdefault(
+                    responder_wx_user_id,
+                    {
+                        "staff_id": None,
+                        "staff_name": None,
+                        "responder_wx_user_id": responder_wx_user_id,
+                        "buckets": {name: 0 for name in BUCKET_ORDER},
+                    },
+                )
+            entry["buckets"][bucket] = int(count)
+        return {
+            "coverage": coverage,
+            "staffs": list(assigned.values()),
+            "unmatched_responders": list(unmatched.values()),
+        }
 
     async def aggregate_customer_volume(
         self, report_date: date, time_slot: str, top_n: int = DEFAULT_TOP_N
@@ -230,7 +308,10 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
     ) -> Tuple[List[ChatAnalysisReplyEvent], int]:
         """列出超 15 分钟会话事件，支持分页与桶过滤。"""
         buckets = bucket_filter or ["15_30", "over_30", "unanswered"]
-        conditions = [*self._slot_conds(report_date, time_slot), ChatAnalysisReplyEvent.bucket.in_(buckets)]
+        conditions = [
+            *self._slot_conds(report_date, time_slot),
+            ChatAnalysisReplyEvent.bucket.in_(buckets),
+        ]
         total = (
             await self.db.execute(select(func.count()).select_from(ChatAnalysisReplyEvent).where(*conditions))
         ).scalar() or 0

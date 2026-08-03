@@ -58,7 +58,11 @@ class RoomRepository(BaseRepository[Room]):
         return list(result.scalars().all()), total
 
     async def set_owner(
-        self, roomid: str, owner_staff_id: Optional[int], owner_wx_user_id: Optional[str], owner_name: Optional[str]
+        self,
+        roomid: str,
+        owner_staff_id: Optional[int],
+        owner_wx_user_id: Optional[str],
+        owner_name: Optional[str],
     ) -> Optional[Room]:
         """设置/更新群负责人（快照三字段一起写）。None 表示清除负责人。"""
         room = await self.get_by_roomid(roomid)

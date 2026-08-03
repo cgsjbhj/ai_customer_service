@@ -21,7 +21,7 @@ def get_llm() -> Any:
     :rtype: Any
     """
     logger.info(
-        "初始化 LLM 客户端: model=%s, base_url=%s",
+        "初始化 LLM 客户端: model={}, base_url={}",
         settings.LLM_MODEL,
         settings.LLM_BASE_URL,
     )

@@ -81,7 +81,16 @@ def main() -> None:
     default_date = datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)
     report_date = date.fromisoformat(args.report_date) if args.report_date else default_date
     slots = [args.time_slot] if args.time_slot else None
-    outcomes = asyncio.run(run(report_date, slots, args.skip_llm, args.max_rooms, not args.no_markdown, args.clear))
+    outcomes = asyncio.run(
+        run(
+            report_date,
+            slots,
+            args.skip_llm,
+            args.max_rooms,
+            not args.no_markdown,
+            args.clear,
+        )
+    )
     # 任一时段非失败即视为退出码 0
     raise SystemExit(0 if any(v in ("succeeded", "skipped") for v in outcomes.values()) else 1)
 

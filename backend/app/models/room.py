@@ -34,7 +34,11 @@ class Room(Base):
     roomid: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, comment="企微群聊 ID（唯一）")
     room_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="群名")
     owner_staff_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("staffs.id", ondelete="SET NULL"), nullable=True, index=True, comment="负责人员工 ID"
+        Integer,
+        ForeignKey("staffs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="负责人员工 ID",
     )
     owner_wx_user_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="负责人企微 userid 快照")
     owner_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="负责人姓名快照")

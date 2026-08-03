@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.schemas.common import ApiResponse, success
-from app.schemas.room import RoomBindOwnerRequest, RoomListRequest, RoomListResponse, RoomPublic
+from app.schemas.room import (
+    RoomBindOwnerRequest,
+    RoomListRequest,
+    RoomListResponse,
+    RoomPublic,
+)
 from app.services import room_service
 
 router = APIRouter(tags=["rooms"])

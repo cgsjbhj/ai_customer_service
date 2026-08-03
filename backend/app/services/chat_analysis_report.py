@@ -8,8 +8,10 @@
 
 import hashlib
 import json
+import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from time import monotonic
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -40,6 +42,7 @@ from app.agents.chat_analysis_report.schemas import (
     ServiceQualityResult,
 )
 from app.agents.llm import get_llm
+from app.core.config import settings
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.chat_analysis_report import ChatAnalysisReportRepository, DEFAULT_TOP_N
 from app.repositories.chat_record import ChatRecordRepository
@@ -84,6 +87,8 @@ class ChatAnalysisReportService:
         self.db = db
         self.repository = ChatAnalysisReportRepository(db)
         self.pairing = ReplyPairingService()
+        self._report_date: Optional[date] = None
+        self._time_slot: Optional[str] = None
 
     # ---------------- 源数据 ----------------
 
@@ -181,6 +186,20 @@ class ChatAnalysisReportService:
             chunks.append(current)
         return chunks
 
+    @staticmethod
+    def _deterministic_ending_msgids(groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> Set[str]:
+        """返回精确命中收尾话术的客户消息 ID。"""
+        excluded: Set[str] = set()
+        ending_texts = set(settings.CHAT_ANALYSIS_ENDING_MESSAGE_TEXTS)
+        for _, _, messages in groups:
+            for message in messages:
+                if int(message.get("sender_type") or 0) != 3:
+                    continue
+                content = unicodedata.normalize("NFKC", str(message.get("content") or "")).strip().rstrip("。！!~～")
+                if content in ending_texts:
+                    excluded.add(message["msgid"])
+        return excluded
+
     # ---------------- 0. 消息意图分类（收尾话术过滤）----------------
 
     def _format_customer_messages_for_intent(
@@ -220,10 +239,12 @@ class ChatAnalysisReportService:
             for item in result.items:
                 if item.msgid in valid and item.intent in ("acknowledgment", "noise"):
                     exclude.add(item.msgid)
-            logger.info("意图分类完成：排除 %s 条收尾/噪声消息（共 %s 条客户消息）", len(exclude), len(valid))
+            logger.info("意图分类完成：排除 {} 条收尾/噪声消息（共 {} 条客户消息）", len(exclude), len(valid))
             return exclude
         except Exception as exc:
-            logger.warning("意图分类失败，跳过过滤: error=%s", type(exc).__name__)
+            logger.opt(exception=True).warning(
+                "意图分类失败，跳过过滤: error_type={} error={}", type(exc).__name__, str(exc)
+            )
             return set()
 
     # ---------------- 1-6 六维分析 ----------------
@@ -247,7 +268,9 @@ class ChatAnalysisReportService:
                 demands_all.extend(self._filter_evidence(r.demands, valid))
                 top_qs_all.extend(self._filter_evidence(r.top_questions, valid))
             except Exception as exc:
-                logger.warning("诉求内容分析分块失败: error=%s", type(exc).__name__)
+                logger.opt(exception=True).warning(
+                    "诉求内容分析分块失败: error_type={} error={}", type(exc).__name__, str(exc)
+                )
         # 跨块合并主题
         if len(chunks) > 1:
             topics_all = await self._consolidate_topics([[t] for t in topics_all], all_valid)
@@ -267,7 +290,9 @@ class ChatAnalysisReportService:
             r = await self._invoke_json(SYSTEM_PROMPT, f"{CONSOLIDATION_PROMPT}\n\n{payload}", DemandAnalysisResult)
             return self._filter_evidence(r.topics, all_valid_ids)
         except Exception as exc:
-            logger.warning("主题合并失败，退化为去重拼接: error=%s", type(exc).__name__)
+            logger.opt(exception=True).warning(
+                "主题合并失败，退化为去重拼接: error_type={} error={}", type(exc).__name__, str(exc)
+            )
             merged: Dict[str, DemandTopic] = {}
             for t in flat:
                 if t.topic in merged:
@@ -327,7 +352,9 @@ class ChatAnalysisReportService:
                 )
                 collected.extend(r.items)
             except Exception as exc:
-                logger.warning("客户分层分析分块失败: error=%s", type(exc).__name__)
+                logger.opt(exception=True).warning(
+                    "客户分层分析分块失败: error_type={} error={}", type(exc).__name__, str(exc)
+                )
         # 同一 customer_wx_user_id 取首次出现的标签
         seen: Dict[str, CustomerSegment] = {}
         for seg in collected:
@@ -350,17 +377,48 @@ class ChatAnalysisReportService:
         merged_items: List[Any] = []
         base: Any = None
         all_valid: set = set()
-        for chunk in chunks:
+        for chunk_index, chunk in enumerate(chunks, start=1):
             transcript, valid = self._format_multi_group_transcript(chunk)
             all_valid |= valid
+            started_at = monotonic()
+            logger.info(
+                "LLM 分块开始 date={} slot={} dimension={} chunk={}/{} input_chars={}",
+                self._report_date,
+                self._time_slot,
+                model.__name__,
+                chunk_index,
+                len(chunks),
+                len(transcript),
+            )
             try:
                 r = await self._invoke_json(SYSTEM_PROMPT, f"{prompt}\n\n{transcript}", model)
+                logger.info(
+                    "LLM 分块完成 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f}",
+                    self._report_date,
+                    self._time_slot,
+                    model.__name__,
+                    chunk_index,
+                    len(chunks),
+                    len(transcript),
+                    monotonic() - started_at,
+                )
                 if base is None:
                     base = r
                 # 合并 list_field
                 merged_items.extend(getattr(r, list_field) or [])
             except Exception as exc:
-                logger.warning("%s 分块分析失败: error=%s", model.__name__, type(exc).__name__)
+                logger.opt(exception=True).warning(
+                    "LLM 分块失败 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f} error_type={} error={}",
+                    self._report_date,
+                    self._time_slot,
+                    model.__name__,
+                    chunk_index,
+                    len(chunks),
+                    len(transcript),
+                    monotonic() - started_at,
+                    type(exc).__name__,
+                    str(exc),
+                )
         if base is None:
             return model()
         merged_items = self._filter_evidence(merged_items, all_valid)
@@ -449,9 +507,10 @@ class ChatAnalysisReportService:
             msgid2sender = {m["msgid"]: m for m in msgs}
             for pe in pair_events:
                 responder_staff = None
+                responder_wx_user_id = None
                 if pe.responder_type == 2 and pe.reply_msgid:
-                    reply_uid = (msgid2sender.get(pe.reply_msgid) or {}).get("from_user")
-                    responder_staff = staff_map.get(reply_uid) if reply_uid else None
+                    responder_wx_user_id = (msgid2sender.get(pe.reply_msgid) or {}).get("from_user")
+                    responder_staff = staff_map.get(responder_wx_user_id) if responder_wx_user_id else None
                 customer = customer_map.get(pe.customer_wx_user_id)
                 department_id = getattr(responder_staff, "department_id", None) if responder_staff else None
                 events.append(
@@ -471,6 +530,7 @@ class ChatAnalysisReportService:
                         responder_type=pe.responder_type,
                         staff_id=getattr(responder_staff, "id", None),
                         staff_name=getattr(responder_staff, "name", None),
+                        responder_wx_user_id=responder_wx_user_id,
                         department_id=department_id,
                         bucket=pe.bucket,
                     )
@@ -512,6 +572,10 @@ class ChatAnalysisReportService:
         :return: succeeded / skipped / failed
         :rtype: str
         """
+        started_at = monotonic()
+        self._report_date = report_date
+        self._time_slot = time_slot
+        logger.info("聊天分析报告时段开始 date={} slot={}", report_date, time_slot)
         slot_start_ms, slot_end_ms = self._slot_window_ms(report_date, time_slot)
         scan_start = datetime.fromtimestamp(slot_start_ms / 1000, tz=CST)
         scan_end = datetime.fromtimestamp(slot_end_ms / 1000, tz=CST)
@@ -525,8 +589,22 @@ class ChatAnalysisReportService:
 
         existing = await self.repository.get_by_date_and_slot(report_date, time_slot)
         if existing and existing.status == "succeeded" and existing.source_fingerprint == fingerprint:
+            logger.info(
+                "聊天分析报告时段完成 date={} slot={} result=skipped rooms={} events=0 elapsed_seconds={:.3f}",
+                report_date,
+                time_slot,
+                len(groups_raw),
+                monotonic() - started_at,
+            )
             return "skipped"
         if existing and existing.source_fingerprint == fingerprint and existing.retry_count >= MAX_RETRY_COUNT:
+            logger.info(
+                "聊天分析报告时段完成 date={} slot={} result=skipped rooms={} events=0 elapsed_seconds={:.3f}",
+                report_date,
+                time_slot,
+                len(groups_raw),
+                monotonic() - started_at,
+            )
             return "skipped"
 
         if existing is None:
@@ -554,15 +632,20 @@ class ChatAnalysisReportService:
         last_error: Optional[str] = None
         try:
             # 0. 意图分类（过滤收尾话术）——skip_llm 时跳过
-            exclude_msgids: Set[str] = set()
-            intent_summary: Dict[str, Any] = {"excluded_msgids": [], "excluded_count": 0}
+            exclude_msgids: Set[str] = self._deterministic_ending_msgids(groups_raw)
+            intent_summary: Dict[str, Any] = {
+                "excluded_msgids": list(exclude_msgids),
+                "excluded_count": len(exclude_msgids),
+            }
             if not skip_llm:
                 try:
-                    exclude_msgids = await self._classify_message_intents(groups_raw)
+                    exclude_msgids |= await self._classify_message_intents(groups_raw)
                     intent_summary = {"excluded_msgids": list(exclude_msgids), "excluded_count": len(exclude_msgids)}
                 except Exception as exc:
                     last_error = type(exc).__name__[:200]
-                    logger.warning("意图分类异常: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "意图分类异常: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
 
             # 0.1 加载群负责人（绑定的群只考核负责人回复）
             roomids = [r.roomid for r in records]
@@ -591,55 +674,73 @@ class ChatAnalysisReportService:
             risk_result = RiskAnalysisResult()
             segmentation_result = CustomerSegmentationResult()
             if skip_llm:
-                logger.info("已跳过 LLM 分析（skip_llm=True）slot=%s", time_slot)
+                logger.info("已跳过 LLM 分析（skip_llm=True）slot={}", time_slot)
             else:
                 groups_for_llm = groups_raw
                 if max_llm_rooms is not None:
                     groups_for_llm = sorted(groups_raw, key=lambda g: len(g[2]), reverse=True)[:max_llm_rooms]
-                    logger.info("LLM 分析限定为消息最多的 %s 个群（共 %s 群）", len(groups_for_llm), len(groups_raw))
+                    logger.info("LLM 分析限定为消息最多的 {} 个群（共 {} 群）", len(groups_for_llm), len(groups_raw))
                 try:
                     demand_result = await self._analyze_demand(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("诉求内容分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "诉求内容分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
                 try:
                     sentiment_result = await self._analyze_sentiment(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("情绪分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "情绪分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
                 try:
                     service_result = await self._analyze_service_quality(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("服务效果分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "服务效果分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
                 try:
                     product_result = await self._analyze_product_issues(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("产品问题分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "产品问题分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
                 try:
                     risk_result = await self._analyze_risk(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("社群风险分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "社群风险分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
                 try:
                     segmentation_result = await self._analyze_segmentation(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
-                    logger.warning("客户分层分析失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "客户分层分析失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
 
             # 4. KPI / 员工时效 / 客户咨询量从事件表 SQL 聚合（按 time_slot 过滤）
             overview = await self.repository.aggregate_overview(report_date, time_slot)
             staff_timeliness = await self.repository.aggregate_staff_timeliness(report_date, time_slot)
             customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
 
-            dept_ids = {s["department_id"] for s in staff_timeliness if s["department_id"] is not None}
+            staffs = staff_timeliness["staffs"]
+            dept_ids = {staff["department_id"] for staff in staffs if staff["department_id"] is not None}
             dept_name_map = await self._map_department_names(list(dept_ids))
-            staff_snapshot = self._group_staff_by_department(staff_timeliness, dept_name_map)
+            departments, unassigned_department_staffs = self._group_staff_by_department(staffs, dept_name_map)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
-            report.staff_snapshot_json = {"departments": staff_snapshot}
+            report.staff_snapshot_json = {
+                "coverage": staff_timeliness["coverage"],
+                "departments": departments,
+                "unassigned_department_staffs": unassigned_department_staffs,
+                "unmatched_responders": staff_timeliness["unmatched_responders"],
+            }
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
@@ -689,15 +790,18 @@ class ChatAnalysisReportService:
                         timeout_total=timeout_total,
                     )
                 except Exception as exc:
-                    logger.warning("Markdown 生成失败: error=%s", type(exc).__name__)
+                    logger.opt(exception=True).warning(
+                        "Markdown 生成失败: error_type={} error={}", type(exc).__name__, str(exc)
+                    )
             await self.db.commit()
             logger.info(
-                "聊天分析报告生成成功 date=%s slot=%s rooms=%s events=%s excluded=%s",
+                "聊天分析报告时段完成 date={} slot={} result=succeeded rooms={} events={} excluded={} elapsed_seconds={:.3f}",
                 report_date,
                 time_slot,
                 len(groups_raw),
                 len(events),
                 len(exclude_msgids),
+                monotonic() - started_at,
             )
             return "succeeded"
         except Exception as exc:
@@ -708,7 +812,15 @@ class ChatAnalysisReportService:
                 report.retry_count += 1
                 report.last_error = type(exc).__name__[:200]
                 await self.db.commit()
-            logger.warning("聊天分析报告生成失败 date=%s slot=%s error=%s", report_date, time_slot, type(exc).__name__)
+            logger.opt(exception=True).warning(
+                "聊天分析报告时段完成 date={} slot={} result=failed rooms={} elapsed_seconds={:.3f} error_type={} error={}",
+                report_date,
+                time_slot,
+                len(groups_raw),
+                monotonic() - started_at,
+                type(exc).__name__,
+                str(exc),
+            )
             return "failed"
 
     async def process_date(
@@ -730,7 +842,7 @@ class ChatAnalysisReportService:
         if clear_existing:
             cleared = await self.repository.clear_by_date(report_date)
             await self.db.commit()
-            logger.info("已清空 %s 旧报告 %s 份（含事件），即将重生成", report_date, cleared)
+            logger.info("已清空 {} 旧报告 {} 份（含事件），即将重生成", report_date, cleared)
         slots = time_slots or list(TIME_SLOTS.keys())
         results: Dict[str, str] = {}
         for slot in slots:
@@ -750,27 +862,33 @@ class ChatAnalysisReportService:
     @staticmethod
     def _group_staff_by_department(
         staff_timeliness: List[Dict[str, Any]], dept_name_map: Dict[int, str]
-    ) -> List[Dict[str, Any]]:
-        """按 department_id 分组员工时效，附部门名。"""
-        grouped: Dict[Optional[int], Dict[str, Any]] = {}
-        for s in staff_timeliness:
-            dept_id = s["department_id"]
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """按部门分组已归属员工，并单列未分配部门员工。"""
+        grouped: Dict[int, Dict[str, Any]] = {}
+        unassigned_department_staffs: List[Dict[str, Any]] = []
+        for staff in staff_timeliness:
+            department_id = staff["department_id"]
+            item = {
+                "staff_id": staff["staff_id"],
+                "staff_name": staff["staff_name"],
+                "buckets": staff["buckets"],
+            }
+            if department_id is None:
+                unassigned_department_staffs.append(item)
+                continue
             entry = grouped.setdefault(
-                dept_id,
+                department_id,
                 {
-                    "department_id": dept_id,
-                    "department_name": dept_name_map.get(dept_id, ""),
+                    "department_id": department_id,
+                    "department_name": dept_name_map.get(department_id, ""),
                     "staffs": [],
                 },
             )
-            entry["staffs"].append(
-                {
-                    "staff_id": s["staff_id"],
-                    "staff_name": s["staff_name"],
-                    "buckets": s["buckets"],
-                }
-            )
-        return sorted(grouped.values(), key=lambda d: (d["department_id"] is None, d["department_id"] or 0))
+            entry["staffs"].append(item)
+        return (
+            sorted(grouped.values(), key=lambda department: department["department_id"]),
+            unassigned_department_staffs,
+        )
 
     # ---------------- Markdown 生成 ----------------
 

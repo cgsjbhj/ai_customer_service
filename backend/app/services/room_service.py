@@ -20,7 +20,11 @@ from app.schemas.room import RoomBindOwnerRequest
 
 
 def _room_not_found() -> AppException:
-    return AppException(code=ErrorCode.NOT_FOUND, message="群不存在", status_code=status.HTTP_404_NOT_FOUND)
+    return AppException(
+        code=ErrorCode.NOT_FOUND,
+        message="群不存在",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
 
 
 async def list_rooms(
@@ -47,7 +51,9 @@ async def bind_owner(db: AsyncSession, req: RoomBindOwnerRequest) -> Room:
         staff = await StaffRepository(db).get_by_id(req.owner_staff_id)
         if staff is None:
             raise AppException(
-                code=ErrorCode.INVALID_REQUEST, message="员工不存在", status_code=status.HTTP_400_BAD_REQUEST
+                code=ErrorCode.INVALID_REQUEST,
+                message="员工不存在",
+                status_code=status.HTTP_400_BAD_REQUEST,
             )
         owner_wx_user_id = staff.wx_user_id
         owner_name = staff.name

@@ -74,13 +74,28 @@ async def main() -> None:
         assert r1.get("code") == 0, f"Q1 reply 失败: {r1}"
 
         # Q2: 回忆上文 (修复前 generate_node else 硬分支强制转人工 -> 回答"暂未收录")
-        await send_msg(ws, {"type": "message", "content": "我刚刚问了什么问题", "msg_id": "m2", "v": 1})
+        await send_msg(
+            ws,
+            {
+                "type": "message",
+                "content": "我刚刚问了什么问题",
+                "msg_id": "m2",
+                "v": 1,
+            },
+        )
         r2 = await recv_env(ws)
         a2 = (r2.get("data") or {}).get("answer", "")
         print(f"[Q2] 我刚刚问了什么问题\n[A2] {a2}")
         assert r2.get("code") == 0, f"Q2 reply 失败: {r2}"
 
-        punt_phrases = ["暂未收录", "转接人工", "转人工", "无法回答", "暂时无法回答", "未收录该问题"]
+        punt_phrases = [
+            "暂未收录",
+            "转接人工",
+            "转人工",
+            "无法回答",
+            "暂时无法回答",
+            "未收录该问题",
+        ]
         hit_recall = "红冲" in a2
         no_punt = not any(p in a2 for p in punt_phrases)
         print(f"[verify] 回忆命中'红冲'={hit_recall} 未踢皮球={no_punt}")

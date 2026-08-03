@@ -75,6 +75,17 @@ class Settings(BaseSettings):
     LLM_MODEL: str = "gpt-4o-mini"
     # 单次 LLM 请求超时 (秒): 避免 API hang 时永久阻塞单线程消费者 worker (AgentTask max_workers)
     LLM_REQUEST_TIMEOUT: int = 30
+    # 聊天分析中不需要回复的客户收尾消息（JSON 数组，可通过 .env.{APP_ENV} 覆盖）
+    CHAT_ANALYSIS_ENDING_MESSAGE_TEXTS: List[str] = [
+        "好的",
+        "找到了",
+        "好嘞",
+        "收到",
+        "好了",
+        "可以了",
+        "谢谢",
+        "哦",
+    ]
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]

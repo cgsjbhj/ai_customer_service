@@ -156,7 +156,10 @@ const overviewBucketRows = computed(() => {
 
 // ── 员工时效表格列 ────────────────────────────────────
 const staffTimelinessColumns = computed<DataTableColumns<any>>(() => [
-  { title: '员工', key: 'staff_name', width: 120, render: (r) => r.staff_name ?? '-' },
+  {
+    title: '员工 / 回复人', key: 'staff_name', width: 160,
+    render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-',
+  },
   ...bucketOrder.map((k) => ({
     title: bucketMeta[k].label, key: k, width: 90,
     render: (r: any) => String((r.buckets as BucketCounts)[k] || 0),
@@ -312,8 +315,50 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 二、行为数据 -->
-      <n-card title="二、行为数据" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 二、员工时效 -->
+      <n-card title="二、员工时效分布（按部门）" :bordered="false" class="section-card" :loading="loadingDetail">
+        <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
+        <template v-else>
+          <n-grid :cols="5" :x-gap="16" :y-gap="12" responsive="screen" class="coverage-grid">
+            <n-grid-item><n-statistic label="事件总数" :value="staffTimeliness.coverage.total_event_count" /></n-grid-item>
+            <n-grid-item><n-statistic label="已归属员工" :value="staffTimeliness.coverage.assigned_staff_event_count" /></n-grid-item>
+            <n-grid-item><n-statistic label="未匹配人工回复" :value="staffTimeliness.coverage.unmatched_staff_event_count" /></n-grid-item>
+            <n-grid-item><n-statistic label="机器人回复" :value="staffTimeliness.coverage.bot_event_count" /></n-grid-item>
+            <n-grid-item><n-statistic label="未回复" :value="staffTimeliness.coverage.unanswered_event_count" /></n-grid-item>
+          </n-grid>
+          <div class="coverage-note">机器人回复和未回复仅用于覆盖对账，不归属员工。</div>
+          <template v-if="staffTimeliness.departments.length || staffTimeliness.unassigned_department_staffs.length || staffTimeliness.unmatched_responders.length">
+            <div v-for="dept in staffTimeliness.departments" :key="dept.department_id" class="dept-group">
+              <div class="dept-title">{{ dept.department_name || '未命名部门' }}</div>
+              <n-data-table
+                :columns="staffTimelinessColumns"
+                :data="dept.staffs"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+            </div>
+            <div v-if="staffTimeliness.unassigned_department_staffs.length" class="dept-group">
+              <div class="dept-title">未分配部门员工</div>
+              <n-data-table
+                :columns="staffTimelinessColumns"
+                :data="staffTimeliness.unassigned_department_staffs"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+            </div>
+            <div v-if="staffTimeliness.unmatched_responders.length" class="dept-group">
+              <div class="dept-title">未匹配回复人（待维护员工主数据）</div>
+              <n-data-table
+                :columns="staffTimelinessColumns"
+                :data="staffTimeliness.unmatched_responders"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+            </div>
+          </template>
+          <n-empty v-else description="当前时段没有已归属员工回复；请结合上方机器人、未回复及未匹配人工回复数量核对。" />
+        </template>
+      </n-card>
+
+      <!-- 三、行为数据 -->
+      <n-card title="三、行为数据" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!behavior" description="暂无数据" />
         <template v-else>
           <n-grid :cols="4" :x-gap="16" :y-gap="16" responsive="screen">
@@ -331,8 +376,8 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 三、诉求内容 -->
-      <n-card title="三、诉求内容分析" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 四、诉求内容 -->
+      <n-card title="四、诉求内容分析" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!demand || (!demand.topics?.length && !demand.demands?.length)" description="暂无数据" />
         <template v-else>
           <div v-if="demand.topics?.length" class="sub-title">主题分布</div>
@@ -358,8 +403,8 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 四、客户情绪 -->
-      <n-card title="四、客户情绪分析" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 五、客户情绪 -->
+      <n-card title="五、客户情绪分析" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!sentiment" description="暂无数据" />
         <template v-else>
           <n-space :size="24" style="margin-bottom: 12px">
@@ -385,8 +430,8 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 五、服务效果 -->
-      <n-card title="五、服务效果分析" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 六、服务效果 -->
+      <n-card title="六、服务效果分析" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!serviceQuality" description="暂无数据" />
         <template v-else>
           <n-grid :cols="3" :x-gap="16" :y-gap="16" responsive="screen">
@@ -421,8 +466,8 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 六、产品/活动问题 -->
-      <n-card title="六、产品 / 活动问题" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 七、产品/活动问题 -->
+      <n-card title="七、产品 / 活动问题" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!productIssues || !productIssues.items?.length" description="暂无数据" />
         <n-data-table
           v-else
@@ -437,8 +482,8 @@ onMounted(() => {
         />
       </n-card>
 
-      <!-- 七、社群风险 -->
-      <n-card title="七、社群风险" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 八、社群风险 -->
+      <n-card title="八、社群风险" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!risk" description="暂无数据" />
         <template v-else>
           <div v-if="risk.group_atmosphere" class="atmosphere">群氛围：{{ risk.group_atmosphere }}</div>
@@ -456,8 +501,8 @@ onMounted(() => {
         </template>
       </n-card>
 
-      <!-- 八、客户分层画像 -->
-      <n-card title="八、客户分层画像" :bordered="false" class="section-card" :loading="loadingDetail">
+      <!-- 九、客户分层画像 -->
+      <n-card title="九、客户分层画像" :bordered="false" class="section-card" :loading="loadingDetail">
         <n-empty v-if="!segmentation || !segmentation.items?.length" description="暂无数据" />
         <n-data-table
           v-else
@@ -470,21 +515,6 @@ onMounted(() => {
           :data="segmentation.items"
           :bordered="false" :single-line="false" :pagination="{ pageSize: 15 }" size="small"
         />
-      </n-card>
-
-      <!-- 九、员工时效 -->
-      <n-card title="九、员工时效分布（按部门）" :bordered="false" class="section-card" :loading="loadingDetail">
-        <n-empty v-if="!staffTimeliness || !staffTimeliness.departments?.length" description="暂无员工时效数据（请先在员工管理页配置员工及部门）" />
-        <template v-else>
-          <div v-for="dept in staffTimeliness.departments" :key="dept.department_id ?? 'unknown'" class="dept-group">
-            <div class="dept-title">{{ dept.department_name || '未分组部门' }}</div>
-            <n-data-table
-              :columns="staffTimelinessColumns"
-              :data="dept.staffs"
-              :bordered="false" :single-line="false" :pagination="false" size="small"
-            />
-          </div>
-        </template>
       </n-card>
 
       <!-- 十、客户咨询量 TOP -->
@@ -553,6 +583,8 @@ onMounted(() => {
 .dept-group { margin-bottom: 20px; }
 .dept-group:last-child { margin-bottom: 0; }
 .dept-title { font-size: 14px; font-weight: 600; color: #2d8cf0; margin-bottom: 8px; padding-left: 8px; border-left: 3px solid #2d8cf0; }
+.coverage-grid { margin-bottom: 12px; }
+.coverage-note { margin-bottom: 16px; color: #6b7280; font-size: 13px; }
 
 .atmosphere { font-size: 14px; color: #1f2937; margin-bottom: 12px; padding: 8px 12px; background: #fff7e6; border-radius: 4px; }
 .muted { color: #9ca3af; font-size: 13px; }

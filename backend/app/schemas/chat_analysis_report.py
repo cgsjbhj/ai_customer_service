@@ -6,7 +6,7 @@
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告查询 API 的请求/响应契约
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import Field
 
@@ -28,6 +28,53 @@ class StaffTimelinessRequest(ReportDateRequest):
     """员工时效请求。"""
 
     department_id: Optional[int] = Field(default=None, description="按部门过滤")
+
+
+class StaffTimelinessBuckets(CSTBaseModel):
+    """员工时效固定分桶。"""
+
+    under_1: int = 0
+    one_to_five: int = Field(default=0, alias="1_5")
+    five_to_fifteen: int = Field(default=0, alias="5_15")
+    fifteen_to_thirty: int = Field(default=0, alias="15_30")
+    over_30: int = 0
+    unanswered: int = 0
+
+
+class StaffTimelinessItem(CSTBaseModel):
+    """员工或未匹配回复人的时效分桶。"""
+
+    staff_id: Optional[int] = None
+    staff_name: Optional[str] = None
+    responder_wx_user_id: Optional[str] = None
+    buckets: Dict[str, int]
+
+
+class DepartmentTimelinessGroup(CSTBaseModel):
+    """已分配部门的员工时效分组。"""
+
+    department_id: int
+    department_name: str
+    staffs: List[StaffTimelinessItem]
+
+
+class StaffTimelinessCoverage(CSTBaseModel):
+    """员工时效统计覆盖摘要。"""
+
+    total_event_count: int
+    assigned_staff_event_count: int
+    unmatched_staff_event_count: int
+    bot_event_count: int
+    unanswered_event_count: int
+
+
+class StaffTimelinessResponse(CSTBaseModel):
+    """员工时效完整响应。"""
+
+    coverage: StaffTimelinessCoverage
+    departments: List[DepartmentTimelinessGroup]
+    unassigned_department_staffs: List[StaffTimelinessItem]
+    unmatched_responders: List[StaffTimelinessItem]
 
 
 class CustomerVolumeRequest(ReportDateRequest):

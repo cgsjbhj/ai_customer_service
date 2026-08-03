@@ -55,7 +55,10 @@ class ChatAnalysisReport(Base):
 
     report_date: Mapped[date] = mapped_column(Date, nullable=False, index=True, comment="报告日期")
     time_slot: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="day", comment="时段 day(09:00-18:30) / evening(18:30-21:00)"
+        String(16),
+        nullable=False,
+        default="day",
+        comment="时段 day(09:00-18:30) / evening(18:30-21:00)",
     )
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True, comment="报告状态")
     source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, comment="源消息 SHA-256 指纹")
@@ -155,6 +158,11 @@ class ChatAnalysisReplyEvent(Base):
         comment="员工 ID",
     )
     staff_name: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="员工姓名快照")
+    responder_wx_user_id: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        comment="人工回复人企微 userid（未匹配员工时用于治理）",
+    )
     department_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey("departments.id", ondelete="SET NULL"),

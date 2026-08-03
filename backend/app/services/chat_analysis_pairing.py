@@ -134,7 +134,14 @@ class ReplyPairingService:
                 if not self._in_slot(q_time, None, slot_start_ms, slot_end_ms):
                     i = n
                     continue
-                events.append(self._build_event(current=current, reply=None, duration_sec=None, bucket="unanswered"))
+                events.append(
+                    self._build_event(
+                        current=current,
+                        reply=None,
+                        duration_sec=None,
+                        bucket="unanswered",
+                    )
+                )
                 i = n
         return events
 
@@ -150,7 +157,12 @@ class ReplyPairingService:
         return True
 
     @staticmethod
-    def _in_slot(q_time: int, r_time: Optional[int], slot_start: Optional[int], slot_end: Optional[int]) -> bool:
+    def _in_slot(
+        q_time: int,
+        r_time: Optional[int],
+        slot_start: Optional[int],
+        slot_end: Optional[int],
+    ) -> bool:
         """时段过滤：未给窗口时不过滤；否则要求 question 或 reply 任一落在窗口内。"""
         if slot_start is None or slot_end is None:
             return True

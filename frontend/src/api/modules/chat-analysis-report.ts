@@ -21,17 +21,28 @@ export interface OverviewKpi {
 
 // ── 员工时效 ──────────────────────────────────────────
 export interface StaffTimelinessItem {
-  staff_id: number
+  staff_id: number | null
   staff_name: string | null
+  responder_wx_user_id?: string | null
   buckets: BucketCounts
 }
 export interface DepartmentTimelinessGroup {
-  department_id: number | null
+  department_id: number
   department_name: string
   staffs: StaffTimelinessItem[]
 }
+export interface StaffTimelinessCoverage {
+  total_event_count: number
+  assigned_staff_event_count: number
+  unmatched_staff_event_count: number
+  bot_event_count: number
+  unanswered_event_count: number
+}
 export interface StaffTimelinessData {
+  coverage: StaffTimelinessCoverage
   departments: DepartmentTimelinessGroup[]
+  unassigned_department_staffs: StaffTimelinessItem[]
+  unmatched_responders: StaffTimelinessItem[]
 }
 
 // ── 客户咨询量 ────────────────────────────────────────

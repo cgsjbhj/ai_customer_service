@@ -24,7 +24,10 @@ async def get_token(corpid: str, secret: str, timeout: float = 10.0) -> Dict[str
     :rtype: Dict[str, Any]
     """
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(f"{WECOM_API_BASE}/gettoken", params={"corpid": corpid, "corpsecret": secret})
+        resp = await client.get(
+            f"{WECOM_API_BASE}/gettoken",
+            params={"corpid": corpid, "corpsecret": secret},
+        )
         resp.raise_for_status()
         return resp.json()
 

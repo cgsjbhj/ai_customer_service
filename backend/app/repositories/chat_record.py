@@ -100,7 +100,10 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         """
         result = await self.db.execute(
             select(ChatRecordDay)
-            .join(CollectionTracker, CollectionTracker.collect_date == ChatRecordDay.collect_date)
+            .join(
+                CollectionTracker,
+                CollectionTracker.collect_date == ChatRecordDay.collect_date,
+            )
             .where(
                 ChatRecordDay.collect_date == collect_date,
                 ChatRecordDay.is_deleted == 0,

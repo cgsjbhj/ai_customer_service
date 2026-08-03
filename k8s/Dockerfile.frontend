@@ -28,13 +28,19 @@ COPY package.json yarn.lock ./
 # yarn berry 需要 .yarn/ 目录（releases/plugins 定义 yarn 自身版本）
 COPY .yarn/ ./.yarn/
 
-# 优先 IPv4 避免 Corepack 下载 yarn 时 IPv6 超时
+# 离线模式：移除 packageManager 字段避免 Corepack 拦截，直接用提交的 yarn 二进制
 ENV NODE_OPTIONS=--dns-result-order=ipv4first
-RUN corepack enable
-RUN yarn install --immutable
+RUN sed -i '/"packageManager"/d' package.json \
+    && node .yarn/releases/yarn-4.5.3.cjs install --immutable \
+    && cp .yarn/releases/yarn-4.5.3.cjs /usr/local/bin/yarn \
+    && chmod +x /usr/local/bin/yarn
 
 # 复制源码并构建（含 vue-tsc 类型检查 + vite build）
 COPY . .
+
+# 构建时注入环境变量（.env.production 不进 git，通过 ENV 在 Dockerfile 中固化）
+ENV VITE_API_BASE_URL=/api
+
 RUN yarn build
 
 # ── 2. 运行阶段 ──────────────────────────────────────────────────────

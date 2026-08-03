@@ -102,7 +102,7 @@ class Settings(BaseSettings):
     WEWORK_RSA_PRIVATE_KEY_PATH: str = ""
     WEWORK_SDK_LIB_PATH: str = "./lib/libWeWorkFinanceSdk_C.so"
     WEWORK_TIMEOUT: int = 30
-    WEWORK_TARGET_USERID: str = "jiedanzhuli6"
+    WEWORK_TARGET_USERID: str = "maiyun"
 
     # ---- 企微应用消息推送（聊天分析报告）----
     WEWORK_BOT_AGENT_ID: str = ""

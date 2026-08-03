@@ -12,6 +12,7 @@ metadata:
 data:
   # ── 应用 ──
   APP_NAME: "GMCustomerService"
+  APP_ENV: "production"
   DEBUG: "false"
   APP_HOST: "0.0.0.0"
   APP_PORT: "8000"
@@ -40,7 +41,12 @@ data:
   # ── 对话 WebSocket ──
   WELCOME_MESSAGE: "您好，我是智能客服，很高兴为您服务，请问有什么可以帮您？"
 
+  # ── 向量化模型 (阿里百炼) ──
+  EMBEDDING_BASE_URL: "https://ws-j8rtwq3dnmt08gip.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+  EMBEDDING_MODEL: "text-embedding-v3"
+  EMBEDDING_DIMENSIONS: "1024"
+
   # ── 企微会话存档 ──
   WEWORK_TIMEOUT: "30"
-  WEWORK_TARGET_USERID: "jiedanzhuli6"
+  WEWORK_TARGET_USERID: "maiyun"
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"

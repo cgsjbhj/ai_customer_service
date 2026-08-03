@@ -8,6 +8,8 @@ export interface ChatMessageItem {
   msgtype: string
   content?: string | null
   sdkfileid?: string | null
+  image_url?: string | null
+  file_record_id?: number | null
   msgtime: string
   sender_type: number
 }

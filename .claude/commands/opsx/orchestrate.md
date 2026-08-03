@@ -301,7 +301,7 @@ tester: 执行接口测试（阶段一）
 
 ### 6.3 阶段二：场景测试
 
-**前提**：阶段一（接口测试）必须全部通过。
+**前提**：① 阶段一（接口测试）必须全部通过；② 阶段二运行前必须先在 `frontend/tests/e2e/<feature>.spec.ts` 编写 E2E 测试代码（覆盖本次变更涉及的核心页面流程），无 spec 不得运行。
 
 用 `task(run_in_background=true)` 调用 `tester` skill 执行阶段二（场景测试）：
 
@@ -309,11 +309,11 @@ tester: 执行接口测试（阶段一）
 tester: 执行场景测试（阶段二）
   - 变更名称：<change-name>
   - 涉及的页面/流程：<列出本次变更涉及的前端页面和用户流程>
-  - 约束：只执行测试不修改代码；E2E 必须用 playwright-mcp 驱动浏览器，不得使用 npx playwright test CLI
+  - 约束：先编写/补全 `frontend/tests/e2e/` 下的 E2E spec（覆盖变更流程），再运行 `npx playwright test`（headless）；不得在无 spec 的情况下用临时脚本或 playwright-mcp 点选代替；禁止修改实现代码（编写测试代码不计入此限）；E2E 必须用 Playwright，不得使用 playwright-mcp
   - 输出：测试报告（通过/失败/失败详情）
 ```
 
-> E2E 执行方式见 `tester` skill：playwright-mcp（`browser_navigate` / `browser_snapshot` / `browser_click` / `browser_type` 等）。
+> E2E 执行方式见 `frontend/CLAUDE.md`：Playwright（`npx playwright test`，spec 文件置于 `frontend/tests/e2e/`，默认 headless）。
 
 **失败处理**：场景测试不通过 → 区分前端/后端问题 → 分别打回对应开发修复（跳过审查直接修）→ 重新执行阶段二。
 

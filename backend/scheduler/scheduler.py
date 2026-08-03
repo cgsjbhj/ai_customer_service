@@ -16,7 +16,9 @@ from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
 from app.core.config import settings
+from scheduler.chat_sync.cleanup_expired_task import cleanup_expired_chat_records
 from scheduler.chat_sync.sync_task import daily_chat_sync
+from scheduler.file_cleanup.cleanup_task import cleanup_pending_file_records
 from utils.logger_setup import logger
 
 
@@ -106,6 +108,27 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         id="daily_chat_sync",
         replace_existing=True,
         name="每日企微群聊记录采集",
+    )
+
+    # ── 每日 1:30 群聊记录 30 天过期清理 (须在 daily_chat_sync 采集之后运行) ──
+    scheduler.add_task(
+        cleanup_expired_chat_records,
+        trigger="cron",
+        hour="1",
+        minute="30",
+        id="cleanup_expired_chat_records",
+        replace_existing=True,
+        name="群聊记录30天过期清理",
+    )
+
+    # ── 每 5 分钟文件资产归零兜底清理 (COS 删除失败重试) ──
+    scheduler.add_task(
+        cleanup_pending_file_records,
+        trigger="interval",
+        minutes=settings.KNOWLEDGE_CLEANUP_INTERVAL_MINUTES,
+        id="cleanup_pending_file_records",
+        replace_existing=True,
+        name="知识库文件资产归零兜底清理",
     )
 
     _state["registered"] = True

@@ -22,6 +22,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.exceptions import AppException
 from app.core.qdrant import get_qdrant_client
 from app.models.knowledge import Knowledge
+from app.repositories.file_record_repository import FileRecordRepository
 from app.repositories.knowledge import KnowledgeRepository
 from app.schemas.knowledge import (
     ImportResult,
@@ -30,8 +31,11 @@ from app.schemas.knowledge import (
     SetStatusRequest,
 )
 from app.services.embedding_service import embed_texts
+from app.services.file_record_service import cleanup_if_zero
 from app.services.knowledge_strategies import get_strategy
 from utils.constants import KNOWLEDGE_IMPORT_STREAM
+from utils.cos_uploader import get_cos_uploader
+from utils.logger_setup import logger
 
 
 def _compute_md5(text: str) -> str:
@@ -47,16 +51,20 @@ def _compute_md5(text: str) -> str:
 
 
 async def execute_import(
-    file_path: str,
+    cos_key: str,
+    file_record_id: int,
     file_name: str,
     uploader: str,
     knowledge_base_id: str,
     business_module: str = "",
 ) -> ImportResult:
     """
-    异步执行文件导入: 读取磁盘文件 -> 分段 -> 去重 -> 向量化 -> 存储 (PG + Qdrant)
-    由消费者进程调用, 接收文件路径代替 UploadFile
-    :param file_path: 临时文件盘路径
+    异步执行文件导入: 从 COS 下载字节 -> 分段 -> 去重 -> 向量化 -> 存储 (PG + Qdrant)
+    由消费者进程调用。写 Knowledge 时携带 file_record_id, 并在同一事务内
+    将 file_record.ref_count 增加实际新增 (文本 content_md5 去重后) 的条数。
+
+    :param cos_key: COS 对象 Key (download_bytes 下载源)
+    :param file_record_id: 文件资产主键 (写 Knowledge 溯源 + ref_count 累加)
     :param file_name: 原始文件名
     :param uploader: 上传人
     :param knowledge_base_id: 知识库 id
@@ -67,9 +75,8 @@ async def execute_import(
     # 解析文件类型
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
 
-    # 读取磁盘文件
-    with open(file_path, "rb") as f:
-        content = f.read()
+    # 从 COS 下载文件字节 (download_bytes 内部已 asyncio.to_thread, 不阻塞事件循环)
+    content = await get_cos_uploader().download_bytes(cos_key)
     if not content:
         return ImportResult(total=0)
 
@@ -98,6 +105,7 @@ async def execute_import(
                 continue
 
             record = Knowledge(
+                file_record_id=file_record_id,
                 file_name=file_name,
                 line_number=chunk.line_number,
                 uploader=uploader,
@@ -159,8 +167,13 @@ async def execute_import(
                 points=points,
             )
 
+        success_count = len(knowledge_records)
+        # 同一事务内 ref_count 累加 (实际新增条数, 文本级去重后的 success 计数)
+        if file_record_id is not None:
+            await FileRecordRepository(db).increment_ref(file_record_id, success_count)
+
         await db.commit()
-        result.success = len(knowledge_records)
+        result.success = success_count
         return result
 
 
@@ -168,7 +181,8 @@ async def execute_import(
 
 
 async def import_knowledge(
-    file_path: str,
+    cos_key: str,
+    file_record_id: int,
     file_name: str,
     uploader: str,
     knowledge_base_id: str,
@@ -177,7 +191,8 @@ async def import_knowledge(
     """
     导入入口 (API 端点调用): 校验后直接发布 Redis Stream 任务
     实际导入由消费者进程异步执行
-    :param file_path: 已保存到磁盘的文件路径
+    :param cos_key: COS 对象 Key
+    :param file_record_id: 文件资产主键
     :param file_name: 原始文件名
     :param uploader: 上传人
     :param knowledge_base_id: 知识库 id
@@ -190,7 +205,8 @@ async def import_knowledge(
     task_id = str(uuid.uuid4())
     payload = {
         "task_id": task_id,
-        "file_path": file_path,
+        "cos_key": cos_key,
+        "file_record_id": file_record_id,
         "file_name": file_name,
         "uploader": uploader,
         "knowledge_base_id": knowledge_base_id,
@@ -201,7 +217,7 @@ async def import_knowledge(
     await r.xadd(KNOWLEDGE_IMPORT_STREAM, {"data": json.dumps(payload)})
     await r.aclose()
 
-    return ImportTaskResponse(task_id=task_id)
+    return ImportTaskResponse(task_id=task_id, message="导入任务已提交")
 
 
 # ── 列表 ─────────────────────────────────────────────────
@@ -355,7 +371,15 @@ async def delete_knowledge(
     knowledge_id: int,
 ) -> None:
     """
-    物理删除知识 (PG + Qdrant)
+    物理删除知识 (PG + Qdrant), 并联动 file_record.ref_count 递减
+
+    流程 (设计 Decision 5/6):
+    - 同一事务内: 物理删 Knowledge + file_record.ref_count 减 1 (RETURNING 取新值);
+      file_record_id 为 NULL (历史数据) 时跳过联动。
+    - 事务 commit 之后 (事务外): 新值 <= 0 时调用 cleanup_if_zero 归零清理
+      (锁内双检后物理删 COS 对象 + 物理删 file_record; COS 删除失败标记 pending_delete_at)。
+      COS 删除是网络 IO, 绝不能放进 delete 的 DB 事务内。
+
     :param db: 数据库 session
     :param knowledge_id: 知识 id
     :raises AppException: 知识不存在
@@ -368,8 +392,27 @@ async def delete_knowledge(
             message="知识不存在",
         )
 
+    file_record_id = record.file_record_id
+    new_ref: Optional[int] = None
+
     await repo.physical_delete(knowledge_id)
+    if file_record_id is not None:
+        # 同一事务内 ref_count 减 1, RETURNING 取减后的新值
+        new_ref = await FileRecordRepository(db).decrement_ref_returning(file_record_id)
     await db.commit()
+
+    # 事务外归零清理 (含 COS 网络 IO, 必须在 delete 事务 commit 之后)
+    if file_record_id is not None and new_ref is not None and new_ref <= 0:
+        try:
+            await cleanup_if_zero(db, file_record_id)
+            # 持久化清理结果: 物理删 file_record 行或 mark_pending_delete
+            await db.commit()
+        except Exception:
+            # 归零清理失败 (DB 瞬时错误等非 COS 异常): Knowledge 已删除并提交,
+            # 不应让删除接口冒 500 让用户误以为删除失败。rollback 清理 PG aborted 状态;
+            # 清理留待 scheduler 兜底 (cleanup_if_zero 内 COS 失败已 mark pending)。
+            logger.exception(f"删除知识后归零清理失败, 留待 scheduler 兜底: file_record_id={file_record_id}")
+            await db.rollback()
 
     qc = await get_qdrant_client()
     await qc.delete(

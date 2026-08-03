@@ -26,6 +26,8 @@ class ChatMessageItem(CSTBaseModel):
     sdkfileid: Optional[str] = None
     msgtime: str
     sender_type: int
+    image_url: Optional[str] = None
+    file_record_id: Optional[int] = None
 
 
 # ── 请求体 ──────────────────────────────────────────────

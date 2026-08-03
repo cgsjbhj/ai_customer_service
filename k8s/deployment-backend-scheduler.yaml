@@ -73,6 +73,27 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: EMBEDDING_API_KEY
+            # COS (腾讯云对象存储)
+            - name: COS_SECRET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_ID
+            - name: COS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_KEY
+            - name: COS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_REGION
+            - name: COS_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_BUCKET
       containers:
         # ── Scheduler 容器 ──────────────────────────────────────────
         - name: scheduler
@@ -162,6 +183,27 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: EMBEDDING_API_KEY
+            # COS (腾讯云对象存储)
+            - name: COS_SECRET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_ID
+            - name: COS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_KEY
+            - name: COS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_REGION
+            - name: COS_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_BUCKET
             - name: EMBEDDING_BASE_URL
               valueFrom:
                 configMapKeyRef:

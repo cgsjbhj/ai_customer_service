@@ -11,6 +11,7 @@ from app.models.base import Base
 from app.models.chat_record import ChatRecordDay
 from app.models.collection_tracker import CollectionTracker
 from app.models.conversation import Conversation
+from app.models.file_record import FileRecord
 from app.models.knowledge import Knowledge
 from app.models.registration_code import RegistrationCode, RegistrationCodeStatus
 from app.models.role import Role
@@ -22,6 +23,7 @@ __all__ = [
     "ChatRecordDay",
     "CollectionTracker",
     "Conversation",
+    "FileRecord",
     "Knowledge",
     "RegistrationCode",
     "RegistrationCodeStatus",

@@ -23,7 +23,12 @@ const staffList = ref<StaffPublic[]>([])
 const loading = ref(false)
 const syncing = ref(false)
 const keyword = ref('')
-const hasOwnerFilter = ref<boolean | null>(null)
+const hasOwnerFilter = ref<'all' | 'bound' | 'unbound'>('all')
+const hasOwnerOptions: SelectOption[] = [
+  { label: '全部', value: 'all' },
+  { label: '已绑定', value: 'bound' },
+  { label: '未绑定', value: 'unbound' },
+]
 
 const staffOptions = computed<SelectOption[]>(
   () => staffList.value.map((s) => ({ label: `${s.name} (${s.wx_user_id})`, value: s.id })) as SelectOption[]
@@ -94,7 +99,7 @@ async function load(reset = false): Promise<void> {
       page: pagination.page,
       page_size: pagination.pageSize,
       keyword: keyword.value || undefined,
-      has_owner: hasOwnerFilter.value ?? undefined,
+      has_owner: hasOwnerFilter.value === 'all' ? undefined : hasOwnerFilter.value === 'bound',
     })
     items.value = res.items
     pagination.itemCount = res.total
@@ -132,7 +137,7 @@ onMounted(() => {
           <n-input v-model:value="keyword" placeholder="搜索群名/群 ID" clearable style="width: 240px" @keyup.enter="onSearch" />
           <n-select
             v-model:value="hasOwnerFilter"
-            :options="[{ label: '全部', value: null }, { label: '已绑定', value: true }, { label: '未绑定', value: false }]"
+            :options="hasOwnerOptions"
             style="width: 130px"
             @update:value="onSearch"
           />

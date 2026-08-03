@@ -40,9 +40,9 @@ class ChatAnalysisReport(Base):
     :ivar overview_json: 一览图 KPI
     :ivar staff_snapshot_json: 员工时效分布（按部门分组）
     :ivar customer_volume_json: 客户咨询量 TOP N
-    :ivar topics_json: 主题分布（LLM 自由聚类后聚合）
-    :ivar unresolved_json: 未解决问题转需求
-    :ivar compliments_json: 表扬/批评分析
+    :ivar demand_analysis_json: 诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）
+    :ivar sentiment_analysis_json: 客户情绪分析（正/中/负 + 烈度 + 表扬批评）
+    :ivar product_issues_json: 产品/活动问题（痛点/bug/文案歧义）
     :ivar model_name: 实际模型名
     :ivar prompt_version: 提示词版本
     :ivar retry_count: 当前指纹失败次数

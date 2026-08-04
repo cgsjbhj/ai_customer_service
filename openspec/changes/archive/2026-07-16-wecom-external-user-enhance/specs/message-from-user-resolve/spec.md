@@ -20,8 +20,8 @@
 
 #### Scenario: 机器人消息写入 from_user_name
 
-- **WHEN** 采集链路中一条消息 `from_user="jiedanzhuli6"`，表中记录 `name="接单助理6号"`
-- **THEN** 消息体 `from_user_name="接单助理6号"`，`from_user="jiedanzhuli6"`，`from="接单助理6号"`，`sender_type=1`
+- **WHEN** 采集链路中一条消息 `from_user="maiyun"`，表中记录 `name="接单助理6号"`
+- **THEN** 消息体 `from_user_name="接单助理6号"`，`from_user="maiyun"`，`from="接单助理6号"`，`sender_type=1`
 
 #### Scenario: 客户消息写入 from_user_name
 

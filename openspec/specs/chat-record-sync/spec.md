@@ -16,7 +16,7 @@
 
 `sender_type` 判定规则（在 `ChatFetcher._group_by_date` 中、对 `MessageDecryptor._format()` 的输出补充该字段时执行）：
 
-1. **机器人优先**：`from_user == _target_userid`（环境变量 `WEWORK_TARGET_USERID`，默认 `jiedanzhuli6`） → `sender_type = 1`，`from` = 表中该 userid 的 `name`（若有记录）或 `_target_userid` 原值
+1. **机器人优先**：`from_user == _target_userid`（环境变量 `WEWORK_TARGET_USERID`，默认 `maiyun`） → `sender_type = 1`，`from` = 表中该 userid 的 `name`（若有记录）或 `_target_userid` 原值
 2. **查表命中**：`from_user` 在 `wecom_external_users` 表中存在记录 → `sender_type` = 记录的 `user_type`，`from` = 记录的 `name`
 3. **未命中**：表里无记录 → 触发整群补录（按 `roomid` 调 `get_group_detail`，整群未入库成员批量 INSERT），补录后回填本条消息；补录失败（API 异常）或 `from_user` 不在群成员列表 → `sender_type = 4`，`from` 保留 userid 原值
 
@@ -26,9 +26,9 @@
 
 #### Scenario: 机器人账号发出的消息标记为 1
 
-- **WHEN** 一条解密后的群聊消息 `from_user == "jiedanzhuli6"`（即等于 `WEWORK_TARGET_USERID`）
+- **WHEN** 一条解密后的群聊消息 `from_user == "maiyun"`（即等于 `WEWORK_TARGET_USERID`）
 - **THEN** 该消息落库后 `messages_json` 中对应项的 `sender_type` 字段值为整数 `1`
-- **AND** `from_user` 仍为 `"jiedanzhuli6"`，`from` 为机器人名称（表中有记录时）或 `"jiedanzhuli6"`（无记录时）
+- **AND** `from_user` 仍为 `"maiyun"`，`from` 为机器人名称（表中有记录时）或 `"maiyun"`（无记录时）
 
 #### Scenario: 员工账号发出的消息标记为 2
 

@@ -47,8 +47,8 @@
 
 #### Scenario: 机器人账号优先判定为 1 即使表里 user_type 不是 1
 
-- **WHEN** 一条消息 `from_user == "jiedanzhuli6"`（等于 `_target_userid`），且表中该 userid 记录 `user_type=2`（员工）
-- **THEN** 落库消息体 `sender_type` MUST 为 1（机器人），`from` 为记录的 `name`（若有记录）或 `"jiedanzhuli6"`（若无记录）
+- **WHEN** 一条消息 `from_user == "maiyun"`（等于 `_target_userid`），且表中该 userid 记录 `user_type=2`（员工）
+- **THEN** 落库消息体 `sender_type` MUST 为 1（机器人），`from` 为记录的 `name`（若有记录）或 `"maiyun"`（若无记录）
 
 #### Scenario: from_user 保留原始 userid
 
@@ -69,7 +69,7 @@ INSERT 字段映射：
 
 user_type 映射（机器人优先，覆盖 member.type）：
 
-- `userid == _target_userid`（`WEWORK_TARGET_USERID`，默认 `jiedanzhuli6`） → user_type = 1（机器人）
+- `userid == _target_userid`（`WEWORK_TARGET_USERID`，默认 `maiyun`） → user_type = 1（机器人）
 - member.type == 1（员工） → user_type = 2（员工）
 - member.type == 2（客户） → user_type = 3（客户）
 - 其他/缺失 → user_type = 4（未知）
@@ -94,7 +94,7 @@ user_type 映射（机器人优先，覆盖 member.type）：
 
 #### Scenario: 机器人账号入库为 1 优先于 member.type
 
-- **WHEN** 群详情某成员 `userid="jiedanzhuli6"`（等于 `_target_userid`）且 `member.type=1`
+- **WHEN** 群详情某成员 `userid="maiyun"`（等于 `_target_userid`）且 `member.type=1`
 - **THEN** 入库记录 `user_type=1`（机器人），不被 member.type=1 带偏成员工(2)
 
 #### Scenario: 已存在的 userid 不被更新

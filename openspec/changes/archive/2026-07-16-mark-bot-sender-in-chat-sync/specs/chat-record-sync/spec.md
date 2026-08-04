@@ -2,7 +2,7 @@
 
 ### Requirement: 群聊消息发送者类型标记
 
-`scheduler/chat_sync` 采集链路 SHALL 在每条落库的群聊消息对象中写入 `sender_type` 字段，取值为枚举字符串 `"bot"` 或 `"user"`。判定依据：该消息的 `from_user` 字段是否等于采集配置中的 `_target_userid`（环境变量 `WEWORK_TARGET_USERID`，默认 `jiedanzhuli6`）。
+`scheduler/chat_sync` 采集链路 SHALL 在每条落库的群聊消息对象中写入 `sender_type` 字段，取值为枚举字符串 `"bot"` 或 `"user"`。判定依据：该消息的 `from_user` 字段是否等于采集配置中的 `_target_userid`（环境变量 `WEWORK_TARGET_USERID`，默认 `maiyun`）。
 
 `sender_type` 判定规则（在 `ChatFetcher._group_by_date` 中、对 `MessageDecryptor._format()` 的输出补充该字段时执行）：
 
@@ -13,7 +13,7 @@
 
 #### Scenario: 机器人账号发出的消息标记为 bot
 
-- **WHEN** 一条解密后的群聊消息 `from_user == "jiedanzhuli6"`（即等于 `WEWORK_TARGET_USERID`）
+- **WHEN** 一条解密后的群聊消息 `from_user == "maiyun"`（即等于 `WEWORK_TARGET_USERID`）
 - **THEN** 该消息落库后 `messages_json` 中对应项的 `sender_type` 字段值为 `"bot"`
 
 #### Scenario: 非机器人账号发出的消息标记为 user

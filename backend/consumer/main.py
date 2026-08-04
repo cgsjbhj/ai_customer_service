@@ -17,16 +17,19 @@ from consumer.agent_task_consumer import AgentTaskConsumer
 from consumer.conversation_persistence_consumer import ConversationPersistenceConsumer
 from consumer.knowledge_import_consumer import KnowledgeImportConsumer
 from consumer.redis_streams_adapter import RedisStreamsAdapter
+from consumer.webhook_agent_consumer import WebhookAgentConsumer
 from utils.constants import (
     CONSUMER_GROUP,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
     TASK_STREAM,
+    WEBHOOK_GROUP,
+    WEBHOOK_TASK_STREAM,
 )
 from utils.logger_setup import logger
 
 # 过期 pending 阈值 (毫秒): 超过此 idle 视为上一轮 hang 残留, 启动时 XACK 清理
-# 取值需大于单消息正常处理耗时 (LLM_REQUEST_TIMEOUT=30s + 检索/IO 余量, 取 5 分钟)
+# 取值需大于单消息正常处理耗时 (LLM_REQUEST_TIMEOUT=120s + 检索/IO 余量, 取 5 分钟)
 _STALE_PENDING_MS: int = 300_000
 
 
@@ -44,6 +47,7 @@ def build_app() -> FastStream:
         AgentTaskConsumer(),
         ConversationPersistenceConsumer(),
         KnowledgeImportConsumer(),
+        WebhookAgentConsumer(),
     ):
         adapter.register_consumer(consumer)
     return FastStream(adapter.broker)
@@ -62,6 +66,7 @@ async def _purge_stale_pending() -> None:
     targets: List[Tuple[str, str]] = [
         (TASK_STREAM, CONSUMER_GROUP),
         (KNOWLEDGE_IMPORT_STREAM, KNOWLEDGE_IMPORT_GROUP),
+        (WEBHOOK_TASK_STREAM, WEBHOOK_GROUP),
     ]
     client = aioredis.from_url(settings.FASTSTREAM_REDIS_URL)
     try:

@@ -22,3 +22,7 @@ KNOWLEDGE_IMPORT_GROUP: str = "knowledge-importers"
 # 对话消息持久化 Stream (WS 第3条+消息异步追加, 独立 stream + 消费者组)
 PERSIST_STREAM: str = "persist_stream"
 PERSIST_GROUP: str = "gm-persisters"
+
+# Webhook 匿名任务 Stream (独立 stream + 消费者组, JSON 载荷, 不经 protobuf)
+WEBHOOK_TASK_STREAM: str = "webhook_task_stream"
+WEBHOOK_GROUP: str = "gm-webhook-workers"

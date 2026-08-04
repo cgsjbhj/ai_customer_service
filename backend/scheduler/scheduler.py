@@ -110,6 +110,8 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         id="daily_chat_sync",
         replace_existing=True,
         name="每日企微群聊记录采集",
+        # 允许任务延迟1小时执行
+        mistrigger_grace_time=3600,
     )
 
     # # ── 每日 1:30 群聊记录 30 天过期清理 (须在 daily_chat_sync 采集之后运行) ──
@@ -140,6 +142,8 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         id="daily_chat_summary",
         replace_existing=True,
         name="每日群日聊天运营摘要",
+        # 允许任务延迟1小时执行
+        mistrigger_grace_time=3600,
     )
     # ── 每日凌晨 03:00 生成前一日跨群聊天分析报告 ──
     scheduler.add_task(
@@ -150,6 +154,8 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         id="daily_chat_analysis_report",
         replace_existing=True,
         name="每日聊天记录分析报告",
+        # 允许任务延迟1小时执行
+        mistrigger_grace_time=3600,
     )
 
     _state["registered"] = True

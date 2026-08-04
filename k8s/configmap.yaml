@@ -28,8 +28,8 @@ data:
 
   # ── Qdrant ──
   QDRANT_HOST: "qdrant-svc.gmcs.svc.cluster.local"
-  QDRANT_GRPC_PORT: "6333"
-  QDRANT_HTTP_PORT: "6334"
+  QDRANT_GRPC_PORT: "6334"
+  QDRANT_HTTP_PORT: "6333"
 
   # ── LLM ──
   LLM_BASE_URL: "https://api.deepseek.com"

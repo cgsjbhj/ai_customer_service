@@ -24,7 +24,7 @@ class MessageDecryptor:
     1. 将 SDKManager 拉取的原始数据逐一调 DecryptData 解密
     2. 明文 JSON 解析 + 基础验证
     3. 按 msgtype 过滤（仅保留 text/image）
-    4. jiedanzhuli6 所在群的过滤（由上层 fetcher 注入已知群集合）
+    4. maiyun 所在群的过滤（由上层 fetcher 注入已知群集合）
     """
 
     # 保留的消息类型
@@ -111,7 +111,7 @@ class MessageDecryptor:
         判断消息是否来自已知的目标群
 
         :param msg: 解密后的消息字典
-        :param known_roomids: jiedanzhuli6 所在的群 roomid 集合
+        :param known_roomids: maiyun 所在的群 roomid 集合
         :return: True 表示消息来自目标群
         :rtype: bool
         """
@@ -196,7 +196,7 @@ class MessageDecryptor:
         5. 格式化为统一结构
 
         :param raw_items: C-SDK 原始消息列表
-        :param known_roomids: jiedanzhuli6 所在的群 roomid 集合
+        :param known_roomids: maiyun 所在的群 roomid 集合
         :return: 格式化后的消息列表 (已通过全部过滤)
         :rtype: List[Dict[str, Any]]
         """

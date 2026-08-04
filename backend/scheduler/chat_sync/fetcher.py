@@ -35,7 +35,7 @@ class ChatFetcher:
     2. 循环调 SDKManager.GetChatData(seq, 500) 增量拉取
     3. 解密 + 构建 roomid 集合
     4. 对新 roomid 调外部群详情 API 验证成员身份
-    5. 过滤出 jiedanzhuli6 所在群的 text/image 消息
+    5. 过滤出 maiyun 所在群的 text/image 消息
     6. 按日期分组返回
 
     注意：fetcher 只负责采集和验证，不负责持久化
@@ -55,7 +55,7 @@ class ChatFetcher:
         :param sdk: 已初始化的 SDKManager 实例
         :param decryptor: 消息解密器
         :param api: 企微 REST API 客户端
-        :param target_userid: 目标用户 userid (当前: jiedanzhuli6)
+        :param target_userid: 目标用户 userid (当前: maiyun)
         :param session: 数据库 session（可选，注入后用于发送者查表补录）
         :param batch_size: 每批拉取消息数 (默认 500)
         :param batch_interval: 两批次间隔秒数 (默认 0.5)

@@ -12,7 +12,7 @@ from typing import Any, Dict, List
 from scheduler.chat_sync.fetcher import ChatFetcher
 
 # 测试用目标机器人账号
-_TARGET_USERID = "jiedanzhuli6"
+_TARGET_USERID = "maiyun"
 # 已知群 roomid（模拟机器人所在的群）
 _KNOWN_ROOMID = "wrxxxxxx"
 _ROOM_NAME = "测试群"

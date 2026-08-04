@@ -8,15 +8,17 @@
 
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AGENT_META, AGENT_REGISTRY, get_agent_graph
-from app.api.deps import get_current_user, get_db
+from app.api.deps import get_current_user, get_current_user_optional, get_db
+from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
+from app.core.webhook_config import webhook_config
 from app.models.conversation import Conversation
 from app.models.user import User
 from app.schemas.common import ApiResponse, success
@@ -30,6 +32,7 @@ from app.schemas.conversation import (
     MessagePair,
     SendMessageRequest,
 )
+from app.services.webhook_service import WebhookService
 from utils.logger_setup import logger
 from utils.producer import TaskPayload, create_producer
 from utils.time_utils import _now_ms
@@ -90,7 +93,9 @@ def _conv_to_public(conv: Conversation) -> ConversationPublic:
 
 
 @router.post("/agents/list", response_model=ApiResponse[List[AgentPublic]])
-async def list_agents() -> ApiResponse[List[AgentPublic]]:
+async def list_agents(
+    current: User = Depends(get_current_user),
+) -> ApiResponse[List[AgentPublic]]:
     """获取 Agent 列表 (仅返回已注册的 agent)"""
     return success(_get_agents())
 
@@ -153,14 +158,35 @@ async def list_messages(
 @router.post("/conversations/messages/send", response_model=ApiResponse[MessagePair])
 async def send_message(
     req: SendMessageRequest,
-    current: User = Depends(get_current_user),
+    request: Request,
+    current: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[MessagePair]:
     """
-    发送消息 (异步任务模式)
-    流程: 追加占位消息对(answer='')到 messages_json → commit 到 PG → 发布 protobuf 任务到 Redis Stream
-    LLM 回答由独立消费者进程异步补全, 前端通过轮询获取; 端点立即返回占位消息对
+    发送消息 (双模式: JWT + webhook 匿名)
+    - robotKey 存在: webhook 匿名模式 (IP 白名单校验 + 会话映射 + 任务发布)
+    - robotKey 不存在: 现有 JWT 认证模式
     """
+    if req.robotKey:
+        return await _send_message_webhook(req, request, db)
+    if current is None:
+        raise AppException(ErrorCode.UNAUTHORIZED, "未提供有效的认证信息", status_code=401)
+    return await _send_message_jwt(req, current, db)
+
+
+async def _send_message_jwt(
+    req: SendMessageRequest,
+    current: User,
+    db: AsyncSession,
+) -> ApiResponse[MessagePair]:
+    """
+    JWT 模式: 追加占位消息对 → commit → 发布 protobuf 任务到 Redis Stream
+    """
+    if not req.session_id:
+        raise AppException(ErrorCode.INVALID_REQUEST, "session_id 不能为空", status_code=400)
+    if not req.content:
+        raise AppException(ErrorCode.INVALID_REQUEST, "content 不能为空", status_code=400)
+
     conv = await _get_user_conv(db, req.session_id, current.id)
     if conv is None:
         conv = Conversation(
@@ -174,7 +200,6 @@ async def send_message(
         await db.flush()
         logger.info(f"自动创建会话: session_id={req.session_id}, agent_id={req.agent_id}")
 
-    # 读取当前消息列表, 计算当前最大 seq_id
     msgs: List[Dict] = list(conv.messages_json or [])
     db_max_seq = max(
         (m.get("question_seq_id", 0) for m in msgs),
@@ -185,15 +210,12 @@ async def send_message(
         default=db_max_seq,
     )
 
-    # 从 Redis 获取提问序号 (原子递增, 缓存未命中时从 db_max_seq 起算)
     client = await get_redis_client()
     question_seq_id = await client.get_seq_id(req.session_id, db_max_seq)
     question_at = _now_ms()
 
-    # Agent 标识 (消费者据此选择 graph)
     agent_id = req.agent_id or conv.agent_id or "customer_service"
 
-    # 占位消息对: answer 暂空, answer_seq_id/answer_at/duration_ms 占位为 0, 由消费者异步补全
     pair = {
         "question_seq_id": question_seq_id,
         "question": req.content,
@@ -206,15 +228,12 @@ async def send_message(
     msgs.append(pair)
     conv.messages_json = msgs
 
-    # 更新标题和预览
     if conv.title == "新对话":
         conv.title = req.content[:10] or "新对话"
 
-    # 占位消息先持久化, 消费者据此读取历史并定位补全项
     await db.commit()
     await db.refresh(conv)
 
-    # 发布异步任务 (request_id 由 TaskPayload.build 从当前请求上下文注入, 贯穿消费者日志)
     payload = TaskPayload.build(
         session_id=req.session_id,
         agent_id=agent_id,
@@ -232,6 +251,69 @@ async def send_message(
 
     logger.info(f"发布异步任务: session_id={req.session_id}, agent={agent_id}, q_seq={question_seq_id}")
     return success(MessagePair(**pair))
+
+
+async def _send_message_webhook(
+    req: SendMessageRequest,
+    request: Request,
+    db: AsyncSession,
+) -> ApiResponse[MessagePair]:
+    """
+    Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 用户匹配 → 图片合并 → 发布任务
+    """
+    whitelist = settings.WEBHOOK_IP_WHITELIST
+    if whitelist and request.client and request.client.host not in whitelist:
+        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+
+    config_entry = webhook_config.resolve(req.robotKey)
+    if config_entry is None:
+        logger.warning("webhook robotKey 未定义: robotKey={}".format(req.robotKey))
+        raise AppException(ErrorCode.INVALID_REQUEST, "未定义的接入源", status_code=400)
+
+    agent_id = config_entry.get("agent_id")
+    send_source = config_entry.get("send_source")
+    if not (agent_id and send_source):
+        raise AppException(ErrorCode.INVALID_REQUEST, "未定义的接入源", status_code=400)
+
+    svc = WebhookService(db)
+    _session_id = await svc.resolve_session(req.conversationId)
+    user_info = await svc.match_user(req.senderName)
+
+    from app.schemas.webhook import WebhookRequest
+
+    webhook_req = WebhookRequest(
+        robotKey=req.robotKey,
+        conversationId=req.conversationId,
+        content=req.content or "",
+        contentType=req.contentType or 1,
+        isGroupChat=req.isGroupChat or False,
+        type=req.type or "chat.message",
+        pic=req.pic or "",
+        messageId=req.messageId or "",
+        senderName=req.senderName or "",
+    )
+    merged = await svc.handle_image_merge(webhook_req)
+    if merged is None:
+        return success(MessagePair(
+            question_seq_id=0,
+            question="",
+            question_at=0,
+            answer_seq_id=0,
+            answer="",
+            answer_at=0,
+            duration_ms=0,
+        ))
+
+    await svc.publish_task(_session_id, agent_id, req.robotKey, send_source, merged, user_info["user_id"])
+    return success(MessagePair(
+        question_seq_id=0,
+        question=merged.content,
+        question_at=_now_ms(),
+        answer_seq_id=0,
+        answer="",
+        answer_at=0,
+        duration_ms=0,
+    ))
 
 
 @router.post("/conversations/delete", response_model=ApiResponse[dict])

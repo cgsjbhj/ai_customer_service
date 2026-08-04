@@ -45,7 +45,7 @@ class _Config:
     corp_secret: str = ""
     rsa_key_path: str = ""
     sdk_lib_path: str = ""
-    target_userid: str = "jiedanzhuli6"
+    target_userid: str = "maiyun"
 
 
 _config = _Config()

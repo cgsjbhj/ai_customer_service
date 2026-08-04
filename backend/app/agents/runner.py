@@ -56,7 +56,7 @@ async def call_agent(
                 "user_id": user_id,
             }
         )
-
+        logger.info(f"Agent 调用成功: session_id={session_id}, agent_id={agent_id}, result={result}")
         final_messages = result.get("messages", [])
         if final_messages:
             last = final_messages[-1]

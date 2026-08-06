@@ -6,8 +6,10 @@
 # @Date: 2026/7/10
 # @Desc: Asyncz 调度器配置 — AsyncIOScheduler + RedisStore 持久化, 供独立调度进程使用
 # 用法: 由 scheduler/main.py 导入并调用 run_scheduler() 启动
+# 新增任务：在 scheduler/<feature>/<name>_task.py 用 @task 装饰器声明，并在 scheduler/__init__.py import 触发注册
 
 import asyncio
+from functools import partial
 from typing import Optional
 
 import redis as sync_redis
@@ -15,10 +17,10 @@ from asyncz.executors.asyncio import AsyncIOExecutor
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
+# scheduler/__init__.py 已在加载本模块前自动 import 三个 *_task 模块，触发 @task 注册。
 from app.core.config import settings
-from scheduler.chat_analysis.report_task import daily_chat_analysis_report
-from scheduler.chat_summary.summary_task import daily_chat_summary
-from scheduler.chat_sync.sync_task import daily_chat_sync
+from scheduler.registry import all_tasks
+from scheduler.runner import run_task
 from utils.logger_setup import logger
 
 
@@ -50,12 +52,12 @@ def _create_store(redis_url: Optional[str] = None) -> RedisStore:
 # ──────────────────────────────────────────────
 # 调度器构建
 # ──────────────────────────────────────────────
-def create_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
+def build_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
     """
-    创建并返回一个配置好的 AsyncIOScheduler
+    创建并返回一个配置好的 AsyncIOScheduler（未启动）。
 
     :param redis_url: Redis 连接 URL，默认从环境变量或常量读取
-    :return: 已配置的调度器实例
+    :return: 已配置但未启动的调度器实例
     :rtype: AsyncIOScheduler
     """
     store = _create_store(redis_url)
@@ -68,69 +70,34 @@ def create_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
         "mistrigger_grace_time": 300,  # 遗漏执行在 5 分钟内允许补跑
     }
 
-    scheduler = AsyncIOScheduler(
+    return AsyncIOScheduler(
         stores={"default": store},
         executors=executors,
         task_defaults=task_defaults,
         timezone="Asia/Shanghai",
     )
 
-    return scheduler
-
 
 # ──────────────────────────────────────────────
-# 固定后台维护任务注册
+# 任务注册 — 遍历装饰器注册表
 # ──────────────────────────────────────────────
-# 在此处按 cron 表达式注册所有定时任务。
-# 使用 scheduler.add_task(...) 而非装饰器，便于 RedisStore 持久化。
-# 首次注册后任务信息存储在 Redis 中，重启自动恢复。
-
-_state: dict = {"registered": False}
-
-
 def register_tasks(scheduler: AsyncIOScheduler) -> None:
     """
-    注册所有固定后台维护任务到调度器。
-    可多次安全调用，只有首次生效（通过 _REGISTERED 标志防止重复注册）。
+    遍历 ``all_tasks()`` 注册到调度器；任务自描述元数据，本函数不含任何具体任务硬编码。
+    可多次安全调用（``replace_existing=True`` 保证幂等）。
 
     :param scheduler: AsyncIOScheduler 实例
     """
-    if _state["registered"]:
-        logger.debug("定时任务已注册, 跳过重复注册")
-        return
-
-    # ── 每日凌晨 1:00 采集企微群聊记录 ──
-    scheduler.add_task(
-        daily_chat_sync,
-        trigger="cron",
-        hour="1",
-        minute="0",
-        id="daily_chat_sync",
-        replace_existing=True,
-        name="每日企微群聊记录采集",
-    )
-    scheduler.add_task(
-        daily_chat_summary,
-        trigger="cron",
-        hour="3",
-        minute="0",
-        id="daily_chat_summary",
-        replace_existing=True,
-        name="每日群日聊天运营摘要",
-    )
-    # ── 每日凌晨 03:00 生成前一日跨群聊天分析报告 ──
-    scheduler.add_task(
-        daily_chat_analysis_report,
-        trigger="cron",
-        hour="3",
-        minute="0",
-        id="daily_chat_analysis_report",
-        replace_existing=True,
-        name="每日聊天记录分析报告",
-    )
-
-    _state["registered"] = True
-    logger.info("定时任务注册完成, store=RedisStore")
+    for spec in all_tasks():
+        scheduler.add_task(
+            partial(run_task, spec),
+            trigger=spec.trigger,
+            id=spec.id,
+            name=spec.name,
+            replace_existing=True,
+            **spec.trigger_args,
+        )
+    logger.info("定时任务注册完成: count={} store=RedisStore", len(all_tasks()))
 
 
 # ──────────────────────────────────────────────
@@ -142,7 +109,7 @@ async def run_scheduler(redis_url: Optional[str] = None) -> None:
 
     :param redis_url: Redis 连接 URL，默认从环境变量或常量读取
     """
-    scheduler = create_scheduler(redis_url)
+    scheduler = build_scheduler(redis_url)
     register_tasks(scheduler)
 
     url_display = redis_url or settings.FASTSTREAM_REDIS_URL

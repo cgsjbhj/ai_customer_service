@@ -50,6 +50,11 @@ class DemandItem(_EvidenceBase):
     category: str  # consultation/feedback/complaint/suggestion/order/irrelevant
     title: str
     detail: str = ""
+    # 来源群与客户（后端从证据消息反查回填，不信任 LLM 预填值）
+    customer_wx_user_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    roomid: Optional[str] = None
+    room_name: Optional[str] = None
 
 
 class DemandAnalysisResult(CSTBaseModel):
@@ -120,6 +125,11 @@ class ProductIssue(_EvidenceBase):
     title: str
     detail: str = ""
     severity: str = "medium"  # low / medium / high
+    # 来源群与客户（后端从证据消息反查回填，不信任 LLM 预填值）
+    customer_wx_user_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    roomid: Optional[str] = None
+    room_name: Optional[str] = None
 
 
 class ProductIssuesResult(CSTBaseModel):

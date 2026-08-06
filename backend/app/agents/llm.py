@@ -30,4 +30,5 @@ def get_llm() -> Any:
         api_key=settings.LLM_API_KEY,
         base_url=settings.LLM_BASE_URL,
         request_timeout=settings.LLM_REQUEST_TIMEOUT,
+        max_tokens=settings.LLM_MAX_TOKENS,
     )

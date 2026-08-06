@@ -74,7 +74,9 @@ class Settings(BaseSettings):
     LLM_BASE_URL: str = "https://api.openai.com/v1"
     LLM_MODEL: str = "gpt-4o-mini"
     # 单次 LLM 请求超时 (秒): 避免 API hang 时永久阻塞单线程消费者 worker (AgentTask max_workers)
-    LLM_REQUEST_TIMEOUT: int = 30
+    LLM_REQUEST_TIMEOUT: int = 60
+    # 单次 LLM 响应 token 上限: 显式约束避免 DeepSeek 默认值截断结构化输出 (chat_analysis_report 多维分析)
+    LLM_MAX_TOKENS: int = 8192
     # 聊天分析中不需要回复的客户收尾消息（JSON 数组，可通过 .env.{APP_ENV} 覆盖）
     CHAT_ANALYSIS_ENDING_MESSAGE_TEXTS: List[str] = [
         "好的",
@@ -85,6 +87,16 @@ class Settings(BaseSettings):
         "可以了",
         "谢谢",
         "哦",
+    ]
+    # 特殊分组（值班群）识别：群名以任一前缀开头即为值班群，无固定负责人，由多人共同值守
+    CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES: List[str] = ["【央厨】", "【新架构】", "【轻巧】"]
+    # 值班群共享负责人 wx_user_id 列表（与该群已绑定负责人取并集作为有效回复人集合）
+    CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS: List[str] = [
+        "zhibanjingli",
+        "linyanchan",
+        "tanzhengrong",
+        "TianYi",
+        "zouye",
     ]
 
     # ---- CORS ----

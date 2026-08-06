@@ -20,7 +20,6 @@ from typing import List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import AsyncSessionLocal
 from app.repositories.chat_record import CollectionTrackerRepository
 from scheduler.chat_sync.crypto import RSADecryptor
 from scheduler.chat_sync.decryptor import MessageDecryptor
@@ -28,6 +27,8 @@ from scheduler.chat_sync.fetcher import ChatFetcher
 from scheduler.chat_sync.persister import ChatPersister
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from scheduler.chat_sync.wework_api import WeworkAPI
+from scheduler.registry import task
+from scheduler.runner import TaskContext
 from utils.logger_setup import logger
 
 # ── 配置 ──────────────────────────────────────────
@@ -74,7 +75,13 @@ def _load_config() -> None:
 # ── 任务入口 ─────────────────────────────────────────
 
 
-async def daily_chat_sync() -> None:
+@task(
+    id="daily_chat_sync",
+    name="每日企微群聊记录采集",
+    hour="1",
+    minute="0",
+)
+async def daily_chat_sync(ctx: TaskContext) -> None:
     """
     每日群聊记录采集任务（Asyncz 入口）
 
@@ -83,8 +90,11 @@ async def daily_chat_sync() -> None:
     2. 查询 last_seq 和缺失日期
     3. 拉取+解密+过滤+分组
     4. 持久化
-    5. 异常捕获保证 task 不因单次失败而崩溃
 
+    DB session 由 runner 注入（ctx.db）；SDK/RSA/api 生命周期由任务体管理。
+
+    :param ctx: 任务运行上下文（含 db）
+    :type ctx: TaskContext
     :return: None
     """
     logger.info("=" * 60)
@@ -98,13 +108,7 @@ async def daily_chat_sync() -> None:
         logger.error("配置验证失败，跳过本次采集")
         return
 
-    # ── 2. 初始化依赖 ──
-    session: AsyncSession
-    try:
-        session = AsyncSessionLocal()
-    except Exception:
-        logger.exception("无法创建数据库 session")
-        return
+    session: AsyncSession = ctx.db
 
     # 预声明 api，供 finally 安全引用
     api: Optional[WeworkAPI] = None
@@ -118,12 +122,10 @@ async def daily_chat_sync() -> None:
         )
         if not sdk.load():
             logger.warning("C-SDK .so 加载失败，跳过本次采集")
-            await session.close()
             return
         ret = sdk.init_sdk()
         if ret != 0 or not sdk.is_available:
             logger.error("C-SDK Init 失败 (errcode=%d)，跳过本次采集", ret)
-            await session.close()
             return
 
         # RSA 解密器
@@ -132,7 +134,6 @@ async def daily_chat_sync() -> None:
             rsa_decryptor.load_private_key()
         except FileNotFoundError:
             logger.error("RSA 私钥文件不存在: %s", _config.rsa_key_path)
-            await session.close()
             return
 
         decryptor = MessageDecryptor(sdk=sdk, rsa_decryptor=rsa_decryptor)
@@ -151,7 +152,7 @@ async def daily_chat_sync() -> None:
 
         persister = ChatPersister(session)
 
-        # ── 3. 查询 last_seq 和缺失日期 ──
+        # ── 2. 查询 last_seq 和缺失日期 ──
         tracker_repo = CollectionTrackerRepository(session)
         last_seq = await tracker_repo.get_last_seq()
         logger.info(f"当前 last_seq={last_seq}")
@@ -165,13 +166,13 @@ async def daily_chat_sync() -> None:
 
         logger.info(f"目标日期: {[d.isoformat() for d in target_dates]}")
 
-        # ── 4. 拉取 + 处理 ──
+        # ── 3. 拉取 + 处理 ──
         messages_by_date, latest_seq = await fetcher.fetch_day(
             last_seq=last_seq,
             collect_targets=target_dates,
         )
 
-        # ── 5. 持久化 ──
+        # ── 4. 持久化 ──
         if messages_by_date:
             date_counts = await persister.persist_by_date(
                 messages_by_date=messages_by_date,
@@ -180,7 +181,7 @@ async def daily_chat_sync() -> None:
 
             logger.info(f"采集完成: {len(date_counts)} 个日期, 共 {sum(date_counts.values())} 条消息")
 
-        # ── 6. 全量外部群成员同步 ──
+        # ── 5. 全量外部群成员同步 ──
         try:
             await fetcher.sync_all_known_members()
         except Exception:
@@ -188,8 +189,8 @@ async def daily_chat_sync() -> None:
 
     except Exception:
         logger.exception("采集任务异常终止")
+        raise  # 交给 runner 统一记「定时任务失败」日志
     finally:
-        await session.close()
         if api is not None:
             await api.close()
 

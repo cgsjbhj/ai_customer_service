@@ -4,13 +4,15 @@
 # @File: test_scheduler.py
 # @Author: 金松
 # @Date: 2026/7/10
-# @Desc: Asyncz 调度器单元测试 — 验证 store/调度器构造、任务注册幂等性
+# @Desc: Asyncz 调度器单元测试 — 验证 store/调度器构造、任务注册（来自装饰器注册表）
+
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
-from scheduler.scheduler import _create_store, create_scheduler, register_tasks
+from scheduler.scheduler import _create_store, build_scheduler, register_tasks
 
 
 class TestCreateStore:
@@ -34,17 +36,17 @@ class TestCreateStore:
         assert isinstance(store, RedisStore)
 
 
-class TestCreateScheduler:
-    """create_scheduler — AsyncIOScheduler 实例构造"""
+class TestBuildScheduler:
+    """build_scheduler — AsyncIOScheduler 实例构造"""
 
     def test_returns_asyncz_scheduler(self) -> None:
         """验证返回 AsyncIOScheduler 实例"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         assert isinstance(scheduler, AsyncIOScheduler)
 
     def test_configured_stores_and_executors(self) -> None:
         """验证 stores/executors/task_defaults 配置正确"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         assert "default" in scheduler.stores
         assert isinstance(scheduler.stores["default"], RedisStore)
         assert "default" in scheduler.executors
@@ -54,32 +56,25 @@ class TestCreateScheduler:
 
     def test_timezone_is_asia_shanghai(self) -> None:
         """验证时区设置为 Asia/Shanghai"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         assert str(scheduler.timezone) == "Asia/Shanghai"
 
 
 class TestRegisterTasks:
-    """register_tasks — 任务注册逻辑"""
+    """register_tasks — 遍历装饰器注册表"""
 
-    @pytest.fixture(autouse=True)
-    def _reset_registered_flag(self) -> None:
-        """每个测试前重置 _REGISTERED 标志"""
-        import scheduler.scheduler as mod
-
-        mod._state["registered"] = False
-        yield
-
-    def test_register_sample_task(self) -> None:
+    def test_register_daily_chat_sync(self) -> None:
         """验证注册后 daily_chat_sync 存在"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         task = scheduler.get_task("daily_chat_sync")
         assert task is not None
         assert task.id == "daily_chat_sync"
+        assert task.name == "每日企微群聊记录采集"
 
     def test_register_daily_chat_summary_task(self) -> None:
         """验证注册后 daily_chat_summary 存在且触发时间为凌晨 3:00"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         task = scheduler.get_task("daily_chat_summary")
         assert task is not None
@@ -88,7 +83,7 @@ class TestRegisterTasks:
 
     def test_register_daily_chat_analysis_report_task(self) -> None:
         """验证注册后 daily_chat_analysis_report 存在且名称为'每日聊天记录分析报告'"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         task = scheduler.get_task("daily_chat_analysis_report")
         assert task is not None
@@ -96,22 +91,131 @@ class TestRegisterTasks:
         assert task.name == "每日聊天记录分析报告"
 
     def test_register_is_idempotent(self) -> None:
-        """验证重复调用 register_tasks 不重复注册"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        """验证重复调用 register_tasks 不重复注册（replace_existing=True 保证幂等，无 _state 标志）"""
+        scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         register_tasks(scheduler)
-
-        # 只应注册一次
         tasks = scheduler.get_tasks()
         chat_sync_tasks = [t for t in tasks if t.id == "daily_chat_sync"]
         assert len(chat_sync_tasks) == 1
 
     def test_get_tasks_returns_registered(self) -> None:
         """验证 get_tasks 返回已注册的全部任务"""
-        scheduler = create_scheduler("redis://localhost:6379/0")
+        scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         tasks = scheduler.get_tasks()
-        assert len(tasks) >= 1
         task_ids = [t.id for t in tasks]
         assert "daily_chat_sync" in task_ids
         assert "daily_chat_summary" in task_ids
+        assert "daily_chat_analysis_report" in task_ids
+
+
+# ─ 注册表与运行时 ────────────────────────────────────────────
+
+
+class TestRegistry:
+    """scheduler.registry — @task 装饰器注册表"""
+
+    def test_three_tasks_registered(self) -> None:
+        """三个内置任务均被 @task 装饰并注册"""
+        from scheduler.registry import all_tasks
+
+        ids = {spec.id for spec in all_tasks()}
+        assert ids == {"daily_chat_sync", "daily_chat_summary", "daily_chat_analysis_report"}
+
+    def test_cron_trigger_args_preserved(self) -> None:
+        """任务自描述的 cron 时间符合「行为保持」要求"""
+        from scheduler.registry import all_tasks
+
+        spec_map = {spec.id: spec for spec in all_tasks()}
+        assert spec_map["daily_chat_sync"].trigger_args == {"hour": "1", "minute": "0"}
+        assert spec_map["daily_chat_summary"].trigger_args == {"hour": "3", "minute": "0"}
+        assert spec_map["daily_chat_analysis_report"].trigger_args == {"hour": "3", "minute": "0"}
+
+    def test_decorator_returns_original_func(self) -> None:
+        """@task 装饰器返回原函数，仍可直接调用"""
+
+        from scheduler.registry import task, all_tasks
+        from scheduler.runner import TaskContext
+
+        @task(id="_test_probe", name="测试探针", hour="5", minute="30")
+        async def _probe(ctx: TaskContext) -> None:
+            return None
+
+        assert callable(_probe)
+        specs = {s.id for s in all_tasks()}
+        assert "_test_probe" in specs
+
+
+# ─ 运行时 run_task ────────────────────────────────────────────
+
+
+class TestRunTask:
+    """scheduler.runner.run_task — 异常边界、日志、session 生命周期"""
+
+    async def test_success_logs_completion(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from scheduler.registry import TaskSpec
+        from scheduler.runner import TaskContext, run_task
+
+        async def ok(ctx: TaskContext) -> None:
+            return None
+
+        spec = TaskSpec(func=ok, id="t_ok", name="OK", trigger_args={})
+        await run_task(spec)  # 不抛即通过
+
+    async def test_exception_is_swallowed(self) -> None:
+        """任务抛异常时 runner 捕获并记日志，不上抛"""
+        from scheduler.registry import TaskSpec
+        from scheduler.runner import TaskContext, run_task
+
+        async def boom(ctx: TaskContext) -> None:
+            raise RuntimeError("kaboom")
+
+        spec = TaskSpec(func=boom, id="t_boom", name="BOOM", trigger_args={})
+        await run_task(spec)  # 不应上抛 RuntimeError
+
+    async def test_needs_db_false_skips_session(self) -> None:
+        from scheduler.registry import TaskSpec
+        from scheduler.runner import TaskContext, run_task
+
+        captured: dict = {}
+
+        async def no_db(ctx: TaskContext) -> None:
+            captured["db"] = ctx.db
+
+        spec = TaskSpec(func=no_db, id="t_nodb", name="NO_DB", trigger_args={}, needs_db=False)
+        await run_task(spec)
+        assert captured["db"] is None
+
+
+# ─ reclaim 公共函数 ─────────────────────────────────────────
+
+
+class TestReclaimHelper:
+    """scheduler.reclaim.reclaim_stale_generating"""
+
+    async def test_commit_when_reclaimed(self) -> None:
+        from scheduler.reclaim import reclaim_stale_generating
+
+        fake_db = MagicMock()
+        fake_db.commit = AsyncMock()
+        repo_instance = MagicMock()
+        repo_instance.reclaim_stale_generating = AsyncMock(return_value=3)
+        repo_cls = MagicMock(return_value=repo_instance)
+
+        reclaimed = await reclaim_stale_generating(fake_db, repo_cls)
+        assert reclaimed == 3
+        fake_db.commit.assert_awaited_once()
+
+    async def test_no_commit_when_zero(self) -> None:
+        from scheduler.reclaim import reclaim_stale_generating
+
+        fake_db = MagicMock()
+        fake_db.commit = AsyncMock()
+        repo_instance = MagicMock()
+        repo_instance.reclaim_stale_generating = AsyncMock(return_value=0)
+        repo_cls = MagicMock(return_value=repo_instance)
+
+        reclaimed = await reclaim_stale_generating(fake_db, repo_cls)
+        assert reclaimed == 0
+        fake_db.commit.assert_not_awaited()

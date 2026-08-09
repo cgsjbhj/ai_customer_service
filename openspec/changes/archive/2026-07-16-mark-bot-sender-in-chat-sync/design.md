@@ -5,7 +5,7 @@
 - `decryptor.py` — `MessageDecryptor`：RSA + C-SDK 解密，`_format()` 把解密消息格式化为统一结构 `{msgid, from_user, msgtype, content, sdkfileid, msgtime}`。
 - `fetcher.py` — `ChatFetcher`：编排拉取/解密/群验证/按日期分组；持有 `_target_userid`，当前**仅**用于 `_ensure_known_rooms` 筛选机器人所在的群。
 - `persister.py` — `ChatPersister`：按 (collect_date, roomid) upsert 到 `chat_record_days.messages_json`（JSON 数组透传）。
-- `sync_task.py` — `daily_chat_sync`：Asyncz 入口，从 `WEWORK_TARGET_USERID`（默认 `jiedanzhuli6`）注入 `_target_userid`。
+- `sync_task.py` — `daily_chat_sync`：Asyncz 入口，从 `WEWORK_TARGET_USERID`（默认 `maiyun`）注入 `_target_userid`。
 
 约束（项目红线）：
 

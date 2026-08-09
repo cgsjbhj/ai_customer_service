@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.wecom_user import WecomExternalUserRepository
 from scheduler.chat_sync.fetcher import ChatFetcher
 
-_TARGET_USERID = "jiedanzhuli6"
+_TARGET_USERID = "maiyun"
 _KNOWN_ROOMID = "wr_known_room"
 
 

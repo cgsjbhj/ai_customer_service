@@ -9,7 +9,7 @@
 
 import ctypes
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from scheduler.chat_sync._preload import PRELOADED_LIB, PRELOADED_LIB_PATH
 from utils.logger_setup import logger
@@ -23,6 +23,18 @@ class Slice_t(ctypes.Structure):
     _fields_ = [
         ("buf", ctypes.c_char_p),  # 数据缓冲区指针
         ("len", ctypes.c_int),  # 数据长度
+    ]
+
+
+class MediaData_t(ctypes.Structure):
+    """C-SDK MediaData_t: 媒体数据分片结构体"""
+
+    _fields_ = [
+        ("outindexbuf", ctypes.c_char_p),  # 下次续传 indexbuf
+        ("out_len", ctypes.c_int),  # outindexbuf 长度
+        ("data", ctypes.c_char_p),  # 本次数据缓冲区
+        ("data_len", ctypes.c_int),  # 本次数据长度
+        ("is_finish", ctypes.c_int),  # 是否拉取完成(1=完成, 0=未完)
     ]
 
 
@@ -76,6 +88,9 @@ class SDKManager:
         self._GetContentFromSlice: Optional[Any] = None
         self._GetSliceLen: Optional[Any] = None
         self._DestroySdk: Optional[Any] = None
+        self._NewMediaData: Optional[Any] = None
+        self._FreeMediaData: Optional[Any] = None
+        self._GetMediaData: Optional[Any] = None
 
     # ── 公开属性 ────────────────────────────────────
 
@@ -123,6 +138,9 @@ class SDKManager:
         self._GetContentFromSlice = self._lib.GetContentFromSlice  # type: ignore[attr-defined]
         self._GetSliceLen = self._lib.GetSliceLen  # type: ignore[attr-defined]
         self._DestroySdk = self._lib.DestroySdk  # type: ignore[attr-defined]
+        self._NewMediaData = self._lib.NewMediaData  # type: ignore[attr-defined]
+        self._FreeMediaData = self._lib.FreeMediaData  # type: ignore[attr-defined]
+        self._GetMediaData = self._lib.GetMediaData  # type: ignore[attr-defined]
 
         # 设置返回类型和参数类型
         self._NewSdk.restype = WeWorkFinanceSdk_t
@@ -152,6 +170,18 @@ class SDKManager:
         self._GetSliceLen.argtypes = [ctypes.POINTER(Slice_t)]
         self._DestroySdk.restype = None
         self._DestroySdk.argtypes = [WeWorkFinanceSdk_t]
+        self._GetMediaData.restype = ctypes.c_int
+        self._GetMediaData.argtypes = [
+            WeWorkFinanceSdk_t,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.POINTER(MediaData_t),
+        ]
+        self._NewMediaData.restype = ctypes.POINTER(MediaData_t)
+        self._FreeMediaData.argtypes = [ctypes.POINTER(MediaData_t)]
 
     def init_sdk(self) -> int:
         """
@@ -256,6 +286,77 @@ class SDKManager:
             return json.loads(content.decode("utf-8"))
         finally:
             self._FreeSlice(msg)
+
+    def get_media_data(self, sdkfileid: str) -> Optional[bytes]:
+        """
+        按 sdkfileid 分片拉取完整媒体文件（图片）
+
+        每次调用拉取约 512KB 分片，依据 outindexbuf 续传，直至 is_finish 标记完成，
+        累积各分片 data 字节后拼接返回。
+
+        :param sdkfileid: 图片消息中的 sdkfileid
+        :type sdkfileid: str
+        :return: 拼接完整的媒体文件字节，文件过大 (10010) 返回 None
+        :rtype: Optional[bytes]
+        :raises RuntimeError: SDK 未初始化或分片拉取失败时抛出
+        """
+        self._require_available()
+
+        if self._GetMediaData is None or self._NewMediaData is None or self._FreeMediaData is None:
+            raise RuntimeError("SDK 函数未加载")
+
+        chunks: List[bytes] = []
+        indexbuf: bytes = b""
+
+        while True:
+            media = self._NewMediaData()
+            try:
+                proxy_b = self.proxy.encode("utf-8") if self.proxy else None
+                proxy_pwd_b = self.proxy_pwd.encode("utf-8") if self.proxy_pwd else None
+
+                ret = self._GetMediaData(
+                    self._sdk,
+                    indexbuf,
+                    sdkfileid.encode("utf-8"),
+                    proxy_b,
+                    proxy_pwd_b,
+                    self.timeout,
+                    media,
+                )
+                if ret == 10010:
+                    logger.warning(f"GetMediaData 图片过大无法下载 sdkfileid={sdkfileid}")
+                    return None
+                if ret != 0:
+                    raise RuntimeError(f"GetMediaData 返回错误码: {ret}")
+
+                chunks.append(self._read_media_data(media))
+                if media.contents.is_finish == 1:
+                    break
+                indexbuf = media.contents.outindexbuf
+            finally:
+                self._FreeMediaData(media)
+
+        return b"".join(chunks)
+
+    def _read_media_data(self, media: Any) -> bytes:
+        """
+        读取 MediaData_t.data 指向的原始字节
+
+        data 字段类型为 c_char_p，直接读取字段值会在首个 NUL 字节处截断
+        （二进制图片常含 NUL），因此通过读取字段内存中保存的原始指针，
+        再以 data_len 精确读取完整字节。
+
+        :param media: MediaData_t 实例或 POINTER(MediaData_t)
+        :type media: Any
+        :return: 本次分片的原始数据字节
+        :rtype: bytes
+        """
+        struct = media if isinstance(media, MediaData_t) else media.contents
+        data_addr = ctypes.cast(
+            ctypes.addressof(struct) + MediaData_t.data.offset,
+            ctypes.POINTER(ctypes.c_void_p),
+        )[0]
+        return ctypes.string_at(data_addr, struct.data_len)
 
     def destroy(self) -> None:
         """

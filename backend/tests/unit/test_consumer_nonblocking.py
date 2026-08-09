@@ -32,7 +32,8 @@ async def test_import_does_not_block_event_loop() -> None:
     raw = json.dumps(
         {
             "task_id": "t1",
-            "file_path": "/nonexistent-skip-cleanup.txt",
+            "cos_key": "ai-customer-service/knowledge/2026-08-03/x.txt",
+            "file_record_id": 1,
             "file_name": "x.txt",
             "uploader": "u",
             "knowledge_base_id": "kb",

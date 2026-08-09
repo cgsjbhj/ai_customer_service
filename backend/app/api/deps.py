@@ -19,7 +19,7 @@ from app.models.user import User
 from app.repositories.user import UserRepository
 from app.utils.security import decode_access_token
 
-__all__ = ["get_db", "get_current_user", "require_admin"]
+__all__ = ["get_db", "get_current_user", "get_current_user_optional", "require_admin"]
 
 
 async def get_current_user(
@@ -81,6 +81,36 @@ async def get_current_user(
             message="账号已禁用",
             status_code=status.HTTP_403_FORBIDDEN,
         )
+    return user
+
+
+async def get_current_user_optional(
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Optional[User]:
+    """
+    Webhook 兼容: 无 token 时返回 None 而非 401
+    :param authorization: Authorization 请求头
+    :type authorization: Optional[str]
+    :param db: 数据库 session
+    :type db: AsyncSession
+    :return: 当前用户，无 token 时返回 None
+    :rtype: Optional[User]
+    """
+    token = _extract_bearer_token(authorization)
+    if token is None:
+        return None
+    try:
+        payload = decode_access_token(token)
+    except (jwt.ExpiredSignatureError, jwt.PyJWTError):
+        return None
+    try:
+        user_id = int(payload.get("sub"))
+    except (TypeError, ValueError):
+        return None
+    user = await UserRepository(db).get_by_id(user_id)
+    if user is None or not user.is_active:
+        return None
     return user
 
 

@@ -23,6 +23,7 @@ from consumer.queue_names import (
     AGENT_TASK_QUEUE,
     CONVERSATION_PERSIST_QUEUE,
     KNOWLEDGE_IMPORT_QUEUE,
+    WEBHOOK_AGENT_TASK_QUEUE,
 )
 from utils.constants import (
     CONSUMER_GROUP,
@@ -31,6 +32,8 @@ from utils.constants import (
     PERSIST_GROUP,
     PERSIST_STREAM,
     TASK_STREAM,
+    WEBHOOK_GROUP,
+    WEBHOOK_TASK_STREAM,
 )
 from utils.logger_setup import logger
 
@@ -67,7 +70,7 @@ def build_redis_stream_topologies(
     process_id: Optional[int] = None,
 ) -> Dict[str, RedisStreamTopology]:
     """
-    构建三个逻辑队列到现有 Redis Streams 拓扑的映射
+    构建四个逻辑队列到现有 Redis Streams 拓扑的映射
     :param process_id: 用于生成进程唯一消费者名称的进程 ID，默认使用当前进程
     :type process_id: Optional[int]
     :return: 以逻辑队列名索引的 Redis Streams 拓扑
@@ -91,6 +94,12 @@ def build_redis_stream_topologies(
             stream_name=KNOWLEDGE_IMPORT_STREAM,
             group_name=KNOWLEDGE_IMPORT_GROUP,
             consumer_name=f"gm-knowledge-worker-{resolved_process_id}",
+            polling_interval=REDIS_STREAM_POLLING_INTERVAL_MS,
+        ),
+        WEBHOOK_AGENT_TASK_QUEUE: RedisStreamTopology(
+            stream_name=WEBHOOK_TASK_STREAM,
+            group_name=WEBHOOK_GROUP,
+            consumer_name=f"gm-webhook-worker-{resolved_process_id}",
             polling_interval=REDIS_STREAM_POLLING_INTERVAL_MS,
         ),
     }

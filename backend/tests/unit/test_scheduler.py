@@ -116,12 +116,17 @@ class TestRegisterTasks:
 class TestRegistry:
     """scheduler.registry — @task 装饰器注册表"""
 
-    def test_three_tasks_registered(self) -> None:
-        """三个内置任务均被 @task 装饰并注册"""
+    def test_four_tasks_registered(self) -> None:
+        """四个内置任务均被 @task 装饰并注册"""
         from scheduler.registry import all_tasks
 
         ids = {spec.id for spec in all_tasks()}
-        assert ids == {"daily_chat_sync", "daily_chat_summary", "daily_chat_analysis_report"}
+        assert ids == {
+            "daily_chat_sync",
+            "daily_chat_summary",
+            "daily_chat_analysis_report",
+            "cleanup_pending_file_records",
+        }
 
     def test_cron_trigger_args_preserved(self) -> None:
         """任务自描述的 cron 时间符合「行为保持」要求"""
@@ -135,7 +140,7 @@ class TestRegistry:
     def test_decorator_returns_original_func(self) -> None:
         """@task 装饰器返回原函数，仍可直接调用"""
 
-        from scheduler.registry import task, all_tasks
+        from scheduler.registry import all_tasks, task
         from scheduler.runner import TaskContext
 
         @task(id="_test_probe", name="测试探针", hour="5", minute="30")

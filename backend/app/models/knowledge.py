@@ -5,20 +5,32 @@
 # @Author: 金松
 # @Date: 2026/7/14
 # @Desc: 知识库 ORM 模型 — 存储分段后的知识记录 (元数据 + 原始文本)
-from sqlalchemy import BigInteger, Integer, String, Text
+from typing import Optional
+
+from sqlalchemy import BigInteger, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
 
 
 class Knowledge(Base):
-    """知识库记录 — 一条知识对应一个分段 chunk"""
+    """
+    知识库记录 — 一条知识对应一个分段 chunk
+
+    :ivar file_record_id: 关联 file_records 表 id (历史数据为 NULL, 可空)
+    """
 
     __tablename__ = "knowledges"
 
     # ---- 文件溯源 ----
     file_name: Mapped[str] = mapped_column(String(255), nullable=False, comment="源文件名")
     line_number: Mapped[int] = mapped_column(Integer, default=0, comment="文件行号 (txt段落序号/csv-excel行号)")
+    file_record_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("file_records.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+        comment="关联 file_records 表 id",
+    )
 
     # ---- 上传 & 归属 ----
     uploader: Mapped[str] = mapped_column(String(100), nullable=False, comment="上传人")

@@ -7,16 +7,19 @@
 # @Desc: Redis 客户端单例 (按 db 分实例, 连接池复用, 自动重连 + Lua 脚本)
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import json
 import os
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+import uuid
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 import redis.asyncio as aioredis
 from redis.asyncio import Redis as AIORedis
 from redis.asyncio.connection import ConnectionPool
+from redis.exceptions import NoScriptError
 
 from app.core.config import settings
 from utils.logger_setup import logger
@@ -36,6 +39,22 @@ _REDIS_PASSWORD = settings.REDIS_PASSWORD
 # ---- Seq ID 相关常量 ----
 SEQ_CACHE_PREFIX = "seq:conv:"
 SEQ_CACHE_TTL = 1800  # 30 分钟
+
+# ---- 分布式锁相关常量 ----
+LOCK_DEFAULT_TTL = 180  # 锁默认 TTL (秒): 持有者进程崩溃后自动释放兜底窗口
+# 释放锁 Lua 脚本: 仅当 key 当前值等于 ARGV[1] (持有者 token) 才删除, 防止误删他人锁
+_RELEASE_LOCK_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+else
+    return 0
+end
+"""
+
+# release_lock 的 Lua 脚本 SHA1 缓存 (模块级)
+# SCRIPT LOAD 的 sha1 仅取决于脚本内容 (常量), 且本项目单一 REDIS_HOST → 所有 db 连同一 server,
+# sha1 全局唯一可缓存; Redis FLUSHSCRIPT/重启清脚本缓存时 evalsha 抛 NoScriptError → 重新 LOAD
+_RELEASE_LOCK_SHA1: Optional[str] = None
 
 
 def _async_reconnect_decorator(func):
@@ -238,6 +257,77 @@ class RedisClient:
         conn = await self.get_conn()
         await conn.delete(f"{SEQ_CACHE_PREFIX}{session_id}")
 
+    # ---- 分布式锁 ----
+
+    @_async_reconnect_decorator
+    async def acquire_lock(self, key: str, ttl: int = LOCK_DEFAULT_TTL) -> Optional[str]:
+        """
+        获取分布式锁 (SET NX EX 原子抢占)
+
+        成功返回持有者 token (uuid4 hex); 失败 (已被其他持有者占用) 返回 None。
+        锁带 TTL 兜底, 持有者进程崩溃后自动过期释放。
+
+        :param key: Redis 锁键 (含业务前缀, 由调用方构造, 如 lock:file_md5:{md5})
+        :type key: str
+        :param ttl: 锁 TTL (秒), 默认 180
+        :type ttl: int
+        :return: 锁持有者 token; 抢占失败返回 None
+        :rtype: Optional[str]
+        """
+        token = uuid.uuid4().hex
+        ok = await self._conn.set(key, token, nx=True, ex=ttl)
+        return token if ok else None
+
+    @_async_reconnect_decorator
+    async def release_lock(self, key: str, token: str) -> bool:
+        """
+        释放分布式锁 (Lua 脚本校验 token)
+
+        仅当锁当前值等于传入 token (即本人持有) 时才 DEL,
+        否则视为锁已易主/过期, 不删除, 避免误删他人锁。
+
+        :param key: Redis 锁键 (含业务前缀, 由调用方构造)
+        :type key: str
+        :param token: 持有者 token (acquire_lock 返回值)
+        :type token: str
+        :return: 是否真的删除了锁 (True=释放成功, False=token 不匹配未释放)
+        :rtype: bool
+        """
+        # 模块级缓存 sha1: 首次或被 Redis 清缓存后 SCRIPT LOAD, 后续直接 EVALSHA (省一次 RTT)
+        global _RELEASE_LOCK_SHA1
+        if _RELEASE_LOCK_SHA1 is None:
+            _RELEASE_LOCK_SHA1 = await self._conn.script_load(_RELEASE_LOCK_LUA)
+        try:
+            result = await self._conn.evalsha(_RELEASE_LOCK_SHA1, 1, key, token)
+        except NoScriptError:
+            # Redis FLUSHSCRIPT/重启清了脚本缓存, 重新 LOAD 更新缓存后再 EVALSHA
+            _RELEASE_LOCK_SHA1 = await self._conn.script_load(_RELEASE_LOCK_LUA)
+            result = await self._conn.evalsha(_RELEASE_LOCK_SHA1, 1, key, token)
+        return result == 1
+
+    @contextlib.asynccontextmanager
+    async def lock(self, key: str, ttl: int = LOCK_DEFAULT_TTL) -> AsyncIterator[Optional[str]]:
+        """
+        分布式锁上下文管理器: 抢锁 → yield token → 自动释放
+
+        业务代码 ``async with client.lock(key) as token:`` 即可, 无需手动释放;
+        token 为 None 表示抢占失败 (已被他人持有), 调用方按业务决定拒绝或重试。
+        body 抛异常时 ``__aexit__`` 仍会释放 (仅当 token 非空)。
+
+        :param key: Redis 锁键 (含业务前缀, 由调用方构造)
+        :type key: str
+        :param ttl: 锁 TTL (秒), 默认 180
+        :type ttl: int
+        :yield: 锁持有者 token; 抢占失败 yield None
+        :rtype: AsyncIterator[Optional[str]]
+        """
+        token = await self.acquire_lock(key, ttl)
+        try:
+            yield token
+        finally:
+            if token is not None:
+                await self.release_lock(key, token)
+
     # ---- Lua 脚本管理 ----
 
     async def init_lua_scripts(self) -> bool:
@@ -317,7 +407,7 @@ class RedisClient:
             try:
                 result = await self._conn.evalsha(sha1, 1, _key, *data_args)
                 return self._handle_lua_script_result(result)
-            except aioredis.NoScriptError:
+            except NoScriptError:
                 # SHA1 缓存丢失, 重新加载
                 script_path = os.path.join(self._lua_scripts_path, f"{script_name}.lua")
                 if os.path.isfile(script_path):

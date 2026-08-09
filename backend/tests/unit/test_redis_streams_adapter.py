@@ -30,6 +30,7 @@ from consumer.queue_names import (
     AGENT_TASK_QUEUE,
     CONVERSATION_PERSIST_QUEUE,
     KNOWLEDGE_IMPORT_QUEUE,
+    WEBHOOK_AGENT_TASK_QUEUE,
 )
 from consumer.redis_streams_adapter import (
     REDIS_STREAM_POLLING_INTERVAL_MS,
@@ -45,6 +46,8 @@ from utils.constants import (
     PERSIST_GROUP,
     PERSIST_STREAM,
     TASK_STREAM,
+    WEBHOOK_GROUP,
+    WEBHOOK_TASK_STREAM,
 )
 
 
@@ -189,7 +192,7 @@ def test_broker_adapter_contract_has_no_redis_types() -> None:
 
 def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -> None:
     """
-    验证三个逻辑队列映射到现有 Stream、消费者组和进程唯一名称
+    验证四个逻辑队列映射到现有 Stream、消费者组和进程唯一名称
     :return: None
     :rtype: None
     """
@@ -199,6 +202,7 @@ def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -
         AGENT_TASK_QUEUE,
         CONVERSATION_PERSIST_QUEUE,
         KNOWLEDGE_IMPORT_QUEUE,
+        WEBHOOK_AGENT_TASK_QUEUE,
     }
     assert (
         topologies[AGENT_TASK_QUEUE].stream_name,
@@ -215,6 +219,11 @@ def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -
         topologies[KNOWLEDGE_IMPORT_QUEUE].group_name,
         topologies[KNOWLEDGE_IMPORT_QUEUE].consumer_name,
     ) == (KNOWLEDGE_IMPORT_STREAM, KNOWLEDGE_IMPORT_GROUP, "gm-knowledge-worker-321")
+    assert (
+        topologies[WEBHOOK_AGENT_TASK_QUEUE].stream_name,
+        topologies[WEBHOOK_AGENT_TASK_QUEUE].group_name,
+        topologies[WEBHOOK_AGENT_TASK_QUEUE].consumer_name,
+    ) == (WEBHOOK_TASK_STREAM, WEBHOOK_GROUP, "gm-webhook-worker-321")
 
     for topology in topologies.values():
         assert topology.polling_interval == REDIS_STREAM_POLLING_INTERVAL_MS

@@ -8,7 +8,7 @@
 
 import os
 from functools import lru_cache
-from typing import List, Literal
+from typing import Any, Dict, List, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -73,10 +73,11 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = Field(...)  # 必填, 无默认值
     LLM_BASE_URL: str = "https://api.openai.com/v1"
     LLM_MODEL: str = "gpt-4o-mini"
-    # 单次 LLM 请求超时 (秒): 避免 API hang 时永久阻塞单线程消费者 worker (AgentTask max_workers)
-    LLM_REQUEST_TIMEOUT: int = 60
     # 单次 LLM 响应 token 上限: 显式约束避免 DeepSeek 默认值截断结构化输出 (chat_analysis_report 多维分析)
     LLM_MAX_TOKENS: int = 8192
+    # 单次 LLM 请求超时 (秒): DeepSeek 处理运营分析 (大批量群聊文本) 正常 30-90s, 默认 120s;
+    # 配合 LLMClient retry_times=2 最坏 360s 后最终失败, 不会无限 hang 阻塞消费者 worker
+    LLM_REQUEST_TIMEOUT: int = 120
     # 聊天分析中不需要回复的客户收尾消息（JSON 数组，可通过 .env.{APP_ENV} 覆盖）
     CHAT_ANALYSIS_ENDING_MESSAGE_TEXTS: List[str] = [
         "好的",
@@ -114,7 +115,7 @@ class Settings(BaseSettings):
     WEWORK_RSA_PRIVATE_KEY_PATH: str = ""
     WEWORK_SDK_LIB_PATH: str = "./lib/libWeWorkFinanceSdk_C.so"
     WEWORK_TIMEOUT: int = 30
-    WEWORK_TARGET_USERID: str = "jiedanzhuli6"
+    WEWORK_TARGET_USERID: str = "maiyun"
 
     # ---- 企微应用消息推送（聊天分析报告）----
     WEWORK_BOT_AGENT_ID: str = ""
@@ -147,7 +148,30 @@ class Settings(BaseSettings):
 
     # ---- 文件上传 ----
     KNOWLEDGE_MAX_FILE_SIZE_MB: int = 10
-    KNOWLEDGE_UPLOAD_DIR: str = "uploads/knowledge"
+
+    # ---- COS (腾讯云对象存储) ----
+    COS_SECRET_ID: str = Field(...)  # 必填, 无默认值
+    COS_SECRET_KEY: str = Field(...)  # 必填, 无默认值
+    COS_REGION: str = Field(...)  # 必填, 无默认值
+    COS_BUCKET: str = Field(...)  # 必填, 无默认值
+
+    # ---- 文件资产兜底清理 (scheduler) ----
+    KNOWLEDGE_CLEANUP_INTERVAL_MINUTES: int = 5  # job 扫描间隔 (分钟)
+    KNOWLEDGE_CLEANUP_PENDING_TIMEOUT_MINUTES: int = 10  # pending_delete_at 超时阈值 (分钟)
+
+    # ---- Webhook 匿名接入 ----
+    # 有机云IP白名单
+    WEBHOOK_IP_WHITELIST: List[str] = ["47.113.123.70", "120.78.7.228", "120.77.149.40", "47.113.120.80", "127.0.0.1"]
+    WEBHOOK_ROBOT_CONFIG: Dict[str, Dict[str, Any]] = {
+        "104fd5f78ed243f38abd286dd56b8320": {
+            "agent_id": "customer_service",
+            # 1有机云
+            "send_source": 1,
+            "access_key": "jinsong",
+            "access_secret": "Js123456",
+            "api_base_url": "https://www.yjiyun.com",
+        }
+    }
 
     @property
     def FASTSTREAM_REDIS_URL(self) -> str:

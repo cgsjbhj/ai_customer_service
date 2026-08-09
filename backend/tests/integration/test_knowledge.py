@@ -4,10 +4,95 @@
 # @File: test_knowledge.py
 # @Author: 金松
 # @Date: 2026/7/14
-# @Desc: 知识库 API 集成测试
+# @Desc: 知识库 API 集成测试 (导入 COS 链路 + 删除 ref_count 联动)
+
+import hashlib
+import json
+import uuid
+from typing import Optional
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from app.core.redis import RedisClient
+from app.models.file_record import FileRecord
+from app.models.knowledge import Knowledge
+from app.repositories.file_record_repository import FileRecordRepository
+from app.repositories.knowledge import KnowledgeRepository
+from utils.cos_uploader import CosUploadResult
+
+_COS_KEY = "ai-customer-service/knowledge/2026-08-03/hello.txt"
+_ACCESS_URL = "https://bucket.cos.ap-guangzhou.myqcloud.com/ai-customer-service/knowledge/2026-08-03/hello.txt"
+
+
+def _make_lock_client(acquire_return: Optional[str] = "token") -> RedisClient:
+    """
+    真实 RedisClient (唯一 host 规避单例) + mock 锁原语, 使 lock() 上下文管理器走真实逻辑
+
+    :param acquire_return: acquire_lock 返回值 ("token"=抢占成功, None=冲突)
+    :type acquire_return: Optional[str]
+    :return: 锁原语已 mock 的 RedisClient 实例
+    :rtype: RedisClient
+    """
+    client = RedisClient(host=f"test-{uuid.uuid4().hex}", port=6379, db=0, password="pw")
+    client.acquire_lock = AsyncMock(return_value=acquire_return)
+    client.release_lock = AsyncMock()
+    return client
+
+
+def _import_knowledge_content() -> bytes:
+    """合法 txt 文件内容"""
+    return b"Q1\nA1"
+
+
+async def _create_knowledge(db_session, file_record_id, file_md5: str = "content-md5-1") -> Knowledge:
+    import time
+
+    now_ms = int(time.time() * 1000)
+    record = Knowledge(
+        file_record_id=file_record_id,
+        file_name="hello.txt",
+        line_number=1,
+        uploader="testuser",
+        upload_time=now_ms,
+        last_modified_time=now_ms,
+        upload_source=1,
+        file_type="txt",
+        knowledge_base_id="kb-001",
+        content_md5=file_md5,
+        business_module="",
+        status=1,
+        original_text="Q1\nA1",
+        answer="A1",
+        question="Q1",
+        content_size=5,
+        recall_count=0,
+        hotness=0,
+    )
+    db_session.add(record)
+    await db_session.flush()
+    return record
+
+
+async def _create_file_record(db_session, md5: str, ref_count: int = 1) -> FileRecord:
+    record = FileRecord(
+        uploader="testuser",
+        file_name="hello.txt",
+        file_size_kb=1,
+        file_md5=md5,
+        ref_count=ref_count,
+        file_key=_COS_KEY,
+        download_url=_ACCESS_URL,
+        upload_source=1,
+        upload_status=3,
+        file_type="txt",
+        business_module="knowledge",
+    )
+    db_session.add(record)
+    await db_session.flush()
+    return record
 
 
 @pytest.mark.usefixtures("db_session")
@@ -19,40 +104,155 @@ class TestKnowledgeAPI:
     async def test_import_without_auth(self, db_client: AsyncClient):
         """未认证用户无法导入"""
         resp = await db_client.post(
-            "/knowledge/import?knowledge_base_id=kb-001",
+            "/knowledge/import",
+            data={"knowledge_base_id": "kb-001"},
             files={"file": ("test.txt", b"hello world", "text/plain")},
         )
         assert resp.status_code in (401, 403)
 
     async def test_import_unsupported_type(self, auth_client: AsyncClient):
-        """不支持的文件类型返回业务错误 (HTTP 200, code≠0)"""
+        """不支持的文件类型返回业务错误 (code≠0)"""
         resp = await auth_client.post(
-            "/knowledge/import?knowledge_base_id=kb-001",
+            "/knowledge/import",
+            data={"knowledge_base_id": "kb-001"},
             files={"file": ("test.pdf", b"%PDF-1.4...", "application/pdf")},
         )
-        # 认证通过后, 服务应返回 200 (业务校验), 业务 code 非 0
         data = resp.json()
-        assert resp.status_code == 200, f"期望 200, 实际 {resp.status_code}: {resp.text}"
         assert data.get("code", 0) != 0, f"期望业务 code 非 0: {data}"
+        assert "不支持的文件类型" in data.get("msg", "")
 
-    async def test_import_success(self, auth_client: AsyncClient):
-        """认证后成功上传返回 ImportTaskResponse"""
+    async def test_import_empty_file_returns_400(self, auth_client: AsyncClient):
+        """空文件返回业务错误 (code≠0)"""
         resp = await auth_client.post(
-            "/knowledge/import?knowledge_base_id=kb-001",
-            files={"file": ("hello.txt", b"hello world", "text/plain")},
+            "/knowledge/import",
+            data={"knowledge_base_id": "kb-001"},
+            files={"file": ("empty.txt", b"", "text/plain")},
         )
+        data = resp.json()
+        assert data.get("code", 0) != 0, f"期望业务 code 非 0: {data}"
+        assert "文件内容为空" in data.get("msg", "")
+
+    async def test_import_success_registers_file_record(self, auth_client: AsyncClient, db_session):
+        """上传新文件: 登记 file_record(ref_count=0, 已上传) + 发布含 cos_key/file_record_id 的任务"""
+        content = _import_knowledge_content()
+        md5 = hashlib.md5(content).hexdigest()
+        redis_conn = MagicMock()
+        redis_conn.xadd = AsyncMock(return_value="msg-id")
+        redis_conn.aclose = AsyncMock()
+        redis_cls = MagicMock()
+        redis_cls.from_url.return_value = redis_conn
+        uploader = MagicMock()
+        uploader.upload_bytes = AsyncMock(return_value=CosUploadResult(file_name="hello.txt", access_url=_ACCESS_URL))
+
+        with (
+            patch(
+                "app.api.endpoints.knowledge.get_redis_client",
+                AsyncMock(return_value=_make_lock_client()),
+            ),
+            patch("app.api.endpoints.knowledge.get_cos_uploader", return_value=uploader),
+            patch("app.services.knowledge_service.AIORedis", redis_cls),
+        ):
+            resp = await auth_client.post(
+                "/knowledge/import",
+                data={"knowledge_base_id": "kb-001"},
+                files={"file": ("hello.txt", content, "text/plain")},
+            )
+
         assert resp.status_code == 200
         data = resp.json()["data"]
         assert "task_id" in data
         assert "message" in data
 
+        # file_record 已登记 (ref_count=0, 已上传, 来源=知识库导入)
+        record = await FileRecordRepository(db_session).find_by_md5(md5)
+        assert record is not None
+        assert record.ref_count == 0
+        assert record.upload_status == 3
+        assert record.upload_source == 1
+        assert record.file_type == "txt"
+        assert record.file_key == _COS_KEY
+
+        # 任务载荷: cos_key + file_record_id, 无 file_path 残留
+        redis_conn.xadd.assert_awaited_once()
+        stream = redis_conn.xadd.call_args.args[0]
+        fields = redis_conn.xadd.call_args.args[1]
+        assert stream == "knowledge_import_stream"
+        payload = json.loads(fields["data"])
+        assert payload["cos_key"] == _COS_KEY
+        assert payload["file_record_id"] == record.id
+        assert "file_path" not in payload
+
+    async def test_import_same_md5_reuses_without_upload(self, auth_client: AsyncClient, db_session):
+        """同 md5 复用: 不重复上传 COS, 任务指向既有 file_record_id"""
+        content = _import_knowledge_content()
+        md5 = hashlib.md5(content).hexdigest()
+        existing = await _create_file_record(db_session, md5=md5, ref_count=0)
+        redis_conn = MagicMock()
+        redis_conn.xadd = AsyncMock(return_value="msg-id")
+        redis_conn.aclose = AsyncMock()
+        redis_cls = MagicMock()
+        redis_cls.from_url.return_value = redis_conn
+        uploader = MagicMock()
+        uploader.upload_bytes = AsyncMock()
+
+        with (
+            patch(
+                "app.api.endpoints.knowledge.get_redis_client",
+                AsyncMock(return_value=_make_lock_client()),
+            ),
+            patch("app.api.endpoints.knowledge.get_cos_uploader", return_value=uploader),
+            patch("app.services.knowledge_service.AIORedis", redis_cls),
+        ):
+            resp = await auth_client.post(
+                "/knowledge/import",
+                data={"knowledge_base_id": "kb-001"},
+                files={"file": ("hello.txt", content, "text/plain")},
+            )
+
+        assert resp.status_code == 200
+        # 未重复上传
+        uploader.upload_bytes.assert_not_awaited()
+        # 任务指向既有 file_record, cos_key 复用
+        fields = redis_conn.xadd.call_args.args[1]
+        payload = json.loads(fields["data"])
+        assert payload["file_record_id"] == existing.id
+        assert payload["cos_key"] == _COS_KEY
+        # 该 md5 仅一条活跃记录
+        rows = (await db_session.execute(select(FileRecord).where(FileRecord.file_md5 == md5))).scalars().all()
+        assert len(rows) == 1
+
+    async def test_import_lock_busy_returns_error(self, auth_client: AsyncClient):
+        """抢 md5 锁失败 (并发同 md5 上传中): 拒绝请求让客户端重试, 不进入临界区不上传 COS"""
+        content = _import_knowledge_content()
+        uploader = MagicMock()
+        uploader.upload_bytes = AsyncMock()
+
+        with (
+            patch(
+                "app.api.endpoints.knowledge.get_redis_client",
+                AsyncMock(return_value=_make_lock_client(acquire_return=None)),
+            ),
+            patch("app.api.endpoints.knowledge.get_cos_uploader", return_value=uploader),
+        ):
+            resp = await auth_client.post(
+                "/knowledge/import",
+                data={"knowledge_base_id": "kb-001"},
+                files={"file": ("hello.txt", content, "text/plain")},
+            )
+
+        data = resp.json()
+        assert data.get("code", 0) != 0, f"期望业务 code 非 0: {data}"
+        assert "请稍后重试" in data.get("msg", "")
+        # 抢锁失败 → 不进入去重临界区, 不上传 COS
+        uploader.upload_bytes.assert_not_awaited()
+
     # ── 列表 ────────────────────────────────────────────
 
     async def test_list_empty(self, auth_client: AsyncClient):
-        """空数据库时列表返回空"""
+        """过滤条件无命中时列表返回空 (测试库含既有数据, 用不存在的业务模块隔离)"""
         resp = await auth_client.post(
             "/knowledge/list",
-            json={"page_size": 10},
+            json={"page_size": 10, "business_module": "__no_such_module__"},
         )
         assert resp.status_code == 200
         data = resp.json()["data"]
@@ -67,7 +267,6 @@ class TestKnowledgeAPI:
             "/knowledge/list",
             json={"page_size": 200},
         )
-        # page_size=200 > 100, pydantic 会返回 422
         assert resp.status_code == 422
 
     async def test_set_status_validation(self, auth_client: AsyncClient):
@@ -85,3 +284,85 @@ class TestKnowledgeAPI:
             json={},
         )
         assert resp.status_code == 422
+
+    # ── 删除联动 ref_count ──────────────────────────────
+
+    async def test_delete_decrements_ref_count(self, auth_client: AsyncClient, db_session):
+        """删除一条知识: 物理删 + ref_count 递减 (>0 不触发清理)"""
+        md5 = hashlib.md5(_import_knowledge_content()).hexdigest()
+        fr = await _create_file_record(db_session, md5=md5, ref_count=2)
+        knowledge = await _create_knowledge(db_session, file_record_id=fr.id)
+        qc = MagicMock()
+        qc.delete = AsyncMock()
+
+        with (
+            patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
+
+        assert resp.status_code == 200
+        assert await KnowledgeRepository(db_session).get_active_by_id(knowledge.id) is None
+        got = await FileRecordRepository(db_session).get_by_id(fr.id)
+        assert got is not None
+        assert got.ref_count == 1
+        mock_cleanup.assert_not_awaited()
+
+    async def test_delete_last_reference_triggers_cleanup(self, auth_client: AsyncClient, db_session):
+        """删除最后一条引用: ref_count 归零, 事务外触发归零清理"""
+        md5 = hashlib.md5(_import_knowledge_content()).hexdigest()
+        fr = await _create_file_record(db_session, md5=md5, ref_count=1)
+        knowledge = await _create_knowledge(db_session, file_record_id=fr.id)
+        qc = MagicMock()
+        qc.delete = AsyncMock()
+
+        with (
+            patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
+
+        assert resp.status_code == 200
+        got = await FileRecordRepository(db_session).get_by_id(fr.id)
+        assert got is not None
+        assert got.ref_count == 0
+        mock_cleanup.assert_awaited_once_with(db_session, fr.id)
+
+    async def test_delete_null_file_record_skips_linkage(self, auth_client: AsyncClient, db_session):
+        """历史数据 file_record_id 为 NULL: 跳过 ref_count 联动"""
+        knowledge = await _create_knowledge(db_session, file_record_id=None)
+        qc = MagicMock()
+        qc.delete = AsyncMock()
+
+        with (
+            patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
+
+        assert resp.status_code == 200
+        assert await KnowledgeRepository(db_session).get_active_by_id(knowledge.id) is None
+        mock_cleanup.assert_not_awaited()
+
+    async def test_delete_cleanup_failure_returns_success(self, auth_client: AsyncClient, db_session):
+        """归零清理抛非 COS 异常: 删除已提交, 接口仍返回成功 (不冒 500, 留 scheduler 兜底)"""
+        md5 = hashlib.md5(_import_knowledge_content()).hexdigest()
+        fr = await _create_file_record(db_session, md5=md5, ref_count=1)
+        knowledge = await _create_knowledge(db_session, file_record_id=fr.id)
+        qc = MagicMock()
+        qc.delete = AsyncMock()
+
+        with (
+            patch(
+                "app.services.knowledge_service.cleanup_if_zero",
+                AsyncMock(side_effect=RuntimeError("db deadlock")),
+            ) as mock_cleanup,
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
+
+        # 删除已提交: 不因归零清理失败而冒 500
+        assert resp.status_code == 200
+        assert await KnowledgeRepository(db_session).get_active_by_id(knowledge.id) is None
+        # 归零清理被调用一次 (异常被吞, 留 scheduler 兜底)
+        mock_cleanup.assert_awaited_once()

@@ -38,36 +38,36 @@ class TestProcessMessage:
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
         ):
-                        mock_call.return_value = "AI 回复"
-                        mock_cfg.resolve.return_value = {
-                            "agent_id": "cs",
-                            "send_source": 1,
-                            "access_key": "ak",
-                            "access_secret": "as",
-                            "api_base_url": "https://yjy.example.com",
-                        }
-                        mock_adapter = AsyncMock()
-                        mock_adapter.send_message.return_value = True
-                        mock_adapter_cls.return_value = mock_adapter
-                        mock_write_coro = AsyncMock()
-                        mock_write.return_value = mock_write_coro
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = {
+                "agent_id": "cs",
+                "send_source": 1,
+                "access_key": "ak",
+                "access_secret": "as",
+                "api_base_url": "https://yjy.example.com",
+            }
+            mock_adapter = AsyncMock()
+            mock_adapter.send_message.return_value = True
+            mock_adapter_cls.return_value = mock_adapter
+            mock_write_coro = AsyncMock()
+            mock_write.return_value = mock_write_coro
 
-                        consumer = WebhookAgentConsumer()
-                        task: Dict[str, Any] = {
-                            "session_id": "s1",
-                            "agent_id": "cs",
-                            "robot_key": "rk1",
-                            "send_source": 1,
-                            "conversation_id": "conv-1",
-                            "content": "hello",
-                            "user_id": 1,
-                            "sender_name": "张三",
-                            "msg_type": 1,
-                        }
-                        await consumer.process_message(task)
+            consumer = WebhookAgentConsumer()
+            task: Dict[str, Any] = {
+                "session_id": "s1",
+                "agent_id": "cs",
+                "robot_key": "rk1",
+                "send_source": 1,
+                "conversation_id": "conv-1",
+                "content": "hello",
+                "user_id": 1,
+                "sender_name": "张三",
+                "msg_type": 1,
+            }
+            await consumer.process_message(task)
 
-                        mock_call.assert_called_once()
-                        mock_adapter.send_message.assert_called_once()
+            mock_call.assert_called_once()
+            mock_adapter.send_message.assert_called_once()
 
 
 class TestWriteConversation:

@@ -294,26 +294,30 @@ async def _send_message_webhook(
     )
     merged = await svc.handle_image_merge(webhook_req)
     if merged is None:
-        return success(MessagePair(
+        return success(
+            MessagePair(
+                question_seq_id=0,
+                question="",
+                question_at=0,
+                answer_seq_id=0,
+                answer="",
+                answer_at=0,
+                duration_ms=0,
+            )
+        )
+
+    await svc.publish_task(_session_id, agent_id, req.robotKey, send_source, merged, user_info["user_id"])
+    return success(
+        MessagePair(
             question_seq_id=0,
-            question="",
-            question_at=0,
+            question=merged.content,
+            question_at=_now_ms(),
             answer_seq_id=0,
             answer="",
             answer_at=0,
             duration_ms=0,
-        ))
-
-    await svc.publish_task(_session_id, agent_id, req.robotKey, send_source, merged, user_info["user_id"])
-    return success(MessagePair(
-        question_seq_id=0,
-        question=merged.content,
-        question_at=_now_ms(),
-        answer_seq_id=0,
-        answer="",
-        answer_at=0,
-        duration_ms=0,
-    ))
+        )
+    )
 
 
 @router.post("/conversations/delete", response_model=ApiResponse[dict])

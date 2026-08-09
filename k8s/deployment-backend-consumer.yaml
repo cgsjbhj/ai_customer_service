@@ -152,6 +152,11 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: SECRET_KEY
+            - name: REFRESH_KEY_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: REFRESH_KEY_SALT
             # COS (腾讯云对象存储)
             - name: COS_SECRET_ID
               valueFrom:

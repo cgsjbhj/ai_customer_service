@@ -38,9 +38,24 @@ class TokenResponse(BaseModel):
 
 
 class LoginResponse(TokenResponse):
-    """登录响应 (token + 当前用户)"""
+    """登录响应 (双 token + 设备标识 + 当前用户)"""
 
+    refresh_token: str
+    device_id: str
     user: UserPublic
+
+
+class RefreshRequest(BaseModel):
+    """刷新请求 (refresh_token)"""
+
+    refresh_token: str = Field(..., min_length=1, max_length=1024, description="刷新令牌")
+
+
+class RefreshResponse(BaseModel):
+    """刷新响应 (新 access_token; refresh_token 在轮换时签发, 宽限复用时返回当前 active refresh)"""
+
+    access_token: str
+    refresh_token: Optional[str] = None
 
 
 class ChangePasswordRequest(BaseModel):

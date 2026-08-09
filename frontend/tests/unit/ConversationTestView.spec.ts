@@ -47,9 +47,20 @@ vi.mock('@/api/modules/conversation', () => ({
   deleteConversation: vi.fn(),
 }))
 
+// 构造未过期 JWT, 避免 wsConnect 触发 refresh→登出流程 (onMounted 会预检 access 过期)
+function makeJwt(expSeconds: number): string {
+  const b64url = (obj: unknown): string =>
+    btoa(JSON.stringify(obj)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+  return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({ sub: '1', type: 'access', exp: expSeconds })}.sig`
+}
+
 // localStorage 存 token, 避免 wsConnect 真实建连
 const localStorageMock = (() => {
-  let store: Record<string, string> = { token: 'test-token' }
+  let store: Record<string, string> = {
+    token: makeJwt(Math.floor(Date.now() / 1000) + 3600),
+    refresh_token: 'rt-test',
+    device_id: 'dev-test',
+  }
   return {
     getItem: vi.fn((key: string) => store[key] ?? null),
     setItem: vi.fn((key: string, value: string) => {

@@ -7,11 +7,14 @@
 # @Desc: 依赖注入单元测试 (get_current_user/require_admin 各异常分支)
 
 
+from datetime import datetime, timezone
+
 import jwt
 from httpx import AsyncClient
 
 from app.core.config import settings
-from app.utils.security import create_access_token
+from app.core.constants import ErrorCode
+from app.utils.security import create_access_token, create_refresh_token
 
 
 class TestGetCurrentUser:
@@ -67,7 +70,7 @@ class TestGetCurrentUser:
         assert reg_resp.status_code == 200
 
         # 用合法密钥签发但不合法 sub
-        token = create_access_token(subject="not-a-number")
+        token = create_access_token(subject="not-a-number", device_id="dev-test")
         db_client.headers["Authorization"] = f"Bearer {token}"
         resp = await db_client.get("/me")
         assert resp.status_code == 401
@@ -94,7 +97,7 @@ class TestGetCurrentUser:
         uid = reg_resp.json()["data"]["id"]
 
         # 签发合法 token
-        token = create_access_token(subject=str(uid))
+        token = create_access_token(subject=str(uid), device_id="dev-test")
         db_client.headers["Authorization"] = f"Bearer {token}"
 
         # 从 DB 删除用户 (绕过逻辑删除直接用原始 delete)
@@ -119,6 +122,90 @@ class TestGetCurrentUser:
 
         resp = await auth_client.get("/me")
         assert resp.status_code == 403
+
+
+class TestGetCurrentUserTypeAndSession:
+    """get_current_user — type 防混用与会话校验 (D5 + 会话校验)"""
+
+    async def test_refresh_token_rejected_on_business_endpoint(self, db_client: AsyncClient) -> None:
+        """验证用 refresh_token (type=refresh) 调业务端点返回 401 (D5 防混用)"""
+        created_at = datetime.now(timezone.utc)
+        refresh = create_refresh_token(subject="1", device_id="dev-test", session_created_at=created_at)
+        db_client.headers["Authorization"] = f"Bearer {refresh}"
+        resp = await db_client.get("/me")
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["code"] == 1002  # UNAUTHORIZED
+
+    async def test_access_token_without_device_id_rejected(self, db_client: AsyncClient) -> None:
+        """验证无 device_id 的旧 access token (type=access 但缺 device_id) 被拒 (不写兼容性代码)"""
+        now = datetime.now(timezone.utc)
+        payload = {
+            "sub": "1",
+            "type": "access",
+            "iat": now,
+            "exp": now.timestamp() + 1800,
+        }
+        token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+        db_client.headers["Authorization"] = f"Bearer {token}"
+        resp = await db_client.get("/me")
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["code"] == 1002
+
+    async def test_access_token_missing_session_rejected(self, db_client: AsyncClient, db_session) -> None:
+        """验证无 Redis 会话的 access token (用户存在但未登录/会话已吊销) 返回 401"""
+        from app.models.registration_code import RegistrationCode
+
+        code = RegistrationCode(code="no-session-code", quantity=5)
+        db_session.add(code)
+        await db_session.flush()
+
+        reg_resp = await db_client.post(
+            "/register",
+            json={
+                "username": "nosessionuser",
+                "nickname": "无会话",
+                "password": "Pass@123456",
+                "registration_code": "no-session-code",
+            },
+        )
+        uid = reg_resp.json()["data"]["id"]
+
+        # 用户存在但从未登录建会话 -> 会话校验失败 -> 401
+        token = create_access_token(subject=str(uid), device_id="dev-nosession")
+        db_client.headers["Authorization"] = f"Bearer {token}"
+        resp = await db_client.get("/me")
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["code"] == 1002
+
+
+class TestGetCurrentUserOptional:
+    """get_current_user_optional — webhook 匿名 + JWT 双模式 (m4: 补 type=access 校验)"""
+
+    async def test_refresh_token_rejected_on_jwt_mode(self, db_client: AsyncClient) -> None:
+        """验证用 refresh_token (type=refresh) 调 send_message JWT 模式 -> 401 (m4 防混用)"""
+        created_at = datetime.now(timezone.utc)
+        refresh = create_refresh_token(subject="1", device_id="dev-test", session_created_at=created_at)
+        db_client.headers["Authorization"] = f"Bearer {refresh}"
+        resp = await db_client.post(
+            "/conversations/messages/send",
+            json={"session_id": "s1", "content": "hi"},
+        )
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["code"] == ErrorCode.UNAUTHORIZED
+
+    async def test_no_token_rejected_on_jwt_mode(self, db_client: AsyncClient) -> None:
+        """验证无 token 调 send_message JWT 模式 -> 401 (webhook 匿名不受影响)"""
+        resp = await db_client.post(
+            "/conversations/messages/send",
+            json={"session_id": "s1", "content": "hi"},
+        )
+        assert resp.status_code == 401
+        body = resp.json()
+        assert body["code"] == ErrorCode.UNAUTHORIZED
 
 
 class TestRequireAdmin:

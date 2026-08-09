@@ -41,11 +41,19 @@ class MockWebSocket {
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
+// 构造带指定 exp (UNIX 秒) 的 JWT, 用于过期预检测试
+function makeJwt(expSeconds: number): string {
+  const b64url = (obj: unknown): string =>
+    btoa(JSON.stringify(obj)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+  return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({ sub: '1', type: 'access', exp: expSeconds })}.sig`
+}
+
 describe('useChatWs', () => {
   beforeEach(() => {
     vi.stubGlobal('WebSocket', MockWebSocket)
     vi.stubEnv('VITE_WS_URL', 'ws://test/ws/chat')
     mockWs = null
+    localStorage.clear()
   })
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -195,5 +203,60 @@ describe('useChatWs', () => {
     disconnect()
     expect(reconnecting.value).toBe(false)
     expect(authenticated.value).toBe(false)
+  })
+
+  it('未传 token 且 access 已过期时, 先 refresh 再用新 token 握手', async () => {
+    const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 60)
+    const getAccessToken = vi.fn().mockReturnValue(expiredJwt)
+    const refreshAccessToken = vi.fn().mockResolvedValue('new-tok')
+    const { connect } = useChatWs({ getAccessToken, refreshAccessToken })
+
+    await connect()
+    await flush()
+
+    expect(refreshAccessToken).toHaveBeenCalledOnce()
+    const sent = decode(mockWs!.sent[0]) as { type: string; token: string }
+    expect(sent.type).toBe('auth')
+    expect(sent.token).toBe('new-tok')
+  })
+
+  it('未传 token 且 access 未过期时, 直接用现有 token 握手 (不 refresh)', async () => {
+    const freshJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600)
+    const getAccessToken = vi.fn().mockReturnValue(freshJwt)
+    const refreshAccessToken = vi.fn()
+    const { connect } = useChatWs({ getAccessToken, refreshAccessToken })
+
+    await connect()
+    await flush()
+
+    expect(refreshAccessToken).not.toHaveBeenCalled()
+    const sent = decode(mockWs!.sent[0]) as { type: string; token: string }
+    expect(sent.token).toBe(freshJwt)
+  })
+
+  it('未传 token 且 refresh 失败返回 null 时, 触发 onAuthFail 且不建立连接', async () => {
+    const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 60)
+    const onAuthFail = vi.fn()
+    const getAccessToken = vi.fn().mockReturnValue(expiredJwt)
+    const refreshAccessToken = vi.fn().mockResolvedValue(null)
+    const { connect } = useChatWs({ getAccessToken, refreshAccessToken, onAuthFail })
+
+    await connect()
+
+    expect(onAuthFail).toHaveBeenCalled()
+    expect(mockWs).toBeNull()
+  })
+
+  it('显式传入的 token 即使已过期也不触发 refresh (由调用方保证新鲜)', async () => {
+    const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 60)
+    const refreshAccessToken = vi.fn()
+    const { connect } = useChatWs({ refreshAccessToken })
+
+    await connect(expiredJwt)
+    await flush()
+
+    expect(refreshAccessToken).not.toHaveBeenCalled()
+    const sent = decode(mockWs!.sent[0]) as { type: string; token: string }
+    expect(sent.token).toBe(expiredJwt)
   })
 })

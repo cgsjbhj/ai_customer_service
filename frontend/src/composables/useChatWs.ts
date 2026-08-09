@@ -1,6 +1,10 @@
 import { ref } from 'vue'
 import { decode, encode } from '@msgpack/msgpack'
 import type { MessagePair } from '@/api/modules/conversation'
+import { isTokenExpired } from '@/utils/jwt'
+
+// access_token 在 localStorage 的 key, 与 useAuth / request 保持一致
+const TOKEN_KEY = 'token'
 
 // 协议版本 (与后端 app/schemas/ws.py:WS_PROTOCOL_VERSION 对齐)
 const WS_PROTOCOL_VERSION = 1
@@ -44,6 +48,15 @@ interface UseChatWsOptions {
   onReply?: (reply: WsReplyData) => void
   onError?: (code: number, msg: string, msgId?: string) => void
   onAuthFail?: () => void
+  /** 获取当前 access_token (未显式传入 token 时使用); 默认读 localStorage['token'] */
+  getAccessToken?: () => string | null
+  /** 刷新 access_token: 过期时调用, 返回新 token (调用方需自行回写 localStorage); 失败返回 null */
+  refreshAccessToken?: () => Promise<string | null>
+}
+
+// 默认 access_token 提供器: 从 localStorage 读取
+function defaultGetAccessToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
 }
 
 /**
@@ -127,8 +140,8 @@ export function useChatWs(options: UseChatWsOptions = {}) {
     // PONG: 心跳响应, 无操作
   }
 
-  // 连接并发起鉴权 (sessionId 可选, 携带则续聊历史会话)
-  function connect(token: string, sessionId?: string): void {
+  // 实际建立 WS 连接并发起鉴权 (sessionId 可选, 携带则续聊历史会话)
+  function openConnection(token: string, sessionId?: string): void {
     // 已认证状态下重连: 保留 authenticated (避免 UI 闪欢迎屏), 标记 reconnecting
     // 初次连接 (authenticated=false): 维持原逻辑, authenticated 仍为 false
     const keepAuth = authenticated.value === true
@@ -163,6 +176,24 @@ export function useChatWs(options: UseChatWsOptions = {}) {
     ws.onerror = () => {
       // 错误最终由 onclose 兜底处理
     }
+  }
+
+  // 连接并发起鉴权。token 可选: 省略时由 getAccessToken 解析, 过期则先 refresh 再连。
+  // 显式传入的 token 视为已新鲜 (由调用方负责预检), 不做过期判断。
+  async function connect(token?: string, sessionId?: string): Promise<void> {
+    let accessToken = token ?? (options.getAccessToken ?? defaultGetAccessToken)() ?? null
+    if (!accessToken) {
+      options.onAuthFail?.()
+      return
+    }
+    if (!token && isTokenExpired(accessToken)) {
+      accessToken = options.refreshAccessToken ? await options.refreshAccessToken() : null
+    }
+    if (!accessToken) {
+      options.onAuthFail?.()
+      return
+    }
+    openConnection(accessToken, sessionId)
   }
 
   // 发送对话消息, 返回 msg_id (回复通过 onReply 异步到达, 按 msg_id 配对)

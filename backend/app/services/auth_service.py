@@ -6,17 +6,29 @@
 # @Date: 2026/7/7
 # @Desc: 认证业务逻辑 (注册凭注册码扣减、登录签发 JWT)
 
+from datetime import datetime, timezone
+from typing import Tuple
+from uuid import uuid4
+
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
+from app.core.redis import get_redis_client
 from app.models.registration_code import RegistrationCodeStatus
 from app.models.user import User
 from app.repositories.registration_code import RegistrationCodeRepository
 from app.repositories.user import UserRepository
 from app.schemas.auth import LoginRequest, RegisterRequest
-from app.utils.security import create_access_token, hash_password, verify_password
+from app.services.token_service import TokenService
+from app.utils.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_refresh_token,
+    hash_password,
+    verify_password,
+)
 
 
 async def register(req: RegisterRequest, db: AsyncSession) -> User:
@@ -71,15 +83,21 @@ async def register(req: RegisterRequest, db: AsyncSession) -> User:
     return user
 
 
-async def login(req: LoginRequest, db: AsyncSession) -> tuple[User, str]:
+async def login(req: LoginRequest, db: AsyncSession) -> Tuple[User, str, str, str]:
     """
-    登录: 校验用户名/密码与账号未禁用, 成功签发 JWT access_token
+    登录: 校验用户名/密码与账号未禁用, 成功签发双 token 并建立 Redis 会话
+
+    流程 (D2/D3/D8):
+      1. 生成本次会话唯一 device_id (uuid4)
+      2. 签发 access_token (type=access, 30min) 与 refresh_token (type=refresh, 7d 绝对超时)
+      3. 将 refresh 的 jti 作为 active_jti 写入 Redis 会话, 并 SADD 设备索引
+
     :param req: 登录请求
     :type req: LoginRequest
     :param db: 数据库 session
     :type db: AsyncSession
-    :return: (用户 ORM, access_token)
-    :rtype: tuple[User, str]
+    :return: (用户 ORM, access_token, refresh_token, device_id)
+    :rtype: Tuple[User, str, str, str]
     :raises AppException: 用户名或密码错误/账号已禁用
     """
     user_repo = UserRepository(db)
@@ -97,5 +115,16 @@ async def login(req: LoginRequest, db: AsyncSession) -> tuple[User, str]:
             status_code=status.HTTP_403_FORBIDDEN,
         )
 
-    token = create_access_token(subject=str(user.id))
-    return user, token
+    device_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+    session_created_at = int(now.timestamp())
+    access = create_access_token(subject=str(user.id), device_id=device_id)
+    refresh = create_refresh_token(subject=str(user.id), device_id=device_id, session_created_at=session_created_at)
+
+    # 建立 Redis 会话 + 设备索引
+    redis_client = await get_redis_client()
+    token_service = TokenService(redis_client)
+    jti = decode_refresh_token(refresh)["jti"]
+    await token_service.store_session(user.id, device_id, jti, session_created_at)
+
+    return user, access, refresh, device_id

@@ -36,6 +36,8 @@ import {
 } from '@/api/modules/conversation'
 import { useChatWs } from '@/composables/useChatWs'
 import { useSystemNotices } from '@/composables/useSystemNotices'
+import { useAuth } from '@/composables/useAuth'
+import { refresh } from '@/api/modules/auth'
 
 const ICON_MAP: Record<string, Component> = {
   Robot: RobotOutlined,
@@ -74,8 +76,48 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 
 // ── WebSocket 对话通道 ──
 const TOKEN_KEY = 'token'
+const REFRESH_TOKEN_KEY = 'refresh_token'
 // msg_id → 占位消息的 question_at, 用于 onReply 配对更新占位项
 const pendingByMsgId = new Map<string, number>()
+const { clearAuth } = useAuth()
+
+// access_token 提供器: 供 useChatWs 连接/重连前解析
+function getAccessToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+// 刷新 access_token: 保留同一 device_id (由后端 refresh claims 维护), 成功后回写 localStorage
+async function refreshAccessToken(): Promise<string | null> {
+  const rt = localStorage.getItem(REFRESH_TOKEN_KEY)
+  if (!rt) return null
+  try {
+    const res = await refresh(rt)
+    localStorage.setItem(TOKEN_KEY, res.access_token)
+    if (res.refresh_token) localStorage.setItem(REFRESH_TOKEN_KEY, res.refresh_token)
+    return res.access_token
+  } catch {
+    return null
+  }
+}
+
+// WS 握手鉴权失败处理: 先尝试 refresh 换取新 access 后重连 (device_id 不变, Redis 同一会话);
+// 刷新失败 (会话被吊销 / 网络异常) → 本地登出并跳转登录页。单次失败仅重试一轮, 避免死循环。
+let wsAuthFailRefreshed = false
+async function handleWsAuthFail(): Promise<void> {
+  if (!wsAuthFailRefreshed) {
+    wsAuthFailRefreshed = true
+    const fresh = await refreshAccessToken()
+    if (fresh) {
+      wsConnect(fresh, currentSessionId.value ?? undefined)
+      return
+    }
+  }
+  wsAuthFailRefreshed = false
+  clearAuth()
+  message.error('认证失败,请重新登录')
+  window.location.href = '/login'
+}
+
 const {
   connect: wsConnect,
   sendMessage: wsSend,
@@ -83,7 +125,12 @@ const {
   authenticated,
   reconnecting,
 } = useChatWs({
-  onWelcome: handleWelcome,
+  getAccessToken,
+  refreshAccessToken,
+  onWelcome: (welcome) => {
+    wsAuthFailRefreshed = false
+    handleWelcome(welcome)
+  },
   onReply: (reply) => {
     const { msg_id: replyMsgId, session_id: replySid, ...pair } = reply
     const time = pendingByMsgId.get(replyMsgId)
@@ -107,10 +154,7 @@ const {
     message.error(msg)
   },
   onAuthFail: () => {
-    message.error('认证失败,请重新登录')
-    setTimeout(() => {
-      window.location.href = '/login'
-    }, 1500)
+    void handleWsAuthFail()
   },
 })
 
@@ -130,8 +174,7 @@ function removeFile(index: number) {
 
 onMounted(async () => {
   await Promise.all([fetchAgents(), fetchConversations()])
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) wsConnect(token)
+  wsConnect() // 由 useChatWs 解析 token, 过期时先 refresh 再连接
 })
 
 async function fetchAgents() {
@@ -166,8 +209,7 @@ async function handleCreateConversation() {
   resetNotices()
   inputText.value = ''
   currentSessionId.value = null
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) wsConnect(token) // 重连, 新建会话 (不带 session_id, 懒持久化)
+  wsConnect() // 重连, 新建会话 (不带 session_id, 懒持久化)
 }
 
 async function handleSelectConversation(sessionId: string) {
@@ -177,8 +219,7 @@ async function handleSelectConversation(sessionId: string) {
   resetNotices()
   inputText.value = ''
   await fetchMessages(sessionId)
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) wsConnect(token, sessionId) // 重连, 续聊历史会话
+  wsConnect(undefined, sessionId) // 重连, 续聊历史会话
 }
 
 async function fetchMessages(sessionId: string) {
@@ -212,8 +253,7 @@ function handleSelectAgent(agentId: string) {
   messages.value = []
   resetNotices()
   inputText.value = ''
-  const token = localStorage.getItem(TOKEN_KEY)
-  if (token) wsConnect(token) // 新建模式重连 (不带 session_id)
+  wsConnect() // 新建模式重连 (不带 session_id)
   fetchConversations() // 内部已带 selectedAgentId 过滤
 }
 

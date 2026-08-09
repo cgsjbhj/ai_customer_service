@@ -152,6 +152,11 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: SECRET_KEY
+            - name: REFRESH_KEY_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: REFRESH_KEY_SALT
             - name: JWT_ALGORITHM
               valueFrom:
                 secretKeyRef:

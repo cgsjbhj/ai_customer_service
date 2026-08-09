@@ -67,7 +67,14 @@ class Settings(BaseSettings):
     # ---- 安全 ----
     SECRET_KEY: str = Field(...)  # 必填, 无默认值
     JWT_ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 180
+    # access_token 有效期 (分钟): 30min 限制泄露窗口 (R6: 180→30 BREAKING)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
+    # refresh_token 绝对超时 (天): 7 天免登, 从 session_created_at 起算, 轮换不延长
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    # refresh 轮换宽限期 (秒): 兼容多标签页/HTTP+WS 并发, 宽限命中复用 active refresh 不增发 jti
+    REFRESH_GRACE_SECONDS: int = 60
+    # Redis 会话 key 加盐 (必填, .env 注入): HMAC-SHA256 盐, 防 Redis dump 泄露后用户去匿名化
+    REFRESH_KEY_SALT: str = Field(...)  # 必填, 无默认值
 
     # ---- LLM ----
     LLM_API_KEY: str = Field(...)  # 必填, 无默认值
@@ -183,7 +190,7 @@ class Settings(BaseSettings):
         auth = f":{self.REDIS_PASSWORD}@" if self.REDIS_PASSWORD else ""
         return f"redis://{auth}{self.REDIS_HOST}:{self.REDIS_PORT}/1"
 
-    @field_validator("SECRET_KEY", "LLM_API_KEY", "EMBEDDING_API_KEY")
+    @field_validator("SECRET_KEY", "REFRESH_KEY_SALT", "LLM_API_KEY", "EMBEDDING_API_KEY")
     @classmethod
     def _check_non_empty(cls, value: str) -> str:
         """

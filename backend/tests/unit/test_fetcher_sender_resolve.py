@@ -41,13 +41,14 @@ def mock_repo(mock_session: AsyncMock) -> MagicMock:
 def _make_fetcher(
     repo: Optional[WecomExternalUserRepository] = None,
     api: Optional[AsyncMock] = None,
+    room_detail_cache: Optional[Dict[str, Any]] = None,
 ) -> ChatFetcher:
     """构造一个绕过 __init__ 的 ChatFetcher 实例"""
     fetcher: ChatFetcher = object.__new__(ChatFetcher)
     fetcher._target_userid = _TARGET_USERID
     fetcher._known_roomids = {_KNOWN_ROOMID}
     fetcher._room_name_map = {_KNOWN_ROOMID: "测试群"}
-    fetcher._room_detail_cache = {}
+    fetcher._room_detail_cache = room_detail_cache or {}
     fetcher._user_repo = repo
     fetcher._api = api
     fetcher._sdk = MagicMock()
@@ -177,6 +178,40 @@ class TestResolveSenders:
         name, user_type = result["error_user"]
         assert user_type == 4
         assert name == "error_user"
+
+    async def test_false_cached_room_no_api_call_fallback_type_4(
+        self, mock_repo: MagicMock, mock_api: AsyncMock
+    ) -> None:
+        """roomid 群详情缓存为 False（非客户群/已解散/跨企业）时不调 get_group_detail，未命中发送者兜底 (uid, 4)"""
+        mock_repo.batch_get_by_wx_user_ids.return_value = {}
+        fetcher = _make_fetcher(
+            repo=mock_repo,
+            api=mock_api,
+            room_detail_cache={_KNOWN_ROOMID: False},
+        )
+
+        msgs = [_make_msg("new_user")]
+        result = await fetcher._resolve_senders(msgs)
+
+        assert result["new_user"] == ("new_user", 4)
+        mock_api.get_group_detail.assert_not_called()  # 缓存命中，不重复调失败 API
+        mock_repo.bulk_upsert_from_group.assert_not_called()
+
+    async def test_sync_all_known_members_skips_false_cached_room(
+        self, mock_repo: MagicMock, mock_api: AsyncMock
+    ) -> None:
+        """sync_all_known_members 对群详情缓存为 False 的群直接跳过，不调 API、不写 wecom_external_users"""
+        mock_api.is_configured = True
+        fetcher = _make_fetcher(
+            repo=mock_repo,
+            api=mock_api,
+            room_detail_cache={_KNOWN_ROOMID: False},
+        )
+
+        await fetcher.sync_all_known_members()
+
+        mock_api.get_group_detail.assert_not_called()
+        mock_repo.bulk_upsert_from_group.assert_not_called()
 
     async def test_robot_priority_in_bulk_upsert(self, mock_repo: MagicMock, mock_api: AsyncMock) -> None:
         """整群补录时机器人优先于 member.type"""

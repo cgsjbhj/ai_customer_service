@@ -7,7 +7,8 @@
 # @Desc: ChatFetcher._group_by_date 单元测试 — 聚焦 sender_type 发送者类型标记判定
 
 from datetime import date
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from unittest.mock import AsyncMock, MagicMock
 
 from scheduler.chat_sync.fetcher import ChatFetcher
 
@@ -18,10 +19,12 @@ _KNOWN_ROOMID = "wrxxxxxx"
 _ROOM_NAME = "测试群"
 
 
-def _make_fetcher() -> ChatFetcher:
+def _make_fetcher(api: Optional[AsyncMock] = None) -> ChatFetcher:
     """
-    构造一个绕过 __init__ 的 ChatFetcher 实例，仅设置 _group_by_date 依赖的属性
+    构造一个绕过 __init__ 的 ChatFetcher 实例，仅设置目标方法依赖的属性
 
+    :param api: 企微 REST API mock（_ensure_known_rooms 等群详情依赖）
+    :type api: Optional[AsyncMock]
     :return: 仅含目标方法所需状态的 ChatFetcher 实例
     :rtype: ChatFetcher
     """
@@ -29,6 +32,11 @@ def _make_fetcher() -> ChatFetcher:
     fetcher._target_userid = _TARGET_USERID
     fetcher._known_roomids = {_KNOWN_ROOMID}
     fetcher._room_name_map = {_KNOWN_ROOMID: _ROOM_NAME}
+    fetcher._room_detail_cache = {}
+    fetcher._api = api
+    fetcher._sdk = MagicMock()
+    fetcher._decryptor = MagicMock()
+    fetcher._user_repo = None
     return fetcher
 
 
@@ -177,17 +185,42 @@ class TestSenderTypeMarking:
 class TestGroupByDateFiltering:
     """_group_by_date — 过滤逻辑（丢弃的消息不产生 sender_type）"""
 
-    def test_unknown_room_message_is_dropped(self) -> None:
-        """roomid 不在 _known_roomids 时消息被丢弃，不进入结果"""
+    def test_non_known_room_message_is_kept(self) -> None:
+        """roomid 不在 _known_roomids（非客户群/内部群）时消息仍保留，room_name 为空"""
         fetcher = _make_fetcher()
         result = fetcher._group_by_date([_make_msg(from_user=_TARGET_USERID, roomid="wr_unknown")])
 
-        assert result == {}
+        msgs: List[Dict[str, Any]] = next(iter(result.values()))
+        assert len(msgs) == 1
+        assert msgs[0]["sender_type"] == 1
+        assert msgs[0]["room_name"] == ""
+
+    def test_non_customer_room_message_sender_type_downgraded_to_4(self) -> None:
+        """非客户群 roomid（群详情缓存为 False，含 D5 异常路径缓存）消息仍保留，room_name 空、sender_type 降级为 4"""
+        fetcher = _make_fetcher()
+        # D5：get_group_detail 返回 False（90501/49008/92002）或抛异常均统一缓存 False
+        fetcher._room_detail_cache = {"wr_non_customer": False}
+        result = fetcher._group_by_date(
+            [_make_msg(from_user="some_customer", roomid="wr_non_customer")],
+            sender_map=None,
+        )
+
+        msgs: List[Dict[str, Any]] = next(iter(result.values()))
+        assert len(msgs) == 1
+        assert msgs[0]["room_name"] == ""
+        assert msgs[0]["sender_type"] == 4
 
     def test_disallowed_msgtype_is_dropped(self) -> None:
         """msgtype 非允许类型（非 text/image）时消息被丢弃"""
         fetcher = _make_fetcher()
         result = fetcher._group_by_date([_make_msg(from_user=_TARGET_USERID, msgtype="emoji")])
+
+        assert result == {}
+
+    def test_single_chat_message_with_empty_roomid_is_dropped(self) -> None:
+        """单聊消息（roomid 为空字符串）不进入结果：_format 必填校验排除"""
+        fetcher = _make_fetcher()
+        result = fetcher._group_by_date([_make_msg(from_user=_TARGET_USERID, roomid="")])
 
         assert result == {}
 
@@ -286,3 +319,69 @@ class TestFromUserName:
                 elif msg["from_user"] == "unknown":
                     assert msg["from_user_name"] == "unknown"
                 assert "from" not in msg  # from 始终不被设置
+
+
+class TestEnsureKnownRooms:
+    """_ensure_known_rooms — 群元数据解析（D2/D5：dict 或 False 统一缓存，异常也缓存 False）"""
+
+    async def test_group_detail_success_caches_and_fills_name(self) -> None:
+        """get_group_detail 返回 dict：roomid 计入 _known_roomids，缓存 dict，_room_name_map 回填群名"""
+        api = AsyncMock()
+        api.get_group_detail.return_value = {
+            "name": "外部客户群",
+            "member_list": [
+                {"userid": "wm1_x", "type": 2, "join_time": 1_700_000_000, "name": "客户甲"},
+            ],
+        }
+        fetcher = _make_fetcher(api=api)
+        fetcher._known_roomids = set()
+        fetcher._room_name_map = {}
+
+        await fetcher._ensure_known_rooms([_make_msg(from_user=_TARGET_USERID, roomid="wr_new_room")])
+
+        assert "wr_new_room" in fetcher._known_roomids
+        assert fetcher._room_detail_cache["wr_new_room"] == api.get_group_detail.return_value
+        assert fetcher._room_name_map["wr_new_room"] == "外部客户群"
+        api.get_group_detail.assert_called_once_with(chat_id="wr_new_room", need_name=1)
+
+    async def test_group_detail_false_caches_false_and_keeps_roomid(self) -> None:
+        """get_group_detail 返回 False（非客户群 90501 等）：roomid 仍在 _known_roomids，缓存 False"""
+        api = AsyncMock()
+        api.get_group_detail.return_value = False
+        fetcher = _make_fetcher(api=api)
+        fetcher._known_roomids = set()
+        fetcher._room_name_map = {}
+
+        await fetcher._ensure_known_rooms([_make_msg(from_user=_TARGET_USERID, roomid="wr_non_customer")])
+
+        assert "wr_non_customer" in fetcher._known_roomids
+        assert fetcher._room_detail_cache["wr_non_customer"] is False
+        assert "wr_non_customer" not in fetcher._room_name_map
+
+    async def test_group_detail_exception_caches_false_and_calls_once(self) -> None:
+        """D5：get_group_detail 抛异常 → 同样缓存 False、roomid 保留，且只调一次 API"""
+        api = AsyncMock()
+        api.get_group_detail.side_effect = RuntimeError("API error")
+        fetcher = _make_fetcher(api=api)
+        fetcher._known_roomids = set()
+        fetcher._room_name_map = {}
+
+        await fetcher._ensure_known_rooms([_make_msg(from_user=_TARGET_USERID, roomid="wr_exception")])
+
+        assert "wr_exception" in fetcher._known_roomids
+        assert fetcher._room_detail_cache["wr_exception"] is False
+        api.get_group_detail.assert_called_once_with(chat_id="wr_exception", need_name=1)
+
+    async def test_already_cached_room_does_not_call_api_again(self) -> None:
+        """已缓存的 roomid（含 False）不再调 get_group_detail（D2 去重/D5 不为失败群重复调失败 API）"""
+        api = AsyncMock()
+        fetcher = _make_fetcher(api=api)
+        fetcher._known_roomids = set()
+        fetcher._room_name_map = {}
+        fetcher._room_detail_cache = {"wr_cached": False}
+
+        await fetcher._ensure_known_rooms([_make_msg(from_user=_TARGET_USERID, roomid="wr_cached")])
+
+        assert "wr_cached" in fetcher._known_roomids
+        assert fetcher._room_detail_cache["wr_cached"] is False
+        api.get_group_detail.assert_not_called()

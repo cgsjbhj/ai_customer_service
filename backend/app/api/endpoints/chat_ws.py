@@ -18,6 +18,7 @@ from app.agents.runner import call_agent
 from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.database import AsyncSessionLocal
+from app.core.redis import get_redis_client
 from app.models.conversation import Conversation
 from app.models.user import User
 from app.repositories.conversation import ConversationRepository
@@ -32,6 +33,7 @@ from app.schemas.ws import (
     pack_msg,
     unpack_msg,
 )
+from app.services.token_service import TokenService
 from app.utils.security import decode_access_token
 from utils.constants import PERSIST_STREAM
 from utils.logger_setup import logger
@@ -73,9 +75,16 @@ async def _send(
 
 async def _authenticate(token: Optional[Any]) -> Optional[User]:
     """
-    解析 token 并加载用户
+    解析 access token 并校验 type/device/Redis 会话后加载用户 (M1, spec: WebSocket 握手校验会话)
 
-    :param token: JWT token
+    校验顺序 (与 get_current_user 对齐):
+      1. token 缺失/无效/过期 -> None
+      2. type != "access" -> None (拒 refresh_token 走 WS 握手, D5)
+      3. 无 device_id -> None
+      4. 用户不存在/已禁用 -> None
+      5. Redis 会话不存在 (已吊销) -> None
+
+    :param token: JWT access token
     :type token: Optional[Any]
     :return: 用户实例, 失败返回 None
     :rtype: Optional[User]
@@ -86,6 +95,16 @@ async def _authenticate(token: Optional[Any]) -> Optional[User]:
         payload = decode_access_token(token)
         user_id = int(payload.get("sub"))
     except (jwt.ExpiredSignatureError, jwt.PyJWTError, TypeError, ValueError):
+        return None
+    if payload.get("type") != "access":
+        return None
+    device_id = payload.get("device_id")
+    if not device_id:
+        return None
+    # 会话校验: device_id 对应 Redis 会话 key 已被删除 (吊销) 则拒绝 (spec: WS 握手校验会话)
+    redis = await get_redis_client()
+    token_service = TokenService(redis)
+    if not await token_service.session_exists(user_id, device_id):
         return None
     async with AsyncSessionLocal() as db:
         user = await UserRepository(db).get_by_id(user_id)

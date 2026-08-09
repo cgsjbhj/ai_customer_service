@@ -7,15 +7,25 @@
 # @Desc: 定时调度器独立进程启动入口 — 初始化日志 + 连接 Redis + 启动 Asyncz 消费循环
 # 用法: cd backend && uv run python -m scheduler.main
 
+# isort: off
+import contextlib
+import ctypes
+import os
+
+# ⚠ 预加载 C-SDK: 必须在 import 任何 scheduler.* 子模块之前, 直接内联 ctypes.CDLL()。
+#    原因: `from scheduler.chat_sync._preload import ...` 会先触发 scheduler/__init__.py,
+#    而 __init__.py 会 import 任务模块 -> app.services -> retrieval_service ->
+#    tokenizer -> jieba.initialize(), 使 jieba 先于 C-SDK 加载, libc 堆分配器进入
+#    不一致状态 -> free(): invalid pointer (仅 python:3.12-slim 容器触发)。
+#    故预加载不能依赖 _preload 模块的 import 副作用, 必须在此处 (任何 scheduler.* import 之前) 直接 CDLL。
+#    sdk_wrapper 经 sync_task -> scheduler/__init__.py 间接 import _preload 取 CDLL 句柄,
+#    那是第二次 dlopen (引用计数复用同一 handle, 安全), 不影响本处的预加载顺序。
+with contextlib.suppress(OSError):
+    ctypes.CDLL(os.environ.get("WEWORK_SDK_LIB_PATH", "./lib/libWeWorkFinanceSdk_C.so"))
+# isort: on
+
 import asyncio
 from datetime import datetime
-
-# ⚠ 预加载 C-SDK: 必须在导入任何 utils.* 模块之前,
-#    否则 python:3.12-slim 容器环境中 libc free() 会崩溃
-from scheduler.chat_sync._preload import (
-    PRELOADED_LIB,
-    PRELOADED_LIB_PATH,
-)  # noqa: F401  # isort: skip
 
 from scheduler.scheduler import run_scheduler
 from utils.logger_setup import logger

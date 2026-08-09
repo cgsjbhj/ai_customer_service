@@ -9,27 +9,34 @@
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List
 
-from app.core.database import AsyncSessionLocal
 from app.repositories.group_daily_chat_summary import GroupDailyChatSummaryRepository
 from app.services.group_daily_chat_summary import GroupDailyChatSummaryService
+from scheduler.reclaim import reclaim_stale_generating
+from scheduler.registry import task
+from scheduler.runner import TaskContext
 from utils.logger_setup import logger
 
 
-async def daily_chat_summary() -> None:
+@task(
+    id="daily_chat_summary",
+    name="每日群日聊天运营摘要",
+    hour="3",
+    minute="0",
+)
+async def daily_chat_summary(ctx: TaskContext) -> None:
     """
     执行最近七天已完成采集记录的群日摘要补偿任务。
+
+    :param ctx: 任务运行上下文（含 db）
+    :type ctx: TaskContext
     :return: None
     :rtype: None
     """
     today = datetime.now(timezone(timedelta(hours=8))).date()
     collect_dates: List[date] = [today - timedelta(days=offset) for offset in range(1, 8)]
-    async with AsyncSessionLocal() as db:
-        repository = GroupDailyChatSummaryRepository(db)
-        reclaimed = await repository.reclaim_stale_generating(datetime.now(timezone.utc) - timedelta(hours=2))
-        if reclaimed:
-            await db.commit()
-        service = GroupDailyChatSummaryService(db)
-        result: Dict[str, int] = await service.process_dates(collect_dates)
+    reclaimed = await reclaim_stale_generating(ctx.db, GroupDailyChatSummaryRepository)
+    service = GroupDailyChatSummaryService(ctx.db)
+    result: Dict[str, int] = await service.process_dates(collect_dates)
     logger.info(
         "群日摘要批处理完成: scanned=%s succeeded=%s skipped=%s failed=%s reclaimed=%s",
         result["scanned"],

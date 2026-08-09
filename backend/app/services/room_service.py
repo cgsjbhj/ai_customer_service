@@ -6,11 +6,12 @@
 # @Date: 2026/7/31
 # @Desc: 群主数据业务逻辑（列表/绑定负责人/从聊天记录同步）
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.models.room import Room
@@ -74,3 +75,37 @@ async def sync_from_chat_records(db: AsyncSession) -> int:
 async def map_roomid_to_owner_userid(db: AsyncSession, roomids: List[str]) -> Dict[str, str]:
     """批量查询 roomid → 负责人 wx_user_id（供报告配对过滤用）。"""
     return await RoomRepository(db).map_roomid_to_owner_userid(roomids)
+
+
+async def map_roomid_to_bound_responders(
+    db: AsyncSession, roomid_name_pairs: List[Tuple[str, Optional[str]]]
+) -> Dict[str, Set[str]]:
+    """
+    构建报告配对口径：roomid → 有效回复人 wx_user_id 集合。
+
+    规则（封装特殊分组细节，调用方无需感知）：
+    - 群名以任一特殊前缀开头 → {已绑定负责人} ∪ {特殊分组共享负责人}
+    - 其余群 → 仅 {已绑定负责人}（有绑定）或不出现（无绑定）
+
+    :param roomid_name_pairs: 报告涉及的 (roomid, room_name) 列表
+    :type roomid_name_pairs: List[Tuple[str, Optional[str]]]
+    :return: roomid → 有效回复人 wx_user_id 集合（仅含非空集合的群）
+    :rtype: Dict[str, Set[str]]
+    """
+    if not roomid_name_pairs:
+        return {}
+    owner_map = await RoomRepository(db).map_roomid_to_owner_userid([p[0] for p in roomid_name_pairs])
+    special_prefixes = settings.CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES
+    special_owners = set(settings.CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS)
+    result: Dict[str, Set[str]] = {}
+    for roomid, room_name in roomid_name_pairs:
+        responders: Set[str] = set()
+        owner = owner_map.get(roomid)
+        if owner:
+            responders.add(owner)
+        name = room_name or ""
+        if name and any(name.startswith(prefix) for prefix in special_prefixes):
+            responders |= set(special_owners)
+        if responders:
+            result[roomid] = responders
+    return result

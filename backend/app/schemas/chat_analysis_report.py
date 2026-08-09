@@ -48,6 +48,8 @@ class StaffTimelinessItem(CSTBaseModel):
     staff_name: Optional[str] = None
     responder_wx_user_id: Optional[str] = None
     buckets: Dict[str, int]
+    reply_count: int = 0
+    message_count: int = 0
 
 
 class DepartmentTimelinessGroup(CSTBaseModel):
@@ -120,3 +122,16 @@ class TimeoutConversationsResponse(CSTBaseModel):
     page: int
     page_size: int
     total: int
+
+
+class TimeoutConversationExportRequest(ReportDateRequest):
+    """超时会话 Excel 导出请求。"""
+
+    bucket_filter: Optional[List[str]] = Field(default=None, description="桶过滤，默认 15_30/over_30/unanswered")
+
+
+class TimeoutConversationExportResponse(CSTBaseModel):
+    """超时会话 Excel 导出响应（xlsx 字节 base64 编码，前端解码为 Blob 下载）。"""
+
+    filename: str
+    content_base64: str

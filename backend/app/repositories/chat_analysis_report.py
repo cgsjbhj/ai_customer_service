@@ -256,7 +256,9 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
                         "staff_id": staff_id,
                         "staff_name": staff_name,
                         "department_id": department_id,
+                        "responder_wx_user_id": responder_wx_user_id,
                         "buckets": {name: 0 for name in BUCKET_ORDER},
+                        "reply_count": 0,
                     },
                 )
             else:
@@ -267,9 +269,16 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
                         "staff_name": None,
                         "responder_wx_user_id": responder_wx_user_id,
                         "buckets": {name: 0 for name in BUCKET_ORDER},
+                        "reply_count": 0,
                     },
                 )
             entry["buckets"][bucket] = int(count)
+        # reply_count = 5 个已回复分桶之和（不含 unanswered）
+        for entry in list(assigned.values()) + list(unmatched.values()):
+            buckets = entry["buckets"]
+            entry["reply_count"] = int(
+                buckets["under_1"] + buckets["1_5"] + buckets["5_15"] + buckets["15_30"] + buckets["over_30"]
+            )
         return {
             "coverage": coverage,
             "staffs": list(assigned.values()),
@@ -326,3 +335,25 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
             .limit(page_size)
         )
         return list(result.scalars().all()), int(total)
+
+    async def list_all_timeout_conversations(
+        self,
+        report_date: date,
+        time_slot: str,
+        bucket_filter: Optional[List[str]] = None,
+    ) -> List[ChatAnalysisReplyEvent]:
+        """列出超 15 分钟会话事件全量（不分页，供 Excel 导出）。"""
+        buckets = bucket_filter or ["15_30", "over_30", "unanswered"]
+        conditions = [
+            *self._slot_conds(report_date, time_slot),
+            ChatAnalysisReplyEvent.bucket.in_(buckets),
+        ]
+        result = await self.db.execute(
+            select(ChatAnalysisReplyEvent)
+            .where(*conditions)
+            .order_by(
+                ChatAnalysisReplyEvent.reply_duration_seconds.desc().nulls_last(),
+                ChatAnalysisReplyEvent.id.asc(),
+            )
+        )
+        return list(result.scalars().all())

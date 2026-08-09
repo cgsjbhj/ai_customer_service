@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     LLM_API_KEY: str = Field(...)  # 必填, 无默认值
     LLM_BASE_URL: str = "https://api.openai.com/v1"
     LLM_MODEL: str = "gpt-4o-mini"
+    # 单次 LLM 响应 token 上限: 显式约束避免 DeepSeek 默认值截断结构化输出 (chat_analysis_report 多维分析)
+    LLM_MAX_TOKENS: int = 8192
     # 单次 LLM 请求超时 (秒): DeepSeek 处理运营分析 (大批量群聊文本) 正常 30-90s, 默认 120s;
     # 配合 LLMClient retry_times=2 最坏 360s 后最终失败, 不会无限 hang 阻塞消费者 worker
     LLM_REQUEST_TIMEOUT: int = 120
@@ -86,6 +88,16 @@ class Settings(BaseSettings):
         "可以了",
         "谢谢",
         "哦",
+    ]
+    # 特殊分组（值班群）识别：群名以任一前缀开头即为值班群，无固定负责人，由多人共同值守
+    CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES: List[str] = ["【央厨】", "【新架构】", "【轻巧】"]
+    # 值班群共享负责人 wx_user_id 列表（与该群已绑定负责人取并集作为有效回复人集合）
+    CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS: List[str] = [
+        "zhibanjingli",
+        "linyanchan",
+        "tanzhengrong",
+        "TianYi",
+        "zouye",
     ]
 
     # ---- CORS ----
@@ -149,7 +161,7 @@ class Settings(BaseSettings):
 
     # ---- Webhook 匿名接入 ----
     # 有机云IP白名单
-    WEBHOOK_IP_WHITELIST: List[str] = ["47.113.123.70","120.78.7.228","120.77.149.40","47.113.120.80","127.0.0.1"]
+    WEBHOOK_IP_WHITELIST: List[str] = ["47.113.123.70", "120.78.7.228", "120.77.149.40", "47.113.120.80", "127.0.0.1"]
     WEBHOOK_ROBOT_CONFIG: Dict[str, Dict[str, Any]] = {
         "104fd5f78ed243f38abd286dd56b8320": {
             "agent_id": "customer_service",

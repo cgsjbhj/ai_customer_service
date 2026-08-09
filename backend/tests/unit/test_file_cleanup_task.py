@@ -9,6 +9,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from scheduler.file_cleanup.cleanup_task import cleanup_pending_file_records
+from scheduler.runner import TaskContext
 
 
 def _build_ctx(pending_ids, cleanup_side_effect=None):
@@ -31,21 +32,15 @@ def _build_ctx(pending_ids, cleanup_side_effect=None):
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
 
-    session_cm = MagicMock()
-    session_cm.__aenter__ = AsyncMock(return_value=db)
-    session_cm.__aexit__ = AsyncMock(return_value=False)
-
-    factory = MagicMock(return_value=session_cm)
-
     cleanup = AsyncMock(side_effect=cleanup_side_effect)
 
     patcher = patch.multiple(
         "scheduler.file_cleanup.cleanup_task",
-        AsyncSessionLocal=factory,
         FileRecordRepository=MagicMock(return_value=repo),
         cleanup_if_zero=cleanup,
     )
-    return patcher, {"db": db, "repo": repo, "cleanup": cleanup, "pending": pending}
+    ctx = TaskContext(db=db)
+    return patcher, {"db": db, "repo": repo, "cleanup": cleanup, "pending": pending, "ctx": ctx}
 
 
 class TestCleanupPendingFileRecords:
@@ -56,7 +51,7 @@ class TestCleanupPendingFileRecords:
         patcher, mocks = _build_ctx([101, 102])
 
         with patcher:
-            await cleanup_pending_file_records()
+            await cleanup_pending_file_records(mocks["ctx"])
 
         cleanup = mocks["cleanup"]
         assert len(cleanup.await_args_list) == 2
@@ -73,7 +68,7 @@ class TestCleanupPendingFileRecords:
         patcher, mocks = _build_ctx([201, 202], cleanup_side_effect=[Exception("boom"), None])
 
         with patcher:
-            await cleanup_pending_file_records()
+            await cleanup_pending_file_records(mocks["ctx"])
 
         cleanup = mocks["cleanup"]
         assert len(cleanup.await_args_list) == 2
@@ -87,7 +82,7 @@ class TestCleanupPendingFileRecords:
         patcher, mocks = _build_ctx([])
 
         with patcher:
-            await cleanup_pending_file_records()
+            await cleanup_pending_file_records(mocks["ctx"])
 
         mocks["cleanup"].assert_not_awaited()
         mocks["db"].commit.assert_not_awaited()
@@ -101,7 +96,7 @@ class TestCleanupPendingFileRecords:
         patcher, mocks = _build_ctx([301, 302, 303], cleanup_side_effect=[None, Exception("boom"), None])
 
         with patcher:
-            await cleanup_pending_file_records()
+            await cleanup_pending_file_records(mocks["ctx"])
 
         cleanup = mocks["cleanup"]
         assert len(cleanup.await_args_list) == 3

@@ -25,11 +25,14 @@ from app.schemas.chat_analysis_report import (
     ReportDateRequest,
     StaffTimelinessRequest,
     StaffTimelinessResponse,
+    TimeoutConversationExportRequest,
+    TimeoutConversationExportResponse,
     TimeoutConversationItem,
     TimeoutConversationsRequest,
     TimeoutConversationsResponse,
 )
 from app.schemas.common import ApiResponse, success
+from app.services.chat_analysis_export import export_timeout_conversations
 
 router = APIRouter(tags=["chat-analysis"])
 
@@ -254,3 +257,15 @@ async def get_timeout_conversations(
         for e in events
     ]
     return success(data=TimeoutConversationsResponse(items=items, page=req.page, page_size=req.page_size, total=total))
+
+
+@router.post("/chat-analysis/timeout-conversations/export")
+async def export_timeout_conversations_endpoint(
+    req: TimeoutConversationExportRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[TimeoutConversationExportResponse]:
+    """超 15 分钟会话 Excel 导出（全量不分页，xlsx 字节 base64 走统一响应）。"""
+    target = date.fromisoformat(req.report_date)
+    repo = ChatAnalysisReportRepository(db)
+    _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
+    filename, content_base64 = await export_timeout_conversations(db, req.report_date, req.time_slot, req.bucket_filter)
+    return success(data=TimeoutConversationExportResponse(filename=filename, content_base64=content_base64))

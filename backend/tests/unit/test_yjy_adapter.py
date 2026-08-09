@@ -146,9 +146,7 @@ class TestYJYRetry:
                 resp_401.json.return_value = {"code": _AUTH_ERROR_CODE, "msg": "auth failed"}
                 resp_ok = MagicMock()
                 resp_ok.json.return_value = {"code": 0, "msg": "ok"}
-                mock_http.return_value.__aenter__.return_value.post = AsyncMock(
-                    side_effect=[resp_401, resp_ok]
-                )
+                mock_http.return_value.__aenter__.return_value.post = AsyncMock(side_effect=[resp_401, resp_ok])
 
                 ok = await adapter.send_message("hello", "conv-1", False, "text")
                 assert ok is True
@@ -168,9 +166,7 @@ class TestYJYRetry:
             with patch("httpx.AsyncClient") as mock_http:
                 resp_401 = MagicMock()
                 resp_401.json.return_value = {"code": _AUTH_ERROR_CODE, "msg": "auth failed"}
-                mock_http.return_value.__aenter__.return_value.post = AsyncMock(
-                    return_value=resp_401
-                )
+                mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=resp_401)
 
                 ok = await adapter.send_message("hello", "conv-1", False, "text")
                 assert ok is False

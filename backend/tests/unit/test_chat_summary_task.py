@@ -7,12 +7,12 @@
 # @Desc: 群日摘要定时任务入口单元测试 — 验证 daily_chat_summary 调度链路
 
 from datetime import date
-from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from scheduler.chat_summary.summary_task import daily_chat_summary
+from scheduler.runner import TaskContext
 
 
 class TestDailyChatSummaryTask:
@@ -21,8 +21,6 @@ class TestDailyChatSummaryTask:
     async def test_invokes_reclaim_and_process_dates(self) -> None:
         """验证入口先回收过期 generating，再调用批处理"""
         fake_db = MagicMock()
-        fake_db.__aenter__ = AsyncMock(return_value=fake_db)
-        fake_db.__aexit__ = AsyncMock(return_value=None)
         fake_db.commit = AsyncMock()
 
         repo_mock = MagicMock()
@@ -40,10 +38,6 @@ class TestDailyChatSummaryTask:
 
         with (
             patch(
-                "scheduler.chat_summary.summary_task.AsyncSessionLocal",
-                return_value=fake_db,
-            ),
-            patch(
                 "scheduler.chat_summary.summary_task.GroupDailyChatSummaryRepository",
                 return_value=repo_mock,
             ),
@@ -52,7 +46,7 @@ class TestDailyChatSummaryTask:
                 return_value=service_mock,
             ),
         ):
-            await daily_chat_summary()
+            await daily_chat_summary(TaskContext(db=fake_db))
 
         repo_mock.reclaim_stale_generating.assert_awaited_once()
         service_mock.process_dates.assert_awaited_once()
@@ -64,8 +58,6 @@ class TestDailyChatSummaryTask:
     async def test_no_commit_when_nothing_reclaimed(self) -> None:
         """回收数量为 0 时不调用 db.commit"""
         fake_db = MagicMock()
-        fake_db.__aenter__ = AsyncMock(return_value=fake_db)
-        fake_db.__aexit__ = AsyncMock(return_value=None)
         fake_db.commit = AsyncMock()
 
         repo_mock = MagicMock()
@@ -83,10 +75,6 @@ class TestDailyChatSummaryTask:
 
         with (
             patch(
-                "scheduler.chat_summary.summary_task.AsyncSessionLocal",
-                return_value=fake_db,
-            ),
-            patch(
                 "scheduler.chat_summary.summary_task.GroupDailyChatSummaryRepository",
                 return_value=repo_mock,
             ),
@@ -95,6 +83,6 @@ class TestDailyChatSummaryTask:
                 return_value=service_mock,
             ),
         ):
-            await daily_chat_summary()
+            await daily_chat_summary(TaskContext(db=fake_db))
 
         fake_db.commit.assert_not_awaited()

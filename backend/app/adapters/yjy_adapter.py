@@ -152,15 +152,11 @@ class YJYAdapter(BaseAdapter):
                 redis_client = await get_redis_client()
                 await redis_client.set(self._token_cache_key(), "", ex=1)
                 logger.warning(
-                    "有机云 401 重试: robot_key={}, attempt={}/{}".format(
-                        self.robot_key, attempt + 1, retries
-                    )
+                    "有机云 401 重试: robot_key={}, attempt={}/{}".format(self.robot_key, attempt + 1, retries)
                 )
                 continue
             logger.error(
-                "有机云发送失败: robot_key={}, code={}, msg={}".format(
-                    self.robot_key, code, resp_data.get("msg", "")
-                )
+                "有机云发送失败: robot_key={}, code={}, msg={}".format(self.robot_key, code, resp_data.get("msg", ""))
             )
             return False
 

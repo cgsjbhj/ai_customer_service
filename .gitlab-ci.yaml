@@ -21,13 +21,10 @@ variables:
 include:
   - local: deploy/ci-template/build_docker_image_template.yaml
 
-# 镜像构建：仅 push 到 feature/*、release* 时执行；MR 流水线不执行（合并后目标分支上的 push 会执行）
 .image_build_rules:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/.*/'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^release/'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master"'
     - when: never
 

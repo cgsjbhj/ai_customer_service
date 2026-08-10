@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gmcs-ingress
+  namespace: gmcs
+  labels:
+    app.kubernetes.io/name: gmcs
+  annotations:
+spec:
+  ingressClassName: external   # 改成你集群的 ingress controller（如 traefik、alb 等）
+  tls:
+    - hosts:
+        - gmcs.guanmai.cn
+      secretName: tls-guanmai.cn
+  rules:
+    - host: gmcs.guanmai.cn
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gm-frontend-svc
+                port:
+                  name: http
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: gm-backend-api-svc
+                port:
+                  name: http

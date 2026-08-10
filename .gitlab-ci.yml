@@ -1,0 +1,135 @@
+stages:
+  - pre-build
+  - build
+  - pre-deploy
+  - deploy
+
+# 新建 job 默认可被冗余流水线取消；部署/构建若需禁止中断可写 interruptible: false
+default:
+  interruptible: true
+
+variables:
+  REGISTRY: 'guanmai-tcr.tencentcloudcr.com'
+  TEAM: back_end
+  
+  # 与 docker-compose 中 TS 服务名一致（不含 postgres / redis）
+  BACKEND_API: gm-backend-api
+  BACKEND_CONSUMER: gm-backend-consumer
+  BACKEND_SCHDULER:  gm-backend-scheduler
+  FRONTEN: gm-frontend 
+
+include:
+  - local: deploy/ci-template/build_docker_image_template.yaml
+
+.image_build_rules:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master"'
+    - when: never
+
+
+# 业务镜像共用：拉取/注入 CACHE_IMAGE；同流水线内若存在 cache job 则先完成（optional 避免 cache 未出现时阻塞）
+.build_use_cache_image:
+  variables:
+    CACHE_IMAGE: "${REGISTRY}/${TEAM}/${CACHE_PROJECT_NAME}:release-cache"
+
+
+# ── 构建 ─────────────────────────────────────────────────────────────────
+
+
+build-backend-api-image:
+  extends:
+    - .build_and_push_docker_image_template
+    - .image_build_rules
+  variables:
+    DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_API}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+    DOCKER_PATH: "backend"
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-api "  
+
+
+build-backend-consumer-image:
+  extends:
+    - .build_and_push_docker_image_template
+    - .image_build_rules
+  variables:
+    DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_CONSUMER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+    DOCKER_PATH: "backend"
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-consumer " 
+
+
+build-backend-scheduler-image:
+  extends:
+    - .build_and_push_docker_image_template
+    - .image_build_rules
+  variables:
+    DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_SCHDULER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+    DOCKER_PATH: "backend"
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-scheduler " 
+
+
+build-fronten-image:
+  extends:
+    - .build_and_push_docker_image_template
+    - .image_build_rules
+  variables:
+    DOCKER_TAG: "${REGISTRY}/${TEAM}/${FRONTEN}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+    DOCKER_PATH: "frontend"
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.frontend"
+
+
+
+# ── 部署 ─────────────────────────────────────────────────────────────────
+
+.deploy_k8s: &deploy_k8s
+  stage: deploy
+  image:
+    name: bitnami/kubectl:latest
+    entrypoint: [ "" ]
+  script:
+    - |
+      echo "generate yaml"
+      mkdir -p ~/.kube/
+      echo -e "$GM_K8S_NEWTEST_KUBECONFIG" > ~/.kube/config
+      envsubst < deploy/kubernetes/${KUSTOMIZATION_FILE} > deploy/kubernetes/kustomization.yaml
+      cat deploy/kubernetes/kustomization.yaml
+
+    - |
+      echo "本次更新内容为"
+      kubectl diff -k deploy/kubernetes/ || true
+
+    - |
+      echo "开始更新环境资源"
+      kubectl apply -k deploy/kubernetes/
+
+# 部署任务公共片段
+.deploy_k8s_rules:
+  no_merge_request: &no_merge_request
+    if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    when: never
+
+.deploy_k8s_needs: &deploy_k8s_needs
+  needs:
+    - job: build-backend-api-image
+      optional: true
+    - job: build-backend-consumer-image
+      optional: true
+    - job: build-backend-scheduler-image
+      optional: true
+    - job: build-fronten-image
+      optional: true
+
+
+# ── Release 环境部署   （namespace gmcs，域名 gmcs.guanmai.cn）────────
+deploy-release:
+  extends:
+    - .deploy_k8s
+    - .deploy_k8s_needs
+  variables:
+    ENV_DIR: release
+    KUSTOMIZATION_FILE: $ENV_DIR/kustomization.yaml
+  rules:
+    - !reference [.deploy_k8s_rules, no_merge_request]
+    - if: $CI_COMMIT_BRANCH =~ /^feature.*/
+    - if: $CI_COMMIT_BRANCH == "master"
+

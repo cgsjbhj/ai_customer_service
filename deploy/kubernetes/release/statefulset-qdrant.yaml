@@ -1,0 +1,83 @@
+# ─── Qdrant 1.18.2 StatefulSet ─────────────────────────────────────
+# 有状态服务改用 StatefulSet：volumeClaimTemplates 管理 PVC 生命周期，
+# 稳定 Pod 标识、有序滚动。单副本场景下 svc-qdrant 用普通 ClusterIP 即可。
+#
+# ⚠️ 部署顺序：StatefulSet.spec.serviceName 要求同名 Service 已存在，
+#    所以先 apply svc-qdrant.yaml，再 apply 本文件。
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: qdrant
+  namespace: gmcs
+  labels:
+    app.kubernetes.io/name: qdrant
+    app.kubernetes.io/part-of: GMCustomerService
+spec:
+  serviceName: qdrant-svc          # 关联 qdrant-svc（须先于 StatefulSet 创建）
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qdrant
+  template:
+    metadata:
+      labels:
+        app: qdrant
+    spec:
+      containers:
+        - name: qdrant
+          image: qdrant/qdrant:v1.18.2
+          ports:
+            # 端口语义（Qdrant 官方默认，勿标反）：
+            #   6333 = HTTP / REST（含 /healthz、Dashboard）
+            #   6334 = gRPC
+            - containerPort: 6333
+              protocol: TCP
+              name: http
+            - containerPort: 6334
+              protocol: TCP
+              name: grpc
+          env:
+            - name: QDRANT__SERVICE__API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: QDRANT_API_KEY
+            - name: QDRANT__STORAGE__STORAGE_PATH
+              value: /qdrant/storage
+          volumeMounts:
+            - name: qdrant-data
+              mountPath: /qdrant/storage
+          resources:
+            requests:
+              cpu: "1000m"
+              memory: "2Gi"
+            limits:
+              cpu: "2000m"
+              memory: "4Gi"
+          # 探针：走 HTTP 端口 6333 + /healthz（gRPC 端口不接受 HTTP/1.1）
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+  # PVC 随 Pod 生命周期由模板创建，无需在 pvc.yaml 中单独声明
+  volumeClaimTemplates:
+    - metadata:
+        name: qdrant-data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 20Gi
+        # storageClassName: cbs  # 根据集群实际 StorageClass 调整

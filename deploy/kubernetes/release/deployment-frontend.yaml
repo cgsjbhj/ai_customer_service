@@ -1,0 +1,56 @@
+# ─── Frontend Deployment ─────────────────────────────────────────────
+# Nginx 托管 Vue SPA，独立 Deployment 可单独重启/升级
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gm-frontend
+  namespace: gmcs
+  labels:
+    app.kubernetes.io/name: gm-frontend
+    app.kubernetes.io/part-of: GMCustomerService
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: gm-frontend
+  template:
+    metadata:
+      labels:
+        app: gm-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: GM_FRONTEND 
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+              protocol: TCP
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+              ephemeral-storage: "1Gi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+              ephemeral-storage: "1Gi"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3

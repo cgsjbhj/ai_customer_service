@@ -1,0 +1,54 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+commonAnnotations:
+  app.kubernetes.io/managed-by: kustomize
+  kustomize.config.k8s.io/source-repo: "back_end/ai_customer_serivce "
+
+namespace: gmcs 
+
+patches:
+  # 通用 Deployment 配置
+  - patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: qcloudregistrykey
+      - op: add
+        path: /spec/template/spec/hostAliases
+        value:
+          - ip: "111.230.218.189"    # external ingress ClusterIP
+            hostnames:
+              - "gmcs.gunamai.cn"
+    target:
+      kind: Deployment
+
+# CI：envsubst 输出到 deploy/kubernetes/kustomization.yaml，路径相对于该目录
+resources:
+  - release/namespace.yaml
+  - release/deployment-backend-api.yaml
+  - release/deployment-backend-consumer.yaml
+  - release/deployment-backend-scheduler.yaml
+  - release/deployment-frontend.yaml
+  - release/statefulset-qdrant.yaml
+  - release/ingress-gmcs.yaml
+  - release/svc-backend.yaml
+  - release/svc-frontend.yaml
+  - release/svc-qdrant.yaml
+  - release/secret.yaml
+  - release/configmap.yaml
+
+images:
+  - name: BACKEND_API 
+    newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-api
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+  - name: BACKEND_CONSUMER
+    newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-consumer
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+  - name: BACKEND_SCHEDULER
+    newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-scheduler
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+  - name: GM_FRONTEND 
+    newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-frontend
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+

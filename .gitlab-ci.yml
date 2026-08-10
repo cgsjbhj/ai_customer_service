@@ -74,7 +74,7 @@ build-fronten-image:
     - .image_build_rules
   variables:
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${FRONTEN}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
-    DOCKER_PATH: "fronten"
+    DOCKER_PATH: "frontend"
     EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.frontend"
 
 

@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.database import AsyncSessionLocal
 from scheduler.registry import TaskSpec
 from utils.logger_setup import logger
@@ -28,12 +26,17 @@ class TaskContext:
     db: Any  # AsyncSession | None
 
 
-async def run_task(spec: TaskSpec) -> None:
+async def run_task(spec: TaskSpec, reraise: bool = False) -> None:
     """
-    统一任务执行入口：开始/完成/失败结构化日志 + 异常捕获不上抛 + AsyncSessionLocal 生命周期。
+    统一任务执行入口：开始/完成/失败结构化日志 + 异常捕获 + AsyncSessionLocal 生命周期。
+
+    默认吞异常（asyncz 调度场景，避免单任务失败拖垮调度循环）；``reraise=True`` 时异常在
+    记完日志后重新抛出，供手动重跑入口捕获以反映进程退出码。
 
     :param spec: 任务规格
     :type spec: TaskSpec
+    :param reraise: True 时任务异常在记完日志后重新抛出；默认 False 不上抛
+    :type reraise: bool
     :return: None
     :rtype: None
     """
@@ -56,4 +59,6 @@ async def run_task(spec: TaskSpec) -> None:
             spec.id,
             monotonic() - started_at,
         )
-        # 不上抛：避免 asyncz 内部不可观测的失败；异常已记完整 traceback
+        if reraise:
+            raise  # 手动重跑场景：让异常上抛，由调用方据退出码反馈成败
+        # 默认不上抛：避免 asyncz 内部不可观测的失败；异常已记完整 traceback

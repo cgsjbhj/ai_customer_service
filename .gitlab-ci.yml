@@ -120,7 +120,7 @@ build-fronten-image:
       optional: true
 
 
-# ── Release 环境部署（namespace ai-order-chatbot，域名 ai.guanmai.cn）────────
+# ── Release 环境部署   （namespace gmcs，域名 gmcs.guanmai.cn）────────
 deploy-release:
   extends:
     - .deploy_k8s

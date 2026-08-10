@@ -11,7 +11,6 @@
 import asyncio
 import contextlib
 import importlib
-from functools import partial
 from typing import Optional, Tuple
 
 import redis as sync_redis
@@ -96,7 +95,8 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
         with contextlib.suppress(TaskLookupError):
             scheduler.delete_task(spec.id)
         scheduler.add_task(
-            partial(run_task, spec),
+            run_task,
+            args=(spec,),
             trigger=spec.trigger,
             id=spec.id,
             name=spec.name,
@@ -115,7 +115,7 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
 _TASK_MODULES: Tuple[str, ...] = (
     "scheduler.chat_analysis.report_task",
     "scheduler.chat_summary.summary_task",
-      # 每日聊天记录采集（daily_chat_sync）
+    # 每日聊天记录采集（daily_chat_sync）
     "scheduler.chat_sync.sync_task",
     # 文件兜底定时清理
     # "scheduler.file_cleanup.cleanup_task",

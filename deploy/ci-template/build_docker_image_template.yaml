@@ -1,0 +1,60 @@
+# 这个 Job 的名字前面有 "."，所以 include 这个 Job 之后 GitLab 不会自动地执行这个 Job，而是需要
+# 使用 extends 关键词继承 .build_docker_image 后在能执行这些命令。同时可以覆盖 variables、
+# before_script 和 variables 等字段来改变 Job 的行为。
+# 相关文档：https://docs.gitlab.com/ee/ci/yaml/#extends
+.build_docker_image_template:
+  stage: build
+  image: docker:18 # 【2020-05-21】腾讯云镜像仓库不允许 API VERSION（可以通过 docker version 命令查看）大于 1.40 的客户端 push 镜像，所以限制了一下 docker 客户端的版本
+  variables:
+    # Docker tag 中不允许出现 / 字符。CI_COMMIT_REF_SLUG 可以把 / 转成 -，变成了合法的 docker tag。
+    # 比如 gm_server_bshop 工程的 feature/add_docker 分支对应的 docker_tag 就是：
+    # ccr.ccs.tencentyun.com/back_end/gm_server_bshop:feature-all-docker
+    # guanmai-tcr.tencentcloudcr.com/agent/gm_server_bshop:feature-all-docker
+    DOCKER_TAG: "guanmai-tcr.tencentcloudcr.com/${CI_PROJECT_PATH}:${CI_COMMIT_REF_SLUG}"
+    DOCKER_PATH: "."
+    EXTRA_DOCKER_BUILD_ARGS: ""
+  before_script:
+    # - sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories
+    # - apk add --no-cache curl
+    - ping -c2 guanmai-tcr.tencentcloudcr.com
+    # - curl https://guanmai-tcr.tencentcloudcr.com/v2/
+    - docker login -u${TENCENT_TCRHUB_USERNAME} -p${TENCENT_TCRHUB_PASSWORD} ${DOCKER_TAG}
+    - echo ${GM_GITLAB_READONLY_TOKEN} > /tmp/gitlab-token
+    
+  script:
+    - docker version # DEBUG
+    - &pull_image_cmd docker pull $DOCKER_TAG || echo "failed to pull docker image $DOCKER_TAG" # 提前 pull 镜像，防止重复构建
+    - &build_image_cmd >
+      cmd="docker image build
+      --build-arg GM_GITLAB_USERNAME=gitlab_ci_robot
+      --build-arg GM_GITLAB_PASSWORD=${GM_GITLAB_CI_ROBOT_READ_REPOSITORY_TOKEN}
+      --build-arg GM_GITLAB_CI_ROBOT_READ_REPOSITORY_TOKEN=${GM_GITLAB_CI_ROBOT_READ_REPOSITORY_TOKEN}
+      --build-arg GM_GITLAB_CI_ROBOT_API_TOKEN=${GM_GITLAB_CI_ROBOT_API_TOKEN}
+      --build-arg GM_GIT_BRANCH=${CI_COMMIT_REF_NAME}
+      --build-arg GM_GIT_COMMIT_SHA=${CI_COMMIT_SHA}
+      --build-arg GM_GITLAB_READONLY_TOKEN=${GM_GITLAB_READONLY_TOKEN}
+      --build-arg GM_GITLAB_WRITABLE_TOKEN=${GM_GITLAB_WRITABLE_TOKEN}
+      --build-arg GIT_REPO_DOMAIN=${GIT_REPO_DOMAIN}
+      --build-arg PIP_REPO_DOMAIN=${PIP_REPO_DOMAIN}
+      --secret id=gitlab-token,src=/tmp/gitlab-token
+      --label git_commit_sha=${CI_COMMIT_SHA}
+      --label git_branch=${CI_COMMIT_REF_NAME}
+      --label git_repo=${CI_PROJECT_PATH}
+      --label build_date=${build_date}
+      --tag ${DOCKER_TAG} ${EXTRA_DOCKER_BUILD_ARGS} ${DOCKER_PATH}"
+    - echo "Running command:" "${cmd}"
+    - sh -c "${cmd}"
+
+.build_and_push_docker_image_template:
+  extends: .build_docker_image_template
+  script:
+    - |
+      if [ -n "${CACHE_IMAGE:-}" ]; then
+        export EXTRA_DOCKER_BUILD_ARGS="${EXTRA_DOCKER_BUILD_ARGS} --build-arg CACHE_IMAGE=${CACHE_IMAGE}"
+      fi
+    - *pull_image_cmd
+    - *build_image_cmd
+    - echo "Running command:" "${cmd}"
+    - sh -c "${cmd}"
+    - docker push ${DOCKER_TAG}
+

@@ -63,4 +63,5 @@ test-results/
 playwright-report/
 uploads/
 .reasonix.toml
+.claude/settings.local.json
 .claude/worktrees

@@ -6,18 +6,20 @@
 # @Date: 2026/7/10
 # @Desc: Asyncz 调度器配置 — AsyncIOScheduler + RedisStore 持久化, 供独立调度进程使用
 # 用法: 由 scheduler/main.py 导入并调用 run_scheduler() 启动
-# 新增任务：在 scheduler/<feature>/<name>_task.py 用 @task 装饰器声明，并在 scheduler/__init__.py import 触发注册
+# 新增任务：在 scheduler/<feature>/<name>_task.py 用 @task 声明，并在本文件 _TASK_MODULES 追加模块路径
 
 import asyncio
+import contextlib
+import importlib
 from functools import partial
-from typing import Optional
+from typing import Optional, Tuple
 
 import redis as sync_redis
+from asyncz.exceptions import TaskLookupError
 from asyncz.executors.asyncio import AsyncIOExecutor
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
-# scheduler/__init__.py 已在加载本模块前自动 import 四个 *_task 模块，触发 @task 注册。
 from app.core.config import settings
 from scheduler.registry import all_tasks
 from scheduler.runner import run_task
@@ -84,11 +86,15 @@ def build_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
 def register_tasks(scheduler: AsyncIOScheduler) -> None:
     """
     遍历 ``all_tasks()`` 注册到调度器；任务自描述元数据，本函数不含任何具体任务硬编码。
-    可多次安全调用（``replace_existing=True`` 保证幂等）。
+    可多次安全调用：每个任务 add 前先 delete_task 清理同 id 记录（asyncz 未 start 时
+    add_task 仅追加 pending 不去重，replace_existing 仅 start 后经 store 层生效）。
 
     :param scheduler: AsyncIOScheduler 实例
     """
     for spec in all_tasks():
+        # 幂等：add_task 前先移除同 id 任务（pending 或 store），TaskLookupError 表示首次注册。
+        with contextlib.suppress(TaskLookupError):
+            scheduler.delete_task(spec.id)
         scheduler.add_task(
             partial(run_task, spec),
             trigger=spec.trigger,
@@ -101,14 +107,44 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
 
 
 # ──────────────────────────────────────────────
+# 任务模块加载 — 显式 import 触发 @task 注册
+# ──────────────────────────────────────────────
+# 定时任务模块清单：新增任务在对应子包用 @task 声明后，在此追加一行模块路径。
+# 不放在 scheduler/__init__.py 是为了避免「import scheduler 包即连带加载任务模块」的副作用
+# （会触发 jieba.initialize()，破坏 C-SDK 预加载顺序，详见 scheduler/main.py 注释）。
+_TASK_MODULES: Tuple[str, ...] = (
+    "scheduler.chat_analysis.report_task",
+    "scheduler.chat_summary.summary_task",
+      # 每日聊天记录采集（daily_chat_sync）
+    "scheduler.chat_sync.sync_task",
+    # 文件兜底定时清理
+    # "scheduler.file_cleanup.cleanup_task",
+)
+
+
+def load_task_modules() -> None:
+    """
+    显式 import 全部任务模块，触发 ``@task`` 装饰器注册到 registry。
+
+    可安全重复调用：``importlib.import_module`` 命中 ``sys.modules`` 缓存，模块体仅执行一次。
+
+    :return: None
+    :rtype: None
+    """
+    for module_name in _TASK_MODULES:
+        importlib.import_module(module_name)
+
+
+# ──────────────────────────────────────────────
 # 统一启动入口
 # ──────────────────────────────────────────────
 async def run_scheduler(redis_url: Optional[str] = None) -> None:
     """
-    创建调度器 → 注册任务 → 启动（协程，持续阻塞直到进程退出）。
+    加载任务模块 → 创建调度器 → 注册任务 → 启动（协程，持续阻塞直到进程退出）。
 
     :param redis_url: Redis 连接 URL，默认从环境变量或常量读取
     """
+    load_task_modules()
     scheduler = build_scheduler(redis_url)
     register_tasks(scheduler)
 

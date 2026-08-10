@@ -12,13 +12,14 @@ import contextlib
 import ctypes
 import os
 
-# ⚠ 预加载 C-SDK: 必须在 import 任何 scheduler.* 子模块之前, 直接内联 ctypes.CDLL()。
-#    原因: `from scheduler.chat_sync._preload import ...` 会先触发 scheduler/__init__.py,
-#    而 __init__.py 会 import 任务模块 -> app.services -> retrieval_service ->
-#    tokenizer -> jieba.initialize(), 使 jieba 先于 C-SDK 加载, libc 堆分配器进入
-#    不一致状态 -> free(): invalid pointer (仅 python:3.12-slim 容器触发)。
-#    故预加载不能依赖 _preload 模块的 import 副作用, 必须在此处 (任何 scheduler.* import 之前) 直接 CDLL。
-#    sdk_wrapper 经 sync_task -> scheduler/__init__.py 间接 import _preload 取 CDLL 句柄,
+# ⚠ 预加载 C-SDK: 必须在任何 scheduler.* / utils.* 模块 import 之前, 直接内联 ctypes.CDLL()。
+#    原因: 任务模块经 app.services -> retrieval_service -> tokenizer -> jieba.initialize(),
+#    若 jieba 先于 C-SDK 加载, libc 堆分配器进入不一致状态 -> free(): invalid pointer
+#    (仅 python:3.12-slim 容器触发)。
+#    任务模块的加载入口已收敛到 scheduler.scheduler.run_scheduler() 的 load_task_modules()
+#    (不再经 scheduler/__init__.py 的 import 副作用), 但无论何时触发, C-SDK 都必须在此之前加载,
+#    故预加载仍须在此处 (任何 scheduler.* import 之前) 直接 CDLL。
+#    sdk_wrapper 经 sync_task 运行时间接 import _preload 取 CDLL 句柄,
 #    那是第二次 dlopen (引用计数复用同一 handle, 安全), 不影响本处的预加载顺序。
 with contextlib.suppress(OSError):
     ctypes.CDLL(os.environ.get("WEWORK_SDK_LIB_PATH", "./lib/libWeWorkFinanceSdk_C.so"))

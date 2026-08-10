@@ -6,11 +6,26 @@
 # @Date: 2026/8/10
 # @Desc: 定时任务通用重跑入口 — 按 cron 触发先后排序后串行 fail-fast 重跑，复用 run_task
 
+# isort: off
 import argparse
 import asyncio
+import contextlib
+import ctypes
+import os
 import sys
 import traceback
+from pathlib import Path
 from typing import List, Optional, Tuple
+
+# 自举 backend 根目录到 sys.path，允许直接 `python scripts/rerun_task.py` 执行
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+# ⚠ 预加载 C-SDK: 必须在 load_task_modules() (会触发 jieba.initialize) 之前直接 CDLL，
+#    否则 jieba 先加载致 libc 堆分配器不一致 -> free(): invalid pointer (仅 python:3.12-slim 容器)。
+#    重跑器与 scheduler/main.py 启动顺序保持一致 (详见 scheduler/main.py 注释)。
+with contextlib.suppress(OSError):
+    ctypes.CDLL(os.environ.get("WEWORK_SDK_LIB_PATH", "./lib/libWeWorkFinanceSdk_C.so"))
+# isort: on
 
 from scheduler.registry import TaskSpec, all_tasks
 from scheduler.runner import run_task

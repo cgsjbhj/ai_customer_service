@@ -28,6 +28,7 @@ include:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/.*/'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^release/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master"'
     - when: never
 
 
@@ -132,5 +133,5 @@ deploy-release:
     KUSTOMIZATION_FILE: $ENV_DIR/kustomization.yaml
   rules:
     - !reference [.deploy_k8s_rules, no_merge_request]
-    - if: $CI_COMMIT_BRANCH =~ /^release/
+    - if: $CI_COMMIT_BRANCH == master
 

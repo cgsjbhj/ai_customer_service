@@ -63,8 +63,5 @@ test-results/
 playwright-report/
 uploads/
 .reasonix.toml
-<<<<<<< HEAD
-.claude\settings.local.json
-=======
+.claude/settings.local.json
 .claude/worktrees
->>>>>>> master

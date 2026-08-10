@@ -25,6 +25,8 @@ export interface StaffTimelinessItem {
   staff_name: string | null
   responder_wx_user_id?: string | null
   buckets: BucketCounts
+  reply_count?: number
+  message_count?: number
 }
 export interface DepartmentTimelinessGroup {
   department_id: number
@@ -76,6 +78,11 @@ export interface DemandItem {
   title: string
   detail: string
   evidence_message_ids: string[]
+  // 来源群/客户（后端从证据反查回填；旧报告可能无此字段）
+  customer_wx_user_id?: string | null
+  customer_name?: string | null
+  roomid?: string | null
+  room_name?: string | null
 }
 export interface DemandData {
   topics?: DemandTopic[]
@@ -126,6 +133,11 @@ export interface ProductIssue {
   detail: string
   severity: string
   evidence_message_ids: string[]
+  // 来源群/客户（后端从证据反查回填；旧报告可能无此字段）
+  customer_wx_user_id?: string | null
+  customer_name?: string | null
+  roomid?: string | null
+  room_name?: string | null
 }
 export interface ProductIssuesData {
   items?: ProductIssue[]
@@ -186,7 +198,7 @@ export interface TimeoutConversationsResponse {
 export type TimeSlot = 'day' | 'evening'
 export const SLOT_OPTIONS: { label: string; value: TimeSlot }[] = [
   { label: '白天 (09:00-18:30)', value: 'day' },
-  { label: '晚间 (18:30-21:00)', value: 'evening' },
+  { label: '晚间 (18:30-24:00)', value: 'evening' },
 ]
 
 export interface ReportDateSlot {
@@ -249,4 +261,16 @@ export function getTimeoutConversations(requestData: {
   page_size?: number
 }): Promise<TimeoutConversationsResponse> {
   return request.post('/chat-analysis/timeout-conversations', requestData) as unknown as Promise<TimeoutConversationsResponse>
+}
+
+export interface TimeoutConversationExportData {
+  filename: string
+  content_base64: string
+}
+export function exportTimeoutConversations(requestData: {
+  report_date: string
+  time_slot: TimeSlot
+  bucket_filter?: string[]
+}): Promise<TimeoutConversationExportData> {
+  return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
 }

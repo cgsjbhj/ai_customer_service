@@ -19,15 +19,17 @@ import { message } from '@/plugins/naive-ui'
 
 const router = useRouter()
 
-// 跳转到群聊记录页（自动打开该群该日消息弹窗）
+// 跳转到群聊记录页（自动打开该群该日消息弹窗）—— 在新标签页打开
 function jumpToChatRecord(roomid: string | null | undefined): void {
   if (!roomid || !selectedDate.value) {
     message.warning('缺少群信息，无法跳转')
     return
   }
-  router.push({ path: '/chat-records', query: { collect_date: selectedDate.value, roomid } })
+  const { href } = router.resolve({ path: '/chat-records', query: { collect_date: selectedDate.value, roomid } })
+  window.open(href, '_blank')
 }
 import {
+  exportTimeoutConversations,
   getBehavior,
   getCustomerVolume,
   getDemand,
@@ -155,15 +157,19 @@ const overviewBucketRows = computed(() => {
 })
 
 // ── 员工时效表格列 ────────────────────────────────────
+// 员工行展示 5 个已回复分桶（移除 unanswered，未回复事件不归属员工），并补「回复量」「发送消息量」
+const staffBucketOrder = ['under_1', '1_5', '5_15', '15_30', 'over_30'] as const
 const staffTimelinessColumns = computed<DataTableColumns<any>>(() => [
   {
     title: '员工 / 回复人', key: 'staff_name', width: 160,
     render: (r: Record<string, string>) => r.staff_name ?? r.responder_wx_user_id ?? '-',
   },
-  ...bucketOrder.map((k) => ({
+  ...staffBucketOrder.map((k) => ({
     title: bucketMeta[k].label, key: k, width: 90,
     render: (r: any) => String((r.buckets as BucketCounts)[k] || 0),
   })),
+  { title: '回复量', key: 'reply_count', width: 90, render: (r: any) => String(r.reply_count ?? 0) },
+  { title: '发送消息量', key: 'message_count', width: 110, render: (r: any) => String(r.message_count ?? 0) },
 ])
 
 // ── 超时会话表格列 ────────────────────────────────────
@@ -180,13 +186,13 @@ function formatDuration(sec: number | null): string {
   return `${Math.floor(sec / 3600)}时${Math.floor((sec % 3600) / 60)}分`
 }
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
-  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
-  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name ?? r.customer_wx_user_id },
-  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r) => r.question_content ?? '-' },
-  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r) => formatMsgtime(r.question_msgtime) },
-  { title: '回复人', key: 'staff_name', width: 100, render: (r) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
-  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r) => formatDuration(r.reply_duration_seconds) },
-  { title: '分桶', key: 'bucket', width: 100, render: (r) => {
+  { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: TimeoutConversationItem) => r.room_name ?? '-' },
+  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: TimeoutConversationItem) => r.customer_name ?? r.customer_wx_user_id },
+  { title: '问题', key: 'question_content', ellipsis: { tooltip: true }, render: (r: TimeoutConversationItem) => r.question_content ?? '-' },
+  { title: '提问时间', key: 'question_msgtime', width: 150, render: (r: TimeoutConversationItem) => formatMsgtime(r.question_msgtime) },
+  { title: '回复人', key: 'staff_name', width: 100, render: (r: TimeoutConversationItem) => (r.responder_type === 1 ? '机器人' : (r.staff_name ?? '-')) },
+  { title: '等待时长', key: 'reply_duration_seconds', width: 110, render: (r: TimeoutConversationItem) => formatDuration(r.reply_duration_seconds) },
+  { title: '分桶', key: 'bucket', width: 100, render: (r: TimeoutConversationItem) => {
     const m = bucketMeta[r.bucket] ?? { label: r.bucket, type: 'default' as const }
     return h(NTag, { type: m.type, size: 'small', round: true }, { default: () => m.label })
   } },
@@ -269,6 +275,26 @@ async function onDownloadMarkdown(): Promise<void> {
     URL.revokeObjectURL(url)
     message.success('已开始下载')
   } finally { downloading.value = false }
+}
+
+const exportingTimeout = ref(false)
+async function onExportTimeout(): Promise<void> {
+  if (!selectedDate.value) return
+  exportingTimeout.value = true
+  try {
+    const res = await exportTimeoutConversations({ report_date: selectedDate.value, time_slot: selectedSlot.value })
+    // base64 → 二进制字节 → Blob 下载
+    const bin = atob(res.content_base64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = res.filename
+    document.body.appendChild(a); a.click(); document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    message.success('已开始下载')
+  } finally { exportingTimeout.value = false }
 }
 
 onMounted(() => {
@@ -396,6 +422,9 @@ onMounted(() => {
               { title: '类别', key: 'category', width: 90, render: (r: Record<string, string>) => h(NTag, { type: demandCatType[r.category] || 'default', size: 'small', round: true }, { default: () => demandCatLabels[r.category] || r.category }) },
               { title: '诉求', key: 'title' },
               { title: '说明', key: 'detail', ellipsis: { tooltip: true } },
+              { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id || '-' },
+              { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name || r.roomid || '-' },
+              { title: '操作', key: 'action', width: 90, render: (r: Record<string, string>) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
             ] as any)"
             :data="demand.demands"
             :bordered="false" :single-line="false" :pagination="false" size="small"
@@ -476,6 +505,9 @@ onMounted(() => {
             { title: '问题', key: 'title' },
             { title: '建议', key: 'detail', ellipsis: { tooltip: true } },
             { title: '严重度', key: 'severity', width: 90, render: (r: Record<string, string>) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
+            { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id || '-' },
+            { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name || r.roomid || '-' },
+            { title: '操作', key: 'action', width: 90, render: (r: Record<string, string>) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
           ] as any)"
           :data="productIssues.items"
           :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
@@ -534,6 +566,9 @@ onMounted(() => {
 
       <!-- 十一、超时会话清单 -->
       <n-card title="十一、超 15 分钟未回复会话" :bordered="false" class="section-card">
+        <template #header-extra>
+          <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click="onExportTimeout">导出 Excel</n-button>
+        </template>
         <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
         <n-data-table
           v-else

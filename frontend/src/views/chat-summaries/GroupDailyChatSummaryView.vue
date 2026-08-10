@@ -57,7 +57,8 @@ async function openDetail(row: GroupDailySummaryListItem): Promise<void> {
 
 function openRawRecord(): void {
   if (!detail.value) return
-  router.push({ name: 'chat-records', query: { collect_date: detail.value.collect_date, roomid: detail.value.roomid } })
+  const { href } = router.resolve({ name: 'chat-records', query: { collect_date: detail.value.collect_date, roomid: detail.value.roomid } })
+  window.open(href, '_blank')
 }
 
 const columns: DataTableColumns<GroupDailySummaryListItem> = [

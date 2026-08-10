@@ -35,6 +35,8 @@ resources:
   - release/svc-backend.yaml
   - release/svc-frontend.yaml
   - release/svc-qdrant.yaml
+  - release/secret.yaml
+  - release/configmap.yaml
 
 images:
   - name: BACKEND_API 

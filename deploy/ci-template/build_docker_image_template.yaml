@@ -18,6 +18,7 @@
     # - apk add --no-cache curl
     - ping -c2 guanmai-tcr.tencentcloudcr.com
     # - curl https://guanmai-tcr.tencentcloudcr.com/v2/
+    #企业镜像
     - docker login -u${TENCENT_TCRHUB_USERNAME} -p${TENCENT_TCRHUB_PASSWORD} ${DOCKER_TAG}
     - echo ${GM_GITLAB_READONLY_TOKEN} > /tmp/gitlab-token
     

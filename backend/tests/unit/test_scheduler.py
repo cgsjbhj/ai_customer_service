@@ -12,7 +12,10 @@ import pytest
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
-from scheduler.scheduler import _create_store, build_scheduler, register_tasks
+from scheduler.scheduler import _create_store, build_scheduler, load_task_modules, register_tasks
+
+# 任务模块不再经 scheduler/__init__.py 自动加载，测试需显式触发 @task 注册
+load_task_modules()
 
 
 class TestCreateStore:

@@ -36,8 +36,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: api
-          image: BACKEND_API 
-          imagePullPolicy: Always
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-api:latest
           command:
             - .venv/bin/uvicorn
             - app.main:app
@@ -45,7 +44,6 @@ spec:
             - "0.0.0.0"
             - --port
             - "8000"
-              #- --limit-max-connections
             - --limit-concurrency
             - "2000"
             - --backlog

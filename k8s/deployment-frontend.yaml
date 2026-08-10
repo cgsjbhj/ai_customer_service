@@ -25,7 +25,8 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: crpi-kkv2vb1y2u257zd3.cn-shanghai.personal.cr.aliyuncs.com/flannel01/gm-backend-frontend:v1
+          image: GM_FRONTEND
+          imagePullPolicy: Always
           ports:
             - containerPort: 80
               protocol: TCP

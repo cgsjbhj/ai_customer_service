@@ -25,7 +25,7 @@ spec:
       # DB 迁移 + 种子数据：幂等，随 scheduler 单副本 Pod 启动时执行一次
       initContainers:
         - name: db-init
-          image: crpi-kkv2vb1y2u257zd3.cn-shanghai.personal.cr.aliyuncs.com/flannel01/gm-backend-scheduler:v1
+          image: BACKEND_SCHEDULER
           imagePullPolicy: Always
           command:
             - sh

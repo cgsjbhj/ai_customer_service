@@ -30,8 +30,7 @@ spec:
       containers:
         # ── Consumer 容器 ──────────────────────────────────────────
         - name: consumer
-          image: BACKEND_CONSUMER 
-          imagePullPolicy: Always
+          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-consumer:latest
           command:
             - .venv/bin/python
             - -m

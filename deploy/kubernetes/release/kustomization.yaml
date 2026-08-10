@@ -31,7 +31,7 @@ resources:
   - release/deployment-backend-scheduler.yaml
   - release/deployment-frontend.yaml
   - release/statefulset-qdrant.yaml
-  - release/ingress-gmcs
+  - release/ingress-gmcs.yaml
   - release/svc-backend.yaml
   - release/svc-frontend.yaml
   - release/svc-qdrant.yaml

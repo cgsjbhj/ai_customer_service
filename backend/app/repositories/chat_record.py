@@ -10,6 +10,7 @@
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -158,6 +159,37 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         self.db.add(record)
         await self.db.flush()
         return record
+
+    async def list_expired_before(self, threshold: date) -> List[ChatRecordDay]:
+        """
+        查询采集日期早于阈值的过期记录
+
+        供 30 天过期清理任务扫描需要清理的群聊记录行。物理删任务使用原生查询,
+        不需 ActiveQuery 过滤 is_deleted。
+
+        :param threshold: 过期阈值日期, 早于该日期的记录视为过期 (不含阈值日)
+        :type threshold: date
+        :return: 过期记录列表
+        :rtype: List[ChatRecordDay]
+        """
+        stmt = select(ChatRecordDay).where(ChatRecordDay.collect_date < threshold)
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def physical_delete_by_id(self, record_id: int) -> None:
+        """
+        按主键物理删除 (DELETE 行, 破例不走逻辑删除)
+
+        群聊记录过期整体清理, 参照 FileRecordRepository.physical_delete_by_id 的破例注释:
+        过期数据不保留审计痕迹, 直接物理删行。
+
+        :param record_id: ChatRecordDay 主键
+        :type record_id: int
+        :return: None
+        :rtype: None
+        """
+        stmt = sa_delete(ChatRecordDay).where(ChatRecordDay.id == record_id)
+        await self.db.execute(stmt)
 
 
 class CollectionTrackerRepository(BaseRepository[CollectionTracker]):

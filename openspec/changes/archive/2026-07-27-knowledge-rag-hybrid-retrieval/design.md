@@ -59,6 +59,7 @@ RAG 链路分两半。前半段（导入）已就绪：
 ```python
 import jieba
 
+
 def tokenize(text: str) -> List[str]:
     """jieba 精确模式分词, 过滤单字/空白 (单字噪声大). 供 PG 关键词检索"""
     return [w for w in jieba.cut(text, cut_all=False) if w.strip() and len(w) > 1]
@@ -223,8 +224,8 @@ PG `knowledges.id`（自增主键）== Qdrant point `id`，两边靠此共享主
 
 ```python
 {
-  "collection_name": "customer_service_knowledge",
-  "vectors_config": VectorParams(size=1024, distance=Distance.COSINE),
+    "collection_name": "customer_service_knowledge",
+    "vectors_config": VectorParams(size=1024, distance=Distance.COSINE),
 }
 ```
 

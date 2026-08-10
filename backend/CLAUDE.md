@@ -70,6 +70,10 @@ FastAPI + LangGraph 驱动的 AI 客服后端，当前为骨架阶段。
 
 违反此规则的代码不得合并。
 
+### 已知异常禁止 try-catch 控制流
+
+已知可预期的错误状态（如错误码、资源不存在），禁止 `raise` + `try-catch` 做控制流。函数返回 `Optional` 或 `bool`，调用方判空/判返回值分流。异常仅用于意外错误。
+
 ### 统一响应
 成功/错误均为 `{code, msg, data}`。业务层**禁止直接抛 `HTTPException`**，必须抛 `AppException` 子类，错误码取 `core/constants.py:ErrorCode`。
 
@@ -90,6 +94,7 @@ FastAPI + LangGraph 驱动的 AI 客服后端，当前为骨架阶段。
 
 ```python
 from utils.logger_setup import logger
+
 logger.info("消息")  # 自动 JSON 输出（含 level/timestamp/file_path/local_ip/request-id）
 ```
 

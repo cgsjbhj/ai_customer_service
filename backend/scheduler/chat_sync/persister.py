@@ -9,7 +9,7 @@
 
 from collections import defaultdict
 from datetime import date
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from app.repositories.chat_record import (
     ChatRecordRepository,
     CollectionTrackerRepository,
 )
+from app.services.chat_image_service import ChatImageMeta, register_file_record
 from utils.logger_setup import logger
 
 
@@ -44,6 +45,7 @@ class ChatPersister:
         self,
         messages_by_date: Dict[date, List[Dict[str, Any]]],
         last_seq: int,
+        image_metas: Optional[Dict[str, ChatImageMeta]] = None,
     ) -> Dict[date, int]:
         """
         持久化 fetcher 采集到的消息
@@ -51,7 +53,11 @@ class ChatPersister:
         按日期分组 → 按 roomid 重新分组 → upsert → 标记采集完成
 
         :param messages_by_date: fetcher 输出: date → [msg, ...]
+        :type messages_by_date: Dict[date, List[Dict[str, Any]]]
         :param last_seq: 本次采集的最大 seq
+        :type last_seq: int
+        :param image_metas: msgid → ChatImageMeta，事务外已下载上传的图片元数据；为 None 或空则跳过 image 登记
+        :type image_metas: Optional[Dict[str, ChatImageMeta]]
         :return: date → 该日写入的消息总数
         :rtype: Dict[date, int]
         """
@@ -72,6 +78,18 @@ class ChatPersister:
             day_total = 0
             for roomid, room_msgs in grouped_by_room.items():
                 room_name: Any = room_msgs[0].get("room_name")
+
+                # 事务内: 对 image 消息登记/复用 file_record + 回填字段（与 upsert 同事务，commit 由本方法末尾统一）
+                if image_metas:
+                    for msg in room_msgs:
+                        if msg.get("msgtype") != "image":
+                            continue
+                        meta = image_metas.get(msg.get("msgid", ""))
+                        if meta is None:
+                            continue
+                        registered = await register_file_record(self._session, meta, msg)
+                        msg["file_record_id"] = registered["file_record_id"]
+                        msg["image_url"] = registered["image_url"]
 
                 await self._chat_repo.upsert(
                     collect_date=collect_date,

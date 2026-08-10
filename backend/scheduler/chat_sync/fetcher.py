@@ -11,7 +11,7 @@
 import asyncio
 from collections import defaultdict
 from datetime import date
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,8 +34,8 @@ class ChatFetcher:
     1. 从 CollectionTrackerRepository 获取 last_seq（或 0）
     2. 循环调 SDKManager.GetChatData(seq, 500) 增量拉取
     3. 解密 + 构建 roomid 集合
-    4. 对新 roomid 调外部群详情 API 验证成员身份
-    5. 过滤出 jiedanzhuli6 所在群的 text/image 消息
+    4. 对新 roomid 调外部群详情 API 解析群元数据（dict 或 False 统一缓存）
+    5. 过滤出所有群聊的 text/image 消息
     6. 按日期分组返回
 
     注意：fetcher 只负责采集和验证，不负责持久化
@@ -55,7 +55,7 @@ class ChatFetcher:
         :param sdk: 已初始化的 SDKManager 实例
         :param decryptor: 消息解密器
         :param api: 企微 REST API 客户端
-        :param target_userid: 目标用户 userid (当前: jiedanzhuli6)
+        :param target_userid: 目标用户 userid (当前: maiyun)
         :param session: 数据库 session（可选，注入后用于发送者查表补录）
         :param batch_size: 每批拉取消息数 (默认 500)
         :param batch_interval: 两批次间隔秒数 (默认 0.5)
@@ -74,11 +74,11 @@ class ChatFetcher:
 
         # 缓冲
         self._known_roomids: Set[str] = set()
-        """已验证包含 target_userid 的群 roomid 集合"""
+        """本批出现过的所有群 roomid 集合（不再限定客户群/含机器人）"""
         self._room_name_map: Dict[str, str] = {}
-        """roomid → room_name 映射"""
-        self._room_detail_cache: Dict[str, Dict] = {}
-        """roomid → get_group_detail 结果缓存，同批次内复用"""
+        """roomid → room_name 映射（尽力而为，缺失时消息 room_name 为空）"""
+        self._room_detail_cache: Dict[str, Union[Dict[str, Any], bool]] = {}
+        """roomid → get_group_detail 结果缓存（dict 或 False），同批次内复用"""
 
     # ── 公开入口 ───────────────────────────────────────
 
@@ -176,51 +176,54 @@ class ChatFetcher:
 
     async def _ensure_known_rooms(self, msgs: List[Dict[str, Any]]) -> None:
         """
-        从未验证的 roomid 中找出包含 target_userid 的群
-        即调用外部群详情 API 检查 member_list
+        收集本批出现的所有群，并对未缓存的群调群详情 API 解析元数据
+        群详情结果（dict 或 False，含异常路径）统一缓存进 _room_detail_cache；
+        成功时回填 _room_name_map；不再以"客户群且包含 target_userid"作为放行门槛。
 
         :param msgs: 解密后的消息列表
+        :type msgs: List[Dict[str, Any]]
         :return: None
+        :rtype: None
         """
-        # 收集所有出现的 roomid
+        # 收集本批所有非空 roomid，全部计入已知群（放开为"所有群聊"）
         all_roomids: Set[str] = set()
         for msg in msgs:
             roomid = msg.get("roomid", "")
             if roomid:
                 all_roomids.add(roomid)
 
-        # 过滤出未验证过的
-        new_roomids = all_roomids - self._known_roomids
+        self._known_roomids.update(all_roomids)
+
+        # 仅对未缓存的群调群详情接口（结果 dict 或 False 统一缓存，异常也缓存 False）
+        new_roomids = all_roomids - set(self._room_detail_cache.keys())
         if not new_roomids:
             return
 
-        logger.info(f"发现 {len(new_roomids)} 个新 roomid，正在验证成员身份")
-        prev_count = len(self._known_roomids)
+        logger.info(f"发现 {len(new_roomids)} 个新 roomid，正在获取群元数据")
 
         for roomid in new_roomids:
             try:
                 group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
-                # 检查 member_list 中是否有 target_userid
-                members = group_detail.get("member_list", [])
-                userids = [m.get("userid", "") for m in members]
-
-                if self._target_userid in userids:
-                    self._known_roomids.add(roomid)
+                if group_detail is False:
+                    logger.info(f"群 {roomid} 群详情获取失败（非客户群/已解散/跨企业），本批按未知处理")
+                else:
                     room_name = group_detail.get("name", "") or ""
                     if room_name:
                         self._room_name_map[roomid] = room_name
-                    logger.info(f"群 {roomid} ({room_name}) 已验证: 包含 {self._target_userid}")
-                else:
-                    logger.info(f"群 {roomid} 不包含 {self._target_userid}，跳过")
+                        logger.info(f"群 {roomid} ({room_name}) 群详情获取成功")
+                    else:
+                        logger.info(f"群 {roomid} 群详情获取成功")
             except Exception:
-                logger.warning(f"验证群 {roomid} 失败，跳过")
+                group_detail = False
+                logger.warning(f"获取群 {roomid} 群详情异常，本批按未知处理")
+
+            # dict 或 False 统一缓存，避免同批对失败群重复调 API（见 design D5）
+            self._room_detail_cache[roomid] = group_detail
 
             # API 限频：每个请求间隔至少 50ms (300ms 绰绰有余)
             await asyncio.sleep(0.3)
 
-        logger.info(
-            f"群验证完成: 本次通过 {len(self._known_roomids) - prev_count} 个, 已知累计 {len(self._known_roomids)} 个"
-        )
+        logger.info(f"群元数据解析完成: 本批新增 {len(new_roomids)} 个, 已知累计 {len(self._known_roomids)} 个")
 
     # ── 发送者解析（查表 + 补录） ──────────────────────────
 
@@ -231,7 +234,9 @@ class ChatFetcher:
         收集本批次所有 from_user，批量查表；
         未命中的按 roomid 分组，逐 roomid 调 get_group_detail 整群补录；
         仍找不到的兜底插占位记录。
-        同 roomid 只调一次 get_group_detail（缓存复用）。
+        同 roomid 只调一次 get_group_detail（缓存复用）；缓存为 False
+        （非客户群/已解散/跨企业/上次调用异常）时不再调 API，未命中发送者
+        直接兜底 (uid, 4)。
 
         :param msgs: 解密后的消息列表
         :type msgs: List[Dict[str, Any]]
@@ -288,6 +293,13 @@ class ChatFetcher:
                     self._room_detail_cache[roomid] = group_detail
                     await asyncio.sleep(0.3)
 
+                # 群详情为 False（非客户群/已解散/跨企业/上次调用异常）：
+                # 显式跳过，不再重复调 get_group_detail，未命中发送者直接兜底 (uid, 4)
+                if group_detail is False:
+                    for uid in uids:
+                        result_map[uid] = (uid, 4)
+                    continue
+
                 members = group_detail.get("member_list", [])
                 detail_group_name = group_detail.get("name", "") or group_name or ""
                 if detail_group_name and not group_name:
@@ -333,9 +345,11 @@ class ChatFetcher:
         """
         全量同步已知群的所有成员到 wecom_external_users 表
 
-        遍历所有已验证群（_known_roomids），对每个 roomid 从缓存或
+        遍历所有出现过的群（_known_roomids），对每个 roomid 从缓存或
         调用 get_group_detail 获取群详情的 member_list，调用
         bulk_upsert_from_group(update_existing=True) 写入。
+        群详情为 False（非客户群/已解散/跨企业）的群直接跳过，
+        不写入 wecom_external_users。
         已存在记录同步更新 name/user_type/group_name（group_id 不更新）。
 
         限频 300ms，单群同步失败不中断整体流程。
@@ -366,6 +380,11 @@ class ChatFetcher:
                 else:
                     group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
                     self._room_detail_cache[roomid] = group_detail
+
+                # 缓存为 False 或本次调用返回 False（非客户群/已解散/跨企业）：
+                # 跳过该群，不写入 wecom_external_users
+                if group_detail is False:
+                    continue
 
                 members = group_detail.get("member_list", [])
                 if not members:
@@ -403,7 +422,7 @@ class ChatFetcher:
     ) -> Dict[date, List[Dict[str, Any]]]:
         """
         将消息按日期分组，并过滤：
-        - 仅保留已知群的消息
+        - 所有群聊（roomid 非空，单聊由 _format 必填校验排除）
         - 仅保留 text/image 消息类型
         - 若指定日期，仅保留目标日期的消息
 
@@ -423,7 +442,6 @@ class ChatFetcher:
         """
         grouped: Dict[date, List[Dict[str, Any]]] = defaultdict(list)
         discard = {
-            "unknown_room": 0,
             "invalid_msgtype": 0,
             "parse_fail": 0,
             "not_in_target": 0,
@@ -431,10 +449,6 @@ class ChatFetcher:
 
         for msg in msgs:
             roomid = msg.get("roomid", "")
-            if roomid not in self._known_roomids:
-                discard["unknown_room"] += 1
-                logger.debug(f"丢弃消息: roomid={roomid} 不在已知群中")
-                continue
 
             msgtype = msg.get("msgtype", "")
             if msgtype not in MessageDecryptor.ALLOWED_MSGTYPES:

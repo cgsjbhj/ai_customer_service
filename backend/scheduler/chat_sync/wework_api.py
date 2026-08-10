@@ -10,7 +10,7 @@
 # from utils.logger_setup import logger
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 import httpx
 
@@ -146,7 +146,7 @@ class WeworkAPI:
 
     # ── 群聊相关信息 http client ─────────────────────
 
-    async def get_group_detail(self, chat_id: str, need_name: int = 1) -> Dict[str, Any]:
+    async def get_group_detail(self, chat_id: str, need_name: int = 1) -> Union[Dict[str, Any], bool]:
         """
         获取外部群聊详情
 
@@ -157,8 +157,8 @@ class WeworkAPI:
         :param need_name: 是否返回群名称 (1=返回, 0=不返回, 默认 1)
         :type need_name: int
         :return: group_chat 字段内容（含 chat_id/name/owner/member_list/admin_list 等）
-        :rtype: Dict[str, Any]
-        :raises RuntimeError: API 返回错误时抛出
+        :rtype: Union[Dict[str, Any], bool]
+        :raises RuntimeError: API 返回错误时抛出,获取其它已知问题
         """
         client = await self._get_client()
         token = await self.get_access_token()
@@ -171,8 +171,20 @@ class WeworkAPI:
         response.raise_for_status()
 
         data = response.json()
-
-        if data.get("errcode") != 0:
+        errcode = data.get("errcode")
+        if errcode == 90501:
+            error_msg = f"获取群详情失败 (chat_id={chat_id}): 该群不是客户群"
+            logger.warning(error_msg)
+            return False
+        elif errcode == 49008:
+            error_msg = f"获取群详情失败 (chat_id={chat_id}): 该群已解散"
+            logger.warning(error_msg)
+            return False
+        elif errcode == 92002:
+            error_msg = f"获取群详情失败 (chat_id={chat_id}): 不允许跨企业调用"
+            logger.warning(error_msg)
+            return False
+        elif data.get("errcode") != 0:
             error_msg = f"获取群详情失败 (chat_id={chat_id}): {data}"
             logger.warning(error_msg)
             raise RuntimeError(error_msg)

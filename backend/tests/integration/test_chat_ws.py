@@ -6,12 +6,53 @@
 # @Date: 2026/7/17
 # @Desc: 对话 WebSocket 端点集成测试 (mock _authenticate/call_agent/持久化, 覆盖鉴权/消息/懒持久化/心跳/错误)
 
-from unittest.mock import AsyncMock, MagicMock
+import time
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+import app.api.endpoints.chat_ws as chat_ws_mod
 from app.main import app
 from app.schemas.ws import pack_msg, unpack_msg
+from app.services.token_service import TokenService
+from app.utils.security import create_access_token, create_refresh_token
+from tests.conftest import _FakeRedisClient
+
+# 捕获真实 _authenticate 函数对象: 既有同步测试会直接改模块级 chat_ws_mod._authenticate 为 mock,
+# 本类测试必须绕过该污染, 直接调用原始函数 (其内部全局名仍会命中 patch 后的模块属性)
+_REAL_AUTHENTICATE = chat_ws_mod._authenticate
+
+
+class _FakeDbCM:
+    """async context manager 替代 chat_ws.AsyncSessionLocal (WS 鉴权单测不碰真实 DB)"""
+
+    async def __aenter__(self) -> MagicMock:
+        return MagicMock()
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+
+def _patch_ws_auth(fake_redis: _FakeRedisClient) -> MagicMock:
+    """
+    注入 chat_ws._authenticate 依赖: get_redis_client / AsyncSessionLocal / UserRepository
+    :param fake_redis: 内存版 RedisClient
+    :type fake_redis: _FakeRedisClient
+    :return: patch 上下文管理器 (退出时恢复模块原状态)
+    :rtype: MagicMock
+    """
+    user = MagicMock()
+    user.id = 1
+    user.is_active = True
+    repo = MagicMock()
+    repo.get_by_id = AsyncMock(return_value=user)
+    return patch.multiple(
+        "app.api.endpoints.chat_ws",
+        get_redis_client=AsyncMock(return_value=fake_redis),
+        AsyncSessionLocal=MagicMock(return_value=_FakeDbCM()),
+        UserRepository=MagicMock(return_value=repo),
+    )
 
 
 def _mock_user() -> MagicMock:
@@ -172,3 +213,52 @@ def test_call_agent_error_returns_internal_error() -> None:
             assert resp["type"] == "reply"
             assert resp["code"] != 0
             assert resp["data"]["msg_id"] == "m1"
+
+
+class TestWsHandshakeAuth:
+    """M1: WS 握手校验 type=access + Redis 会话 (spec: WebSocket 握手校验会话)"""
+
+    async def test_refresh_token_rejected(self) -> None:
+        """验证 refresh_token 走 WS 握手被拒 (type != access -> None)"""
+        fake_redis = _FakeRedisClient()
+        # 即便建了会话, type 校验先于会话校验拦截
+        ts = TokenService(fake_redis)
+        await ts.store_session(1, "dev-1", "j1", int(time.time()))
+        refresh = create_refresh_token(
+            subject="1",
+            device_id="dev-1",
+            session_created_at=datetime.now(timezone.utc),
+        )
+        with _patch_ws_auth(fake_redis):
+            result = await _REAL_AUTHENTICATE(refresh)
+        assert result is None
+
+    async def test_revoked_session_rejected(self) -> None:
+        """验证登出吊销后旧 access 握手被拒 (会话不存在 -> None)"""
+        fake_redis = _FakeRedisClient()
+        ts = TokenService(fake_redis)
+        await ts.store_session(1, "dev-1", "j1", int(time.time()))
+        await ts.revoke_device(1, "dev-1")
+        access = create_access_token(subject="1", device_id="dev-1")
+        with _patch_ws_auth(fake_redis):
+            result = await _REAL_AUTHENTICATE(access)
+        assert result is None
+
+    async def test_valid_access_with_session_passes(self) -> None:
+        """验证有效 access + 会话存在 -> 握手通过返回用户"""
+        fake_redis = _FakeRedisClient()
+        ts = TokenService(fake_redis)
+        await ts.store_session(1, "dev-1", "j1", int(time.time()))
+        access = create_access_token(subject="1", device_id="dev-1")
+        with _patch_ws_auth(fake_redis):
+            result = await _REAL_AUTHENTICATE(access)
+        assert result is not None
+        assert result.id == 1
+
+    async def test_valid_access_without_session_rejected(self) -> None:
+        """验证有 access 但从未建会话 (会话不存在) -> 握手被拒"""
+        fake_redis = _FakeRedisClient()
+        access = create_access_token(subject="1", device_id="dev-nosession")
+        with _patch_ws_auth(fake_redis):
+            result = await _REAL_AUTHENTICATE(access)
+        assert result is None

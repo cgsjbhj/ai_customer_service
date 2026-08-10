@@ -59,7 +59,8 @@ onMounted(() => {
 const username = computed(() => user.value?.username ?? '未登录')
 
 async function onLogout(): Promise<void> {
-  logout()
+  // 先 await: 内部先 POST /logout 吊销当前 device 会话, 再清本地三 key (失败不阻塞)
+  await logout()
   message.success('已登出')
   await router.push('/login')
 }

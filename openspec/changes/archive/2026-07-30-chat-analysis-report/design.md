@@ -172,9 +172,12 @@ async def daily_chat_analysis_report():
 ```python
 scheduler.add_task(
     daily_chat_analysis_report,
-    trigger="cron", hour="9", minute="0",
+    trigger="cron",
+    hour="9",
+    minute="0",
     id="daily_chat_analysis_report",
-    replace_existing=True, name="每日聊天记录分析报告",
+    replace_existing=True,
+    name="每日聊天记录分析报告",
 )
 ```
 

@@ -8,11 +8,22 @@
 
 from unittest.mock import patch
 
+import pytest
+
 from app.agents.llm import get_llm
+from app.core import llm_client
 from app.core.config import settings
 
 
-@patch("app.agents.llm.ChatOpenAI")
+@pytest.fixture(autouse=True)
+def _cleanup_llm_instances() -> None:
+    """每个测试后清理 LLMClient 单例缓存, 避免跨测试污染"""
+    yield
+    llm_client.LLMClient._instances.clear()
+    llm_client._instances.clear()
+
+
+@patch("app.core.llm_client.ChatOpenAI")
 def test_get_llm_passes_all_settings_including_timeout(mock_chat_cls) -> None:
     """
     get_llm 透传 model/api_key/base_url + request_timeout (后者防止 LLM API hang 卡死消费者 worker)

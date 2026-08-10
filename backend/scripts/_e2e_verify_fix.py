@@ -11,6 +11,7 @@
 import asyncio
 import os
 import sys
+from uuid import uuid4
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("APP_ENV", "development")
@@ -52,7 +53,8 @@ async def send_msg(ws, payload: dict) -> None:
 
 async def main() -> None:
     user = await pick_user()
-    token = create_access_token(subject=str(user.id))
+    # WS 握手仅校验 access (type/device_id/session 由 WS 各自语义决定), 这里补 device_id 满足签名要求
+    token = create_access_token(subject=str(user.id), device_id=str(uuid4()))
     print(f"[token] user_id={user.id} username={user.username}")
 
     async with websockets.connect(WS_URL, max_size=2**24) as ws:

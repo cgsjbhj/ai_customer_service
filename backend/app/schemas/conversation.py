@@ -44,13 +44,27 @@ class SendMessageRequest(CSTBaseModel):
     """发送消息请求
 
     :ivar callback_url: webhook 回调 URL (外部系统异步取回答; 为空则消费者不回调)
+    :ivar robotKey: webhook 模式 robotKey (存在时走 IP 白名单+匿名; 不存在时走 JWT)
+    :ivar conversationId: 外部系统会话 ID (webhook 模式专用)
+    :ivar contentType: 消息类型 1=文本 2=文本 7=图片 (webhook 模式专用)
+    :ivar isGroupChat: 是否群聊 (webhook 模式专用)
+    :ivar pic: 图片 URL (webhook 模式专用)
+    :ivar messageId: 消息 ID (webhook 模式专用)
+    :ivar senderName: 发送者名称 (webhook 模式专用)
     """
 
-    session_id: str
+    session_id: str = ""
     agent_id: Optional[str] = None
-    content: str
+    content: str = ""
     type: str = "text"
     callback_url: Optional[str] = None
+    robotKey: Optional[str] = None
+    conversationId: Optional[str] = None
+    contentType: Optional[int] = None
+    isGroupChat: Optional[bool] = None
+    pic: Optional[str] = None
+    messageId: Optional[str] = None
+    senderName: Optional[str] = None
 
 
 class DeleteConversationRequest(CSTBaseModel):

@@ -9,3 +9,4 @@
 AGENT_TASK_QUEUE: str = "agent_task"
 CONVERSATION_PERSIST_QUEUE: str = "conversation_persistence"
 KNOWLEDGE_IMPORT_QUEUE: str = "knowledge_import"
+WEBHOOK_AGENT_TASK_QUEUE: str = "webhook_agent_task"

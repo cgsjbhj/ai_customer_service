@@ -6,7 +6,8 @@
 # @Date: 2026/7/6
 # @Desc: pytest 全局夹具 (TestClient、事务级回滚的测试 DB session 与覆盖 get_db 的端点客户端)
 
-from typing import AsyncGenerator, Iterator
+from typing import Any, AsyncGenerator, Dict, Iterator, Set
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import NullPool, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from app.api.deps import get_redis_client_dep
 from app.core.config import settings
 from app.core.database import get_db
 from app.main import app
@@ -73,22 +75,119 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
             await connection.commit()
 
 
+class _FakeRedisStore:
+    """内存版 Redis 存储 (进程内 dict), 供集成测试隔离会话数据, 避免真实 Redis 跨事件循环污染"""
+
+    def __init__(self) -> None:
+        self.data: Dict[str, Any] = {}
+
+    def get(self, key: str) -> Any:
+        return self.data.get(key)
+
+    def set(self, key: str, value: Any) -> None:
+        self.data[key] = value
+
+    def delete(self, *keys: str) -> None:
+        for k in keys:
+            self.data.pop(k, None)
+
+    def sadd(self, key: str, *values: str) -> None:
+        self.data.setdefault(key, set()).update(values)
+
+    def smembers(self, key: str) -> Set[str]:
+        return set(self.data.get(key, set()))
+
+
+class _FakePipe:
+    """verify_and_rotate 用 pipeline 的内存版 (集成测试不测并发, 直接读写 store)"""
+
+    def __init__(self, store: _FakeRedisStore) -> None:
+        self._store = store
+
+    async def watch(self, key: str) -> bool:
+        return True
+
+    async def get(self, key: str) -> Any:
+        return self._store.get(key)
+
+    def multi(self) -> None:
+        return None
+
+    def set(self, key: str, value: Any, ex: int = None, **kwargs: Any) -> None:
+        self._store.set(key, value)
+
+    async def execute(self) -> bool:
+        return True
+
+    async def reset(self) -> None:
+        return None
+
+
+class _FakeRedisConn:
+    """TokenService 依赖的 Redis 连接 (get/set/exists/delete/sadd/smembers/pipeline)"""
+
+    def __init__(self, store: _FakeRedisStore) -> None:
+        self._store = store
+
+    async def set(self, key: str, value: Any, ex: int = None, **kwargs: Any) -> bool:
+        self._store.set(key, value)
+        return True
+
+    async def get(self, key: str) -> Any:
+        return self._store.get(key)
+
+    async def exists(self, key: str) -> int:
+        return 1 if self._store.get(key) is not None else 0
+
+    async def delete(self, *keys: str) -> int:
+        count = len([k for k in keys if self._store.get(k) is not None])
+        self._store.delete(*keys)
+        return count
+
+    async def sadd(self, key: str, *values: str) -> int:
+        self._store.sadd(key, *values)
+        return len(values)
+
+    async def smembers(self, key: str) -> Set[str]:
+        return self._store.smembers(key)
+
+    def pipeline(self, transaction: bool = True) -> _FakePipe:
+        return _FakePipe(self._store)
+
+
+class _FakeRedisClient:
+    """内存版 RedisClient, 仅暴露 TokenService 所需接口"""
+
+    def __init__(self) -> None:
+        self._store = _FakeRedisStore()
+
+    async def get_conn(self) -> _FakeRedisConn:
+        return _FakeRedisConn(self._store)
+
+
 @pytest.fixture
 async def db_client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     """
-    提供覆盖 get_db 的异步端点测试客户端 (经 ASGITransport 直连 app, 使用 db_session)
+    提供覆盖 get_db + 内存版 Redis 的异步端点测试客户端
+    (经 ASGITransport 直连 app, 使用 db_session; 会话校验走 _FakeRedisClient, 隔离真实 Redis)
     :param db_session: 事务级回滚的测试 session
     :return: 异步 httpx 客户端生成器
     :rtype: AsyncGenerator[AsyncClient, None]
     """
+    fake_redis = _FakeRedisClient()
 
     async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield db_session
 
+    def override_get_redis() -> _FakeRedisClient:
+        return fake_redis
+
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_redis_client_dep] = override_get_redis
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
+    with patch("app.services.auth_service.get_redis_client", return_value=fake_redis):
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            yield ac
     app.dependency_overrides.clear()
 
 

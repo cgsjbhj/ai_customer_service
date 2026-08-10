@@ -11,3 +11,4 @@
 import scheduler.chat_analysis.report_task  # noqa: F401
 import scheduler.chat_summary.summary_task  # noqa: F401
 import scheduler.chat_sync.sync_task  # noqa: F401
+import scheduler.file_cleanup.cleanup_task  # noqa: F401

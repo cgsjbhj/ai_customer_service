@@ -25,7 +25,8 @@ spec:
       # DB 迁移 + 种子数据：幂等，随 scheduler 单副本 Pod 启动时执行一次
       initContainers:
         - name: db-init
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
+          image: crpi-kkv2vb1y2u257zd3.cn-shanghai.personal.cr.aliyuncs.com/flannel01/gm-backend-scheduler:v1
+          imagePullPolicy: Always
           command:
             - sh
             - scripts/init.sh
@@ -57,10 +58,52 @@ spec:
                   key: POSTGRES_DB
             - name: DATABASE_URL
               value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)"
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: SECRET_KEY
+            - name: REFRESH_KEY_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: REFRESH_KEY_SALT
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: LLM_API_KEY
+            - name: EMBEDDING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: EMBEDDING_API_KEY
+            # COS (腾讯云对象存储)
+            - name: COS_SECRET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_ID
+            - name: COS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_KEY
+            - name: COS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_REGION
+            - name: COS_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_BUCKET
       containers:
         # ── Scheduler 容器 ──────────────────────────────────────────
         - name: scheduler
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-scheduler:latest
+          image: crpi-kkv2vb1y2u257zd3.cn-shanghai.personal.cr.aliyuncs.com/flannel01/gm-backend-scheduler:v1
+          imagePullPolicy: Always
           command:
             - .venv/bin/python
             - -m
@@ -115,11 +158,77 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: APP_NAME
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: APP_ENV
             - name: SECRET_KEY
               valueFrom:
                 secretKeyRef:
                   name: gmcs-secret
                   key: SECRET_KEY
+            - name: REFRESH_KEY_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: REFRESH_KEY_SALT
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: LLM_API_KEY
+            - name: LLM_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: LLM_BASE_URL
+            - name: LLM_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: LLM_MODEL
+            - name: EMBEDDING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: EMBEDDING_API_KEY
+            # COS (腾讯云对象存储)
+            - name: COS_SECRET_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_ID
+            - name: COS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: COS_SECRET_KEY
+            - name: COS_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_REGION
+            - name: COS_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: COS_BUCKET
+            - name: EMBEDDING_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_BASE_URL
+            - name: EMBEDDING_MODEL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_MODEL
+            - name: EMBEDDING_DIMENSIONS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: EMBEDDING_DIMENSIONS
             - name: WEWORK_CORPID
               valueFrom:
                 secretKeyRef:

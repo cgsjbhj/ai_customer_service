@@ -4,31 +4,18 @@
 # @File: llm.py
 # @Author: 金松
 # @Date: 2026/7/6
-# @Desc: LLM 客户端封装骨架 (基于 settings 的 LLM_* 配置, 懒加载具体 provider)
+# @Desc: LLM 客户端封装骨架 — get_llm 从 app.core.llm_client 单例获取 (懒加载 + 自动重试)
 
 from typing import Any
 
-from langchain_openai import ChatOpenAI
-
-from app.core.config import settings
-from utils.logger_setup import logger
+from app.core.llm_client import get_llm as _get_llm
 
 
 def get_llm() -> Any:
     """
-    构造 LLM 客户端
+    获取 LLM 客户端实例 (从 app.core.llm_client 单例获取)
+
     :return: ChatOpenAI 客户端实例 (兼容 DeepSeek 等 OpenAI API 格式)
     :rtype: Any
     """
-    logger.info(
-        "初始化 LLM 客户端: model={}, base_url={}",
-        settings.LLM_MODEL,
-        settings.LLM_BASE_URL,
-    )
-    return ChatOpenAI(
-        model=settings.LLM_MODEL,
-        api_key=settings.LLM_API_KEY,
-        base_url=settings.LLM_BASE_URL,
-        request_timeout=settings.LLM_REQUEST_TIMEOUT,
-        max_tokens=settings.LLM_MAX_TOKENS,
-    )
+    return _get_llm()

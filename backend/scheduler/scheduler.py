@@ -17,7 +17,7 @@ from asyncz.executors.asyncio import AsyncIOExecutor
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
-# scheduler/__init__.py 已在加载本模块前自动 import 三个 *_task 模块，触发 @task 注册。
+# scheduler/__init__.py 已在加载本模块前自动 import 四个 *_task 模块，触发 @task 注册。
 from app.core.config import settings
 from scheduler.registry import all_tasks
 from scheduler.runner import run_task

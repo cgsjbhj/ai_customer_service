@@ -12,6 +12,7 @@ from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysis
 from app.models.chat_record import ChatRecordDay
 from app.models.collection_tracker import CollectionTracker
 from app.models.conversation import Conversation
+from app.models.file_record import FileRecord
 from app.models.department import Department
 from app.models.group_daily_chat_summary import GroupDailyChatSummary
 from app.models.knowledge import Knowledge
@@ -29,6 +30,7 @@ __all__ = [
     "ChatRecordDay",
     "CollectionTracker",
     "Conversation",
+    "FileRecord",
     "Department",
     "GroupDailyChatSummary",
     "Knowledge",

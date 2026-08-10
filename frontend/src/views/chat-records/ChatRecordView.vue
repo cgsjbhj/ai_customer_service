@@ -7,6 +7,8 @@ import {
   NDataTable,
   NDatePicker,
   NEmpty,
+  NImage,
+  NImageGroup,
   NModal,
   NSpace,
   NText,
@@ -202,6 +204,19 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
     title: '发送内容',
     key: 'content',
     render(row: ChatMessageItem) {
+      // image 消息且 image_url 非空 → 渲染 NImage 缩略图（点击全屏预览）
+      if (row.msgtype === 'image' && row.image_url) {
+        return h(NImage, {
+          src: row.image_url,
+          objectFit: 'cover',
+          width: 80,
+          height: 80,
+          previewDisabled: false,
+          alt: '聊天图片',
+        })
+      }
+      // 其余情况保留原占位逻辑：有 content 显示 content；
+      // 无 content 的 image 消息回退「【图片】」文字，不渲染 NImage、不抛错
       return h(
         'span',
         { style: 'white-space: pre-wrap; word-break: break-word;' },
@@ -309,17 +324,20 @@ onMounted(async () => {
         <NText strong>{{ modalRoomName }}</NText>
       </template>
 
-      <NDataTable
-        v-if="modalMessages.length > 0"
-        :columns="messageColumns"
-        :data="modalMessages"
-        :bordered="true"
-        :single-line="false"
-        size="small"
-        :max-height="600"
-        striped
-      />
-      <NEmpty v-else description="暂无消息" />
+      <!-- NImageGroup 包裹表格：使 render 函数内 NImage 的预览被同群接管，可连续翻阅 -->
+      <NImageGroup>
+        <NDataTable
+          v-if="modalMessages.length > 0"
+          :columns="messageColumns"
+          :data="modalMessages"
+          :bordered="true"
+          :single-line="false"
+          size="small"
+          :max-height="600"
+          striped
+        />
+        <NEmpty v-else description="暂无消息" />
+      </NImageGroup>
     </NModal>
   </NCard>
 </template>

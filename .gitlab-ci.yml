@@ -114,7 +114,7 @@ build-fronten-image:
       optional: true
     - job: build-backend-consumer-image
       optional: true
-    - job: build-backend-scheduler--image
+    - job: build-backend-scheduler-image
       optional: true
     - job: build-fronten-image
       optional: true

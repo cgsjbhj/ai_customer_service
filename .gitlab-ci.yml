@@ -16,7 +16,7 @@ variables:
   BACKEND_API: gm-backend-api
   BACKEND_CONSUMER: gm-backend-consumer
   BACKEND_SCHDULER:  gm-backend-scheduler
-  FRONTEN: gm-fronten
+  FRONTEN: gm-frontend 
 
 include:
   - local: deploy/ci-template/build_docker_image_template.yaml

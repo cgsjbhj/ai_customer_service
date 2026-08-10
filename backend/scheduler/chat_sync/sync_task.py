@@ -20,7 +20,6 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import AsyncSessionLocal
 from app.models.file_record import FileRecord
 from app.repositories.chat_record import CollectionTrackerRepository
 from app.repositories.file_record_repository import FileRecordRepository

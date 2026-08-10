@@ -160,7 +160,11 @@ class TestRegistry:
         from scheduler.registry import all_tasks
 
         spec_map = {spec.id: spec for spec in all_tasks()}
-        assert spec_map["daily_chat_sync"].trigger_args == {"hour": "1", "minute": "0"}
+        assert spec_map["daily_chat_sync"].trigger_args == {
+            "hour": "1",
+            "minute": "0",
+            "mistrigger_grace_time": 3600,  # daily_chat_sync 单独放宽 misfire 宽限至 1 小时(覆盖全局 300s)
+        }
         assert spec_map["daily_chat_summary"].trigger_args == {"hour": "3", "minute": "0"}
         assert spec_map["daily_chat_analysis_report"].trigger_args == {"hour": "3", "minute": "0"}
 

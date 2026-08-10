@@ -84,6 +84,7 @@ def _load_config() -> None:
     name="每日企微群聊记录采集",
     hour="1",
     minute="0",
+    mistrigger_grace_time=3600,  # 1 小时 misfire 宽限: 长任务(拉取+解密+图片+upsert)延迟超 5min 全局默认时不丢弃
 )
 async def daily_chat_sync(ctx: TaskContext) -> None:
     """

@@ -5,7 +5,7 @@ commonAnnotations:
   app.kubernetes.io/managed-by: kustomize
   kustomize.config.k8s.io/source-repo: "back_end/ai_customer_serivce "
 
-namespace: gmcs 
+namespace: gmcs
 
 patches:
   # 通用 Deployment 配置
@@ -19,7 +19,7 @@ patches:
         value:
           - ip: "111.230.218.189"    # external ingress ClusterIP
             hostnames:
-              - "gmcs.gunamai.cn"
+              - "gmcs.guanmai.cn"
     target:
       kind: Deployment
 
@@ -39,7 +39,7 @@ resources:
   - release/configmap.yaml
 
 images:
-  - name: BACKEND_API 
+  - name: BACKEND_API
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-api
     newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
   - name: BACKEND_CONSUMER
@@ -48,7 +48,6 @@ images:
   - name: BACKEND_SCHEDULER
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-scheduler
     newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
-  - name: GM_FRONTEND 
+  - name: GM_FRONTEND
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-frontend
     newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
-

@@ -21,11 +21,37 @@ variables:
 include:
   - local: deploy/ci-template/build_docker_image_template.yaml
 
-.image_build_rules:
-  rules:
+# 构建 job 的触发路径：仅在相关文件变化时构建对应镜像（条件构建）。
+# 触发条件：MR 事件不构建；仅 master 分支 push。changes 命中对应路径才构建；
+# 若 GitLab 找不到 diff 基准（极少数情况），fallback 为“构建”（安全方向：宁滥勿缺）。
+.frontend_build_rules:
+  rules: &frontend_build_rules
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master"'
+      changes:
+        - "frontend/**/*"
+        - "k8s/Dockerfile.frontend"
+        - ".gitlab-ci.yml"
+        - "deploy/ci-template/**/*"
+    # master 分支手动触发(UI Run pipeline)：全量构建（不走 changes，手动触发无 diff 基准）
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == "master"'
+    - when: never
+
+.backend_build_rules:
+  rules: &backend_build_rules
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "master"'
+      changes:
+        - "backend/**/*"
+        - "k8s/Dockerfile.backend-api"
+        - "k8s/Dockerfile.backend-consumer"
+        - "k8s/Dockerfile.backend-scheduler"
+        - ".gitlab-ci.yml"
+        - "deploy/ci-template/**/*"
+    # master 分支手动触发(UI Run pipeline)：全量构建（不走 changes，手动触发无 diff 基准）
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == "master"'
     - when: never
 
 
@@ -39,9 +65,8 @@ include:
 
 
 build-backend-api-image:
-  extends:
-    - .build_and_push_docker_image_template
-    - .image_build_rules
+  extends: .build_and_push_docker_image_template
+  rules: *backend_build_rules
   variables:
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_API}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
@@ -49,9 +74,8 @@ build-backend-api-image:
 
 
 build-backend-consumer-image:
-  extends:
-    - .build_and_push_docker_image_template
-    - .image_build_rules
+  extends: .build_and_push_docker_image_template
+  rules: *backend_build_rules
   variables:
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_CONSUMER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
@@ -59,9 +83,8 @@ build-backend-consumer-image:
 
 
 build-backend-scheduler-image:
-  extends:
-    - .build_and_push_docker_image_template
-    - .image_build_rules
+  extends: .build_and_push_docker_image_template
+  rules: *backend_build_rules
   variables:
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_SCHDULER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
@@ -69,9 +92,8 @@ build-backend-scheduler-image:
 
 
 build-fronten-image:
-  extends:
-    - .build_and_push_docker_image_template
-    - .image_build_rules
+  extends: .build_and_push_docker_image_template
+  rules: *frontend_build_rules
   variables:
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${FRONTEN}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "frontend"
@@ -130,6 +152,5 @@ deploy-release:
     KUSTOMIZATION_FILE: $ENV_DIR/kustomization.yaml
   rules:
     - !reference [.deploy_k8s_rules, no_merge_request]
-    - if: $CI_COMMIT_BRANCH =~ /^feature.*/
     - if: $CI_COMMIT_BRANCH == "master"
 

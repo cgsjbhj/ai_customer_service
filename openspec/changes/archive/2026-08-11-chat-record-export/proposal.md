@@ -7,7 +7,7 @@
 - 新增后端导出接口 `POST /chat-records/export`：按采集日期导出该日**全部群**的**全部消息**为一个 xlsx（不分页），列固定为：序号、群名称、采集日期、发送人、发送人类型、发送内容、消息时间（`YYYY-MM-DD HH:MM:SS`）。
 - 新增后端导出 service（openpyxl 生成 xlsx → base64，内嵌于统一响应），**复刻既有 `timeout-conversation-excel-export` 导出范式**，不引入新依赖或 `StreamingResponse` 特例。
 - 新增后端 repository 全量查询方法 `list_all_by_date`，按采集日期取全部 `ChatRecordDay`（按 `roomid` 排序）。
-- 前端 `ChatRecordView` 群聊列表页顶部新增「导出当日记录」按钮，点击触发导出接口并按 filename 触发浏览器下载，导出期间按钮 loading。
+- 前端 `ChatRecordView` 群聊列表页顶部新增「导出」按钮，点击触发导出接口并按 filename 触发浏览器下载，导出期间按钮 loading。
 
 ## Capabilities
 

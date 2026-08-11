@@ -24,7 +24,7 @@
 ## 4. 前端 API 与按钮
 
 - [x] 4.1 在 `src/api/modules/chat-record.ts` 新增 `ChatRecordExportData` 类型（`filename: string`、`content_base64: string`）与 `exportChatRecords(collectDate: string)` 函数，签名/返回对齐既有 `exportTimeoutConversations`。
-- [x] 4.2 在 `src/views/chat-records/ChatRecordView.vue` 群聊列表上方新增「导出当日记录」`NButton`：未选日期 `disabled`；点击以选中日期 ISO 调 `exportChatRecords`；导出中 `loading` 且禁重复点击；下载复用既有 base64→Blob→a.download 模式（与超时会话/Markdown 下载一致）。
+- [x] 4.2 在 `src/views/chat-records/ChatRecordView.vue` 群聊列表上方新增「导出」`NButton`：未选日期 `disabled`；点击以选中日期 ISO 调 `exportChatRecords`；导出中 `loading` 且禁重复点击；下载复用既有 base64→Blob→a.download 模式（与超时会话/Markdown 下载一致）。
 - [x] 4.3 为前端补 vitest：未选日期按钮禁用；导出成功触发下载（mock `exportChatRecords`）；导出中 loading 态。
 
 ## 5. 全量回归与质量门
@@ -32,4 +32,4 @@
 - [x] 5.1 后端：`cd backend && .venv/bin/python3 -m pytest` 全量通过（无新增失败，已知基线失败除外）。
 - [x] 5.2 前端：`cd frontend && npx vitest run` 全量通过。
 - [x] 5.3 后端 `ruff format . && ruff check .`、前端 `prettier --write . && eslint .` 无错误无警告。
-- [x] 5.4 端到端手测：选定有数据日期 → 点「导出当日记录」→ 下载的 xlsx 列序、群名、发送人类型中文、image 下载地址、消息时间格式均符合 spec。
+- [x] 5.4 端到端手测：选定有数据日期 → 点「导出」→ 下载的 xlsx 列序、群名、发送人类型中文、image 下载地址、消息时间格式均符合 spec。

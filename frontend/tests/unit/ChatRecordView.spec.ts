@@ -13,20 +13,27 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { NMessageProvider } from 'naive-ui'
-import type { ChatMessageItem } from '@/api/modules/chat-record'
+import type { ChatMessageItem, ChatRecordExportData } from '@/api/modules/chat-record'
 
 const chatRecordApi = vi.hoisted(() => ({
   mockListMessages: vi.fn(),
   mockListAvailableDates: vi.fn(),
   mockListGroups: vi.fn(),
+  mockExportChatRecords: vi.fn(),
 }))
 
 vi.mock('@/api/modules/chat-record', () => ({
   listMessages: chatRecordApi.mockListMessages,
   listAvailableDates: chatRecordApi.mockListAvailableDates,
   listGroups: chatRecordApi.mockListGroups,
+  exportChatRecords: chatRecordApi.mockExportChatRecords,
+}))
+
+// 组件依赖 useRoute（applySummaryDeepLink / watch 读取 route.query），无 router 注入时 setup 抛错
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: {} }),
 }))
 
 import ChatRecordView from '@/views/chat-records/ChatRecordView.vue'
@@ -88,6 +95,7 @@ describe('ChatRecordView 图片消息渲染', () => {
   afterEach(() => {
     document.body.replaceChildren()
     vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
   it('image 消息有 image_url → 渲染 NImage 缩略图，src 正确且被 NImageGroup 接管', async () => {
@@ -153,6 +161,106 @@ describe('ChatRecordView 图片消息渲染', () => {
     const groupIds = new Set(imgs.map((img) => img.getAttribute('data-group-id')))
     expect(groupIds.size).toBe(1)
     expect(groupIds.has('')).toBe(false)
+
+    wrapper.unmount()
+  })
+})
+
+describe('ChatRecordView 导出当日记录', () => {
+  beforeEach(() => {
+    chatRecordApi.mockListAvailableDates.mockResolvedValue([])
+    chatRecordApi.mockListGroups.mockResolvedValue({
+      items: [],
+      page: 1,
+      page_size: 20,
+      total: 0,
+    })
+  })
+  afterEach(() => {
+    document.body.replaceChildren()
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+  })
+
+  function findExportButton(view: ReturnType<typeof mountView>['view']) {
+    const btn = view.findAll('button').find((b) => b.text().includes('导出当日记录'))
+    expect(btn, '应存在「导出当日记录」按钮').toBeTruthy()
+    return btn!
+  }
+
+  it('未选择采集日期时按钮禁用', async () => {
+    const { wrapper, view, setup } = await mountView()
+    setup.selectedDate = null
+    await nextTick()
+
+    const btn = findExportButton(view)
+    expect(btn.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('点击导出成功触发浏览器下载', async () => {
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {})
+    const appendSpy = vi.spyOn(document.body, 'appendChild')
+
+    chatRecordApi.mockExportChatRecords.mockResolvedValue({
+      filename: 'chat_records_2026-08-01.xlsx',
+      content_base64: btoa('xlsx-bytes-content'),
+    })
+
+    const { wrapper, view, setup } = await mountView()
+    setup.selectedDate = new Date('2026-08-01T00:00:00').getTime()
+    await nextTick()
+    const btn = findExportButton(view)
+    await btn.trigger('click')
+    await flushPromises()
+
+    // 以选中日期 ISO 调用导出接口
+    expect(chatRecordApi.mockExportChatRecords).toHaveBeenCalledTimes(1)
+    expect(chatRecordApi.mockExportChatRecords).toHaveBeenCalledWith('2026-08-01')
+
+    // base64 → Blob → objectURL → anchor 点击下载
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1)
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1)
+    const anchor = appendSpy.mock.calls.find(([node]) => node instanceof HTMLAnchorElement)?.[0] as
+      HTMLAnchorElement | undefined
+    expect(anchor?.download).toBe('chat_records_2026-08-01.xlsx')
+
+    wrapper.unmount()
+  })
+
+  it('导出进行中按钮 loading 且不可重复触发，结束后恢复', async () => {
+    let resolveExport!: (v: ChatRecordExportData) => void
+    chatRecordApi.mockExportChatRecords.mockImplementation(
+      () => new Promise<ChatRecordExportData>((res) => (resolveExport = res)),
+    )
+
+    const { wrapper, view, setup } = await mountView()
+    setup.selectedDate = new Date('2026-08-01T00:00:00').getTime()
+    await nextTick()
+    const btn = findExportButton(view)
+
+    await btn.trigger('click')
+    await nextTick()
+    expect(setup.exporting).toBe(true)
+    expect(btn.attributes('disabled')).toBeDefined()
+    expect(btn.classes()).toContain('n-button--loading')
+    expect(chatRecordApi.mockExportChatRecords).toHaveBeenCalledTimes(1)
+
+    // loading 期间再点击不重复触发
+    await btn.trigger('click')
+    await nextTick()
+    expect(chatRecordApi.mockExportChatRecords).toHaveBeenCalledTimes(1)
+
+    resolveExport({ filename: 'chat_records_2026-08-01.xlsx', content_base64: btoa('xlsx-bytes') })
+    await flushPromises()
+    expect(setup.exporting).toBe(false)
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(chatRecordApi.mockExportChatRecords).toHaveBeenCalledTimes(1)
 
     wrapper.unmount()
   })

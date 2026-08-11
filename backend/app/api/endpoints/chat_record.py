@@ -20,10 +20,13 @@ from app.repositories.chat_record import ChatRecordRepository
 from app.schemas.chat_record import (
     ALLOWED_PAGE_SIZES,
     ChatMessageItem,
+    ChatRecordExportRequest,
+    ChatRecordExportResponse,
     ChatRecordGroupItem,
     ListMessagesResponse,
 )
 from app.schemas.common import ApiResponse, success
+from app.services.chat_record_export import export_chat_records
 
 router = APIRouter(tags=["chat-records"])
 
@@ -187,3 +190,24 @@ async def list_available_dates(
     dates = [row[0].isoformat() for row in result.all()]
 
     return success(data=dates)
+
+
+@router.post("/chat-records/export")
+async def export_chat_records_endpoint(
+    req: ChatRecordExportRequest,
+    db: AsyncSession = Depends(get_db),
+    _current_user: User = Depends(get_current_user),
+) -> ApiResponse[ChatRecordExportResponse]:
+    """
+    群聊记录 Excel 导出（当日全部群全部消息，xlsx 字节 base64 走统一响应）
+
+    collect_date 为空串时默认前一天（与群聊列表接口语义一致）。
+    导出全量不分页、不限定单个群，顺序按群 ID 升序、群内按消息原序平铺。
+
+    :param req: 导出请求
+    :param db: DB session
+    :param _current_user: 当前用户
+    :return: 统一 {code,msg,data:{filename,content_base64}} 响应
+    """
+    filename, content_base64 = await export_chat_records(db, req.collect_date)
+    return success(data=ChatRecordExportResponse(filename=filename, content_base64=content_base64))

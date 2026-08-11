@@ -36,7 +36,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: api
-          image: ccr.ccs.tencentyun.com/gmcs/gm-backend-api:latest
+          image: BACKEND_API
           command:
             - .venv/bin/uvicorn
             - app.main:app

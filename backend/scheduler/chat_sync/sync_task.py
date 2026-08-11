@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.database import AsyncSessionLocal
 from app.models.file_record import FileRecord
 from app.repositories.chat_record import CollectionTrackerRepository
 from app.repositories.file_record_repository import FileRecordRepository
@@ -83,6 +84,7 @@ def _load_config() -> None:
     name="每日企微群聊记录采集",
     hour="1",
     minute="0",
+    needs_db=False,  # 任务体按 DB 片段自管短 session（用时借、不用即还），不再用 runner 注入的全程 session
     mistrigger_grace_time=3600,  # 1 小时 misfire 宽限: 长任务(拉取+解密+图片+upsert)延迟超 5min 全局默认时不丢弃
 )
 async def daily_chat_sync(ctx: TaskContext) -> None:
@@ -95,9 +97,10 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
     3. 拉取+解密+过滤+分组
     4. 持久化
 
-    DB session 由 runner 注入（ctx.db）；SDK/RSA/api 生命周期由任务体管理。
+    DB session 由任务体按片段自管（AsyncSessionLocal 开短 session，用时借、不用即还）；
+    SDK/RSA/api 生命周期由任务体管理。needs_db=False，ctx.db 不使用。
 
-    :param ctx: 任务运行上下文（含 db）
+    :param ctx: 任务运行上下文（db 未使用）
     :type ctx: TaskContext
     :return: None
     """
@@ -112,7 +115,7 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
         logger.error("配置验证失败，跳过本次采集")
         return
 
-    session: AsyncSession = ctx.db
+    session_factory = AsyncSessionLocal
 
     # 预声明 api，供 finally 安全引用
     api: Optional[WeworkAPI] = None
@@ -151,18 +154,19 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
             decryptor=decryptor,
             api=api,
             target_userid=_config.target_userid,
-            session=session,
+            session_factory=session_factory,
         )
 
-        persister = ChatPersister(session)
+        persister = ChatPersister(session_factory)
 
-        # ── 2. 查询 last_seq 和缺失日期 ──
-        tracker_repo = CollectionTrackerRepository(session)
-        last_seq = await tracker_repo.get_last_seq()
-        logger.info(f"当前 last_seq={last_seq}")
-
+        # ── 2. 查询 last_seq 和缺失日期（短 session，用完即还） ──
         today = date.today()
-        target_dates = await _build_target_dates_async(today, tracker_repo)
+        async with session_factory() as s:
+            tracker_repo = CollectionTrackerRepository(s)
+            last_seq = await tracker_repo.get_last_seq()
+            target_dates = await _build_target_dates_async(today, tracker_repo)
+
+        logger.info(f"当前 last_seq={last_seq}")
 
         if not target_dates:
             logger.info("没有需要采集的日期")
@@ -179,7 +183,7 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
         # ── 4. 持久化 ──
         if messages_by_date:
             # 阶段A: 事务外解析 image 消息元数据 (DB 预检跨批去重 + 批内去重, 杜绝孤儿 COS 对象)
-            image_metas = await _resolve_image_metas(session, sdk, messages_by_date)
+            image_metas = await _resolve_image_metas(session_factory, sdk, messages_by_date)
 
             date_counts = await persister.persist_by_date(
                 messages_by_date=messages_by_date,
@@ -208,7 +212,9 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
 
 
 async def _resolve_image_metas(
-    session: AsyncSession, sdk: SDKManager, messages_by_date: Dict[date, List[Dict[str, Any]]]
+    session_factory: "async_sessionmaker[AsyncSession]",
+    sdk: SDKManager,
+    messages_by_date: Dict[date, List[Dict[str, Any]]],
 ) -> Dict[str, ChatImageMeta]:
     """
     事务外解析本批 image 消息元数据: DB 预检去重 + 批内去重 + 下载上传
@@ -217,8 +223,10 @@ async def _resolve_image_metas(
     再逐条经 resolve_image_meta (批内同 md5 复用), 仅对确属新图调 download_and_upload。
     杜绝重复图各自上传产生孤儿 COS 对象。
 
-    :param session: 数据库 session (只读预检, 不在此 commit)
-    :type session: AsyncSession
+    DB 预检开短 session (只读, 用完即还); 下载上传为网络 IO, 在 session 外执行, 不持有连接。
+
+    :param session_factory: 异步 session 工厂 (只读预检)
+    :type session_factory: async_sessionmaker[AsyncSession]
     :param sdk: 已初始化的企微 C-SDK 管理器
     :type sdk: SDKManager
     :param messages_by_date: 按日期分组的消息
@@ -234,8 +242,10 @@ async def _resolve_image_metas(
             if msg.get("msgtype") == "image" and msg.get("md5sum")
         }
     )
-    existing_records: List[FileRecord] = await FileRecordRepository(session).find_existing_by_md5s(image_md5s)
-    existing_by_md5: Dict[str, FileRecord] = {fr.file_md5: fr for fr in existing_records}
+    # 只读预检: 开短 session 跨批去重查表, 用完即还 (不持有连接做后续网络 IO)
+    async with session_factory() as s:
+        existing_records: List[FileRecord] = await FileRecordRepository(s).find_existing_by_md5s(image_md5s)
+        existing_by_md5: Dict[str, FileRecord] = {fr.file_md5: fr for fr in existing_records}
     uploaded_by_md5: Dict[str, ChatImageMeta] = {}
     image_metas: Dict[str, ChatImageMeta] = {}
     for messages in messages_by_date.values():

@@ -36,7 +36,7 @@ def _make_fetcher(api: Optional[AsyncMock] = None) -> ChatFetcher:
     fetcher._api = api
     fetcher._sdk = MagicMock()
     fetcher._decryptor = MagicMock()
-    fetcher._user_repo = None
+    fetcher._session_factory = None
     return fetcher
 
 

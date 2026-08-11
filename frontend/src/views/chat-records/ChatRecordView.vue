@@ -326,7 +326,7 @@ onMounted(async () => {
           :disabled="!selectedDate || exporting"
           @click="handleExport"
         >
-          导出当日记录
+          导出
         </NButton>
       </NSpace>
 

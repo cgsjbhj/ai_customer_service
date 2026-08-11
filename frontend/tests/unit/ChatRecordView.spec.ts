@@ -166,7 +166,7 @@ describe('ChatRecordView 图片消息渲染', () => {
   })
 })
 
-describe('ChatRecordView 导出当日记录', () => {
+describe('ChatRecordView 导出', () => {
   beforeEach(() => {
     chatRecordApi.mockListAvailableDates.mockResolvedValue([])
     chatRecordApi.mockListGroups.mockResolvedValue({
@@ -183,8 +183,8 @@ describe('ChatRecordView 导出当日记录', () => {
   })
 
   function findExportButton(view: ReturnType<typeof mountView>['view']) {
-    const btn = view.findAll('button').find((b) => b.text().includes('导出当日记录'))
-    expect(btn, '应存在「导出当日记录」按钮').toBeTruthy()
+    const btn = view.findAll('button').find((b) => b.text().includes('导出'))
+    expect(btn, '应存在「导出」按钮').toBeTruthy()
     return btn!
   }
 

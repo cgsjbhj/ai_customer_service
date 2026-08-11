@@ -58,4 +58,10 @@
     - echo "Running command:" "${cmd}"
     - sh -c "${cmd}"
     - docker push ${DOCKER_TAG}
+    # 额外打「分支名」稳定 tag（如 master）：部署侧 kustomization 引用此 tag。
+    # 条件构建下未构建的服务不更新此 tag，k8s 始终能拉到上一次构建的镜像，
+    # 避免部署指向不存在的 commit-sha tag 导致 ImagePullBackOff。
+    - STABLE_TAG="${DOCKER_TAG%-${CI_COMMIT_SHORT_SHA}}"
+    - docker tag "${DOCKER_TAG}" "${STABLE_TAG}"
+    - docker push "${STABLE_TAG}"
 

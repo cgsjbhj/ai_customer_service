@@ -39,6 +39,12 @@ export interface GroupListResponse {
   total: number
 }
 
+/** 当日导出响应：xlsx 文件字节的 base64 编码 + 文件名（对齐超时会话导出范式） */
+export interface ChatRecordExportData {
+  filename: string
+  content_base64: string
+}
+
 // ── API 函数 ─────────────────────────────────────────────
 
 /** 获取有数据的日期列表 */
@@ -71,4 +77,14 @@ export function listMessages(
       params: { collect_date: collectDate, roomid, page, page_size: pageSize },
     })
     .then((res: any) => res ?? { messages: [], page: 1, page_size: 50 })
+}
+
+/** 导出当日全部群全部消息为 xlsx，返回 base64 编码的文件内容与文件名 */
+export function exportChatRecords(collectDate: string): Promise<ChatRecordExportData> {
+  return request
+    .post('/chat-records/export', { collect_date: collectDate })
+    .then(
+      (res: unknown) =>
+        (res as ChatRecordExportData | undefined) ?? { filename: '', content_base64: '' },
+    )
 }

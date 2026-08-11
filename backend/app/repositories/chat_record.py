@@ -90,6 +90,25 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_all_by_date(self, collect_date: str) -> List[ChatRecordDay]:
+        """
+        按采集日期全量查询当日全部群日记录，按 roomid 升序。
+
+        供导出使用：不过滤 CollectionTracker 状态（存在记录即有数据，导出可见），
+        也不分页截断，保证当日全部群全部消息一次性取出。
+
+        :param collect_date: ISO 日期字符串 (如 "2026-07-12")
+        :type collect_date: str
+        :return: 当日全部 ChatRecordDay 行列表，按 roomid 升序
+        :rtype: List[ChatRecordDay]
+        """
+        target_date = date.fromisoformat(collect_date)
+        stmt = (
+            select(ChatRecordDay).where(ChatRecordDay.collect_date == target_date).order_by(ChatRecordDay.roomid.asc())
+        )
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_completed_by_date(self, collect_date: date) -> List[ChatRecordDay]:
         """
         查询某日采集成功（CollectionTracker.status=success）的全部群日记录，按 roomid 排序。

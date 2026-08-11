@@ -15,7 +15,12 @@ import {
   useMessage,
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
-import { listAvailableDates, listGroups, listMessages } from '@/api/modules/chat-record'
+import {
+  listAvailableDates,
+  listGroups,
+  listMessages,
+  exportChatRecords,
+} from '@/api/modules/chat-record'
 import type { ChatMessageItem, ChatRecordGroupItem } from '@/api/modules/chat-record'
 import GPagination from '@/components/common/Pagination.vue'
 
@@ -28,6 +33,7 @@ const availableDates = ref<string[]>([])
 const selectedDate = ref<number | null>(null)
 const groups = ref<ChatRecordGroupItem[]>([])
 const groupsLoading = ref(false)
+const exporting = ref(false)
 
 // ── 模态框状态 ─────────────────────────────────────────
 const showModal = ref(false)
@@ -123,6 +129,36 @@ function onGroupsPageSizeChange(pageSize: number) {
   groupsPageSize.value = pageSize
   groupsCurrentPage.value = 1
   loadGroups()
+}
+
+// ── 导出 ─────────────────────────────────────────────
+
+async function handleExport() {
+  if (!selectedDate.value || exporting.value) return
+  exporting.value = true
+  try {
+    const res = await exportChatRecords(getDateString(selectedDate.value))
+    // base64 → 二进制字节 → Blob 下载（复用超时会话导出范式）
+    const bin = atob(res.content_base64)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    const blob = new Blob([bytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = res.filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    message.success('已开始下载')
+  } catch (e: unknown) {
+    message.error('导出失败: ' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    exporting.value = false
+  }
 }
 
 // ── 获取昨天日期（默认选择） ──────────────────────────
@@ -237,7 +273,8 @@ const messageColumns: DataTableColumns<ChatMessageItem> = [
 // ── 初始化 ────────────────────────────────────────────
 
 async function applySummaryDeepLink(): Promise<boolean> {
-  const collectDate = typeof route.query.collect_date === 'string' ? route.query.collect_date : undefined
+  const collectDate =
+    typeof route.query.collect_date === 'string' ? route.query.collect_date : undefined
   const roomid = typeof route.query.roomid === 'string' ? route.query.roomid : undefined
   if (!collectDate || !roomid || !/^\d{4}-\d{2}-\d{2}$/.test(collectDate)) return false
   const timestamp = new Date(`${collectDate}T00:00:00`).getTime()
@@ -250,7 +287,9 @@ async function applySummaryDeepLink(): Promise<boolean> {
 
 watch(
   () => [route.query.collect_date, route.query.roomid],
-  () => { void applySummaryDeepLink() },
+  () => {
+    void applySummaryDeepLink()
+  },
 )
 
 onMounted(async () => {
@@ -280,6 +319,15 @@ onMounted(async () => {
           @update:value="onDateChange"
           style="width: 240px"
         />
+        <NButton
+          type="primary"
+          ghost
+          :loading="exporting"
+          :disabled="!selectedDate || exporting"
+          @click="handleExport"
+        >
+          导出当日记录
+        </NButton>
       </NSpace>
 
       <!-- 群聊列表 -->

@@ -33,6 +33,12 @@ class ChatMessageItem(CSTBaseModel):
 # ── 请求体 ──────────────────────────────────────────────
 
 
+class ChatRecordExportRequest(CSTBaseModel):
+    """群聊记录 Excel 导出请求"""
+
+    collect_date: str = Field(default="", description="采集日期 ISO 字符串，空串默认前一天")
+
+
 # ── page_size 可选值 ──────────────────────────────────
 ALLOWED_PAGE_SIZES = [10, 20, 50, 100]
 
@@ -76,3 +82,10 @@ class ListMessagesResponse(CSTBaseModel):
     messages: List[ChatMessageItem]
     page: int
     page_size: int
+
+
+class ChatRecordExportResponse(CSTBaseModel):
+    """群聊记录 Excel 导出响应（xlsx 字节 base64 编码，前端解码为 Blob 下载）"""
+
+    filename: str
+    content_base64: str

@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test'
 /**
  * 群聊记录导出 E2E (chat-record-export 变更)
  *
- * 验证端到端链路: 登录 → 群聊记录页 → 点「导出当日记录」→ 浏览器下载 xlsx。
+ * 验证端到端链路: 登录 → 群聊记录页 → 点「导出」→ 浏览器下载 xlsx。
  * 页面 /chat-records onMounted 默认选中昨天, 导出 filename = chat_records_{昨天}.xlsx。
  * headless 运行, 与其它 E2E 一致: 真实后端 + 独立登录。
  */
@@ -35,7 +35,7 @@ test.describe('ChatRecordView - 群聊记录导出 E2E', () => {
   }
 
   // ── TC1: 点导出 → 浏览器下载 xlsx, 文件名正确 ────────────────────────
-  test('TC1: 点「导出当日记录」触发 xlsx 下载且文件名正确', async ({ page }) => {
+  test('TC1: 点「导出」触发 xlsx 下载且文件名正确', async ({ page }) => {
     await login(page)
 
     // 导航到聊天记录页 (onMounted 默认选中昨天)
@@ -43,7 +43,7 @@ test.describe('ChatRecordView - 群聊记录导出 E2E', () => {
     await page.waitForURL(/\/chat-records/)
 
     // 等导出按钮可见且可点 (selectedDate 设好后 enabled)
-    const exportBtn = page.getByRole('button', { name: /导出当日记录/ })
+    const exportBtn = page.getByRole('button', { name: /导出/ })
     await expect(exportBtn).toBeVisible({ timeout: 10000 })
     await expect(exportBtn).toBeEnabled({ timeout: 10000 })
 

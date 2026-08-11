@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.chat_record import (
     ChatRecordRepository,
@@ -31,13 +31,11 @@ class ChatPersister:
     3. 在全部写入完成后更新 collection_tracker 表
     """
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session_factory: "async_sessionmaker[AsyncSession]") -> None:
         """
-        :param session: SQLAlchemy 异步 Session
+        :param session_factory: 异步 session 工厂（持久化时按需开短 session）
         """
-        self._session = session
-        self._chat_repo = ChatRecordRepository(session)
-        self._tracker_repo = CollectionTrackerRepository(session)
+        self._session_factory = session_factory
 
     # ── 公开入口 ───────────────────────────────────────
 
@@ -63,56 +61,62 @@ class ChatPersister:
         """
         date_counts: Dict[date, int] = {}
 
-        for collect_date, messages in messages_by_date.items():
-            if not messages:
-                continue
+        # 按需开短 session：消息 upsert + tracker 标记 + image 登记统一为一个事务提交，
+        # 避免持有 idle 连接被对端回收（用时借、不用即还）。
+        async with self._session_factory() as s:
+            chat_repo = ChatRecordRepository(s)
+            tracker_repo = CollectionTrackerRepository(s)
 
-            # 按 roomid 重新分组
-            grouped_by_room: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-            for msg in messages:
-                roomid = msg.get("roomid", "")
-                if roomid:
-                    grouped_by_room[roomid].append(msg)
+            for collect_date, messages in messages_by_date.items():
+                if not messages:
+                    continue
 
-            # 逐 roomid upsert
-            day_total = 0
-            for roomid, room_msgs in grouped_by_room.items():
-                room_name: Any = room_msgs[0].get("room_name")
+                # 按 roomid 重新分组
+                grouped_by_room: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+                for msg in messages:
+                    roomid = msg.get("roomid", "")
+                    if roomid:
+                        grouped_by_room[roomid].append(msg)
 
-                # 事务内: 对 image 消息登记/复用 file_record + 回填字段（与 upsert 同事务，commit 由本方法末尾统一）
-                if image_metas:
-                    for msg in room_msgs:
-                        if msg.get("msgtype") != "image":
-                            continue
-                        meta = image_metas.get(msg.get("msgid", ""))
-                        if meta is None:
-                            continue
-                        registered = await register_file_record(self._session, meta, msg)
-                        msg["file_record_id"] = registered["file_record_id"]
-                        msg["image_url"] = registered["image_url"]
+                # 逐 roomid upsert
+                day_total = 0
+                for roomid, room_msgs in grouped_by_room.items():
+                    room_name: Any = room_msgs[0].get("room_name")
 
-                await self._chat_repo.upsert(
+                    # 事务内: 对 image 消息登记/复用 file_record + 回填字段（与 upsert 同事务，commit 由本方法末尾统一）
+                    if image_metas:
+                        for msg in room_msgs:
+                            if msg.get("msgtype") != "image":
+                                continue
+                            meta = image_metas.get(msg.get("msgid", ""))
+                            if meta is None:
+                                continue
+                            registered = await register_file_record(s, meta, msg)
+                            msg["file_record_id"] = registered["file_record_id"]
+                            msg["image_url"] = registered["image_url"]
+
+                    await chat_repo.upsert(
+                        collect_date=collect_date,
+                        roomid=roomid,
+                        room_name=room_name,
+                        messages=room_msgs,
+                    )
+                    day_total += len(room_msgs)
+
+                # 标记该日采集完成
+                await tracker_repo.mark_collected(
                     collect_date=collect_date,
-                    roomid=roomid,
-                    room_name=room_name,
-                    messages=room_msgs,
+                    count=day_total,
+                    last_seq=last_seq,
                 )
-                day_total += len(room_msgs)
 
-            # 标记该日采集完成
-            await self._tracker_repo.mark_collected(
-                collect_date=collect_date,
-                count=day_total,
-                last_seq=last_seq,
-            )
+                date_counts[collect_date] = day_total
+                logger.info(
+                    "持久化完成: date=%s, groups=%d, total_msgs=%d",
+                    collect_date,
+                    len(grouped_by_room),
+                    day_total,
+                )
 
-            date_counts[collect_date] = day_total
-            logger.info(
-                "持久化完成: date=%s, groups=%d, total_msgs=%d",
-                collect_date,
-                len(grouped_by_room),
-                day_total,
-            )
-
-        await self._session.commit()
+            await s.commit()
         return date_counts

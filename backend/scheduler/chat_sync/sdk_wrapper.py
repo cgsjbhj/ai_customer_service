@@ -324,7 +324,10 @@ class SDKManager:
                     media,
                 )
                 if ret == 10010:
-                    logger.warning(f"GetMediaData 图片过大无法下载 sdkfileid={sdkfileid}")
+                    logger.warning(f"GetMediaData 图片过大无法下载, sdkfileid={sdkfileid}")
+                    return None
+                elif ret == 10009:
+                    logger.warning("GetMediaData 不是合法的媒体文件或者已过期, sdkfileid={sdkfileid}")
                     return None
                 if ret != 0:
                     raise RuntimeError(f"GetMediaData 返回错误码: {ret}")

@@ -10,7 +10,7 @@
 from datetime import date
 from typing import Any, Dict, List
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.chat_record import ChatRecordRepository
 from app.repositories.file_record_repository import FileRecordRepository
@@ -38,6 +38,28 @@ def _image_message(
     return msg
 
 
+def _make_session_factory(db_session: AsyncSession) -> "async_sessionmaker[AsyncSession]":
+    """
+    构造绑定到 db_session 同一 connection 的 session 工厂
+
+    共享事务 + savepoint: persist_by_date 内部 ``async with factory() as s`` 开出的短 session
+    与 db_session 共用底层 connection, 其 commit 仅释放 savepoint, 由 db_session fixture
+    统一回滚, 保证测试隔离。
+
+    :param db_session: 事务级回滚的测试 session
+    :type db_session: AsyncSession
+    :return: 绑定同一 connection 的异步 session 工厂
+    :rtype: async_sessionmaker[AsyncSession]
+    """
+    return async_sessionmaker(
+        bind=db_session.bind,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+        join_transaction_mode="create_savepoint",
+    )
+
+
 class TestPersistByDateWithImageMetas:
     """persist_by_date 携带 image_metas 的端到端行为"""
 
@@ -54,7 +76,7 @@ class TestPersistByDateWithImageMetas:
             )
         }
 
-        persister = ChatPersister(db_session)
+        persister = ChatPersister(_make_session_factory(db_session))
         await persister.persist_by_date(
             messages_by_date=messages_by_date,
             last_seq=100,
@@ -105,13 +127,16 @@ class TestPersistByDateWithImageMetas:
             )
         }
 
-        persister = ChatPersister(db_session)
+        persister = ChatPersister(_make_session_factory(db_session))
         await persister.persist_by_date(
             messages_by_date=messages_by_date,
             last_seq=100,
             image_metas=image_metas,
         )
 
+        # persist_by_date 用独立短 session 提交; db_session 的 identity map 仍缓存 insert 时的 existing (ref_count=1),
+        # 过期后重新查 DB 才能看到短 session 写入的 ref_count=2
+        db_session.expire_all()
         reused = await file_repo.find_by_md5("dup")
         assert reused is not None
         assert reused.id == existing_id
@@ -140,7 +165,7 @@ class TestPersistByDateWithImageMetas:
             ]
         }
 
-        persister = ChatPersister(db_session)
+        persister = ChatPersister(_make_session_factory(db_session))
         date_counts = await persister.persist_by_date(
             messages_by_date=messages_by_date,
             last_seq=100,

@@ -102,7 +102,7 @@ spec:
       containers:
         # ── Scheduler 容器 ──────────────────────────────────────────
         - name: scheduler
-          image: crpi-kkv2vb1y2u257zd3.cn-shanghai.personal.cr.aliyuncs.com/flannel01/gm-backend-scheduler:v1
+          image: BACKEND_SCHEDULER
           imagePullPolicy: Always
           command:
             - .venv/bin/python

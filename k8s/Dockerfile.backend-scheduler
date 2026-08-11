@@ -42,9 +42,10 @@ RUN echo "Types: deb" > /etc/apt/sources.list.d/debian.sources \
     && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources
 
-# 安装运行时库: libglib2.0-0 (企微 C-SDK 所需) + tzdata (时区)
+# 安装运行时库: libglib2.0-0 (企微 C-SDK 所需) + tzdata (时区) + procps (k8s liveness 探针 pgrep 所需)
 RUN apt update && apt install -y --no-install-recommends \
     libglib2.0-0 \
+    procps \
     tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone \

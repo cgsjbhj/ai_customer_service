@@ -71,16 +71,16 @@ Excel 首行 MUST 为表头，列依次固定为：序号、群名称、采集�
 
 ### Requirement: 前端导出按钮
 
-前端群聊记录列表页 SHALL 在群聊列表上方提供「导出当日记录」按钮。未选择采集日期时按钮 SHALL 处于禁用态。点击 SHALL 以当前选中日期（ISO 字符串）调用导出接口，将响应中的 content_base64 解码为 Blob 并以 filename 触发浏览器下载。导出请求进行中按钮 SHALL 显示 loading 且不可重复触发，请求结束后恢复。下载逻辑 MUST 复用既有 base64→Blob→a.download 模式（与超时会话导出、报告 Markdown 下载一致），MUST NOT 自建新的下载工具。
+前端群聊记录列表页 SHALL 在群聊列表上方提供「导出」按钮。未选择采集日期时按钮 SHALL 处于禁用态。点击 SHALL 以当前选中日期（ISO 字符串）调用导出接口，将响应中的 content_base64 解码为 Blob 并以 filename 触发浏览器下载。导出请求进行中按钮 SHALL 显示 loading 且不可重复触发，请求结束后恢复。下载逻辑 MUST 复用既有 base64→Blob→a.download 模式（与超时会话导出、报告 Markdown 下载一致），MUST NOT 自建新的下载工具。
 
 #### Scenario: 未选日期按钮禁用
 
 - **WHEN** 用户尚未选择采集日期
-- **THEN** 「导出当日记录」按钮禁用、不可点击
+- **THEN** 「导出」按钮禁用、不可点击
 
 #### Scenario: 点击导出触发下载
 
-- **WHEN** 用户选定某日期后点击「导出当日记录」
+- **WHEN** 用户选定某日期后点击「导出」
 - **THEN** 浏览器下载名为 filename 的 xlsx 文件，内容为该日期全部群全部消息
 
 #### Scenario: 导出中 loading 态

@@ -41,13 +41,13 @@ resources:
 images:
   - name: BACKEND_API
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-api
-    newTag: ${CI_COMMIT_REF_SLUG}
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
   - name: BACKEND_CONSUMER
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-consumer
-    newTag: ${CI_COMMIT_REF_SLUG}
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
   - name: BACKEND_SCHEDULER
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-scheduler
-    newTag: ${CI_COMMIT_REF_SLUG}
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
   - name: GM_FRONTEND
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-frontend
-    newTag: ${CI_COMMIT_REF_SLUG}
+    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}

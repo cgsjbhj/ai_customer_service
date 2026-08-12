@@ -297,7 +297,10 @@ class TestKnowledgeAPI:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
 
@@ -318,7 +321,10 @@ class TestKnowledgeAPI:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
 
@@ -336,7 +342,10 @@ class TestKnowledgeAPI:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
 
@@ -357,7 +366,10 @@ class TestKnowledgeAPI:
                 "app.services.knowledge_service.cleanup_if_zero",
                 AsyncMock(side_effect=RuntimeError("db deadlock")),
             ) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             resp = await auth_client.post("/knowledge/delete", json={"id": knowledge.id})
 

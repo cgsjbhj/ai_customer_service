@@ -134,7 +134,12 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="定时任务通用重跑入口（按 cron 先后串行 fail-fast，复用 run_task）")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--list", action="store_true", help="列出所有可重跑任务后退出")
-    group.add_argument("--task", nargs="+", metavar="ID", help="重跑指定任务（可多个，自动按 cron 排序）")
+    group.add_argument(
+        "--task",
+        nargs="+",
+        metavar="ID",
+        help="重跑指定任务（可多个，自动按 cron 排序）",
+    )
     group.add_argument("--all", action="store_true", help="重跑全部已启用任务")
     return parser.parse_args(argv)
 

@@ -81,36 +81,66 @@ def _async_retry_decorator(func: Callable[..., Any]):
 
 class LLMClient:
     """
-    异步 LLM 客户端单例 (按 (base_url, model) 分实例)
+    异步 LLM 客户端单例 (按 (base_url, model, request_timeout) 分实例)
 
-    单例标识: (base_url, model)
+    单例标识: (base_url, model, request_timeout)
     构造时仅存储配置参数, ChatOpenAI 实例在首次 ainvoke / get_client 时懒加载,
     重试由 SDK 层 ChatOpenAI.max_retries 提供 (默认 2, 覆盖超时/连接/5xx 可恢复错误).
 
+    超时覆盖: 不要使用 ``ChatOpenAI.bind(request_timeout=...)`` —— 该 kwarg 在
+    langchain-openai 各版本间行为不一致 (多数版本会塞进 model_kwargs 当成请求体字段
+    而非 HTTP 超时). 唯一支持的超时覆盖路径是 ``with_request_timeout(seconds)``,
+    它会返回一个按新 timeout 解析出的 LLMClient 单例.
+
     用法:
-        client = await get_llm_client()          # 封装 API (自动重试 + 超时配置)
-        client = LLMClient(base_url, model, ...)  # 直接实例化 (懒加载)
+        client = await get_llm_client()                              # 默认超时
+        client = LLMClient(base_url, model, ...)                     # 直接实例化 (懒加载)
+        client = (await get_llm_client()).with_request_timeout(130)  # 自定义超时
     """
 
     _instances: Dict[Tuple[str, str], "LLMClient"] = {}
     _instance_lock = threading.Lock()
 
-    def __new__(cls, base_url: str, model: str, **kwargs) -> "LLMClient":
+    def __new__(
+        cls,
+        base_url: str,
+        model: str,
+        api_key: Optional[str] = None,
+        request_timeout: Optional[int] = None,
+        retry_times: int = 2,
+        retry_interval: int = 2,
+    ) -> "LLMClient":
         """
-        按 (base_url, model) 去重的单例构造 (threading.Lock 双重检查)
+        按 (base_url, model, request_timeout) 去重的单例构造 (threading.Lock 双重检查)。
+
+        单例 key 包含 request_timeout 维度：调用方若需要不同的 HTTP 超时，
+        会得到各自独立的 LLMClient / ChatOpenAI 实例，避免共享实例导致超时语义混乱。
+        ``request_timeout=None`` 时按 ``settings.LLM_REQUEST_TIMEOUT`` 解析后参与去重，
+        使「未显式传」与「显式传默认值」的调用方共享同一实例。
 
         :param base_url: LLM API 端点地址
         :type base_url: str
         :param model: 模型名称
         :type model: str
+        :param api_key: API 密钥
+        :type api_key: Optional[str]
+        :param request_timeout: 单次请求超时 (秒)，None 时取 settings.LLM_REQUEST_TIMEOUT
+        :type request_timeout: Optional[int]
+        :param retry_times: 可恢复错误重试次数 (保留参数，重试由 SDK 提供)
+        :type retry_times: int
+        :param retry_interval: 重试间隔 (秒)
+        :type retry_interval: int
         :return: LLMClient 单例实例
         :rtype: LLMClient
         """
-        key = (base_url, model)
+        resolved_timeout = request_timeout if request_timeout is not None else settings.LLM_REQUEST_TIMEOUT
+        key = (base_url, model, resolved_timeout)
         if key not in cls._instances:
             with cls._instance_lock:
                 if key not in cls._instances:
-                    logger.info(f"创建 LLMClient 实例: base_url={base_url}, model={model}")
+                    logger.info(
+                        f"创建 LLMClient 实例: base_url={base_url}, model={model}, request_timeout={resolved_timeout}"
+                    )
                     instance = super().__new__(cls)
                     instance._initialized = False
                     cls._instances[key] = instance
@@ -185,6 +215,31 @@ class LLMClient:
             self._client = self._build_client()
             logger.info(f"ChatOpenAI 客户端初始化成功: model={self._model}")
         return self._client
+
+    def with_request_timeout(self, seconds: int) -> "LLMClient":
+        """
+        返回按指定超时解析出的 LLMClient 单例 (共享 base_url/model/api_key).
+
+        用于单次调用场景需要覆盖默认 ``settings.LLM_REQUEST_TIMEOUT`` 的情况.
+        ``seconds`` 会作为单例 key 的第三维参与去重, 相同 seconds 返回同一实例,
+        不同 seconds 返回不同实例 (各自持有独立的 ChatOpenAI).
+
+        本方法是项目内唯一支持的超时覆盖路径. 禁止使用
+        ``ChatOpenAI.bind(request_timeout=...)`` —— 它跨 langchain-openai 版本不稳定.
+
+        :param seconds: 单次请求超时 (秒)
+        :type seconds: int
+        :return: 配置了新 timeout 的 LLMClient 单例
+        :rtype: LLMClient
+        """
+        return LLMClient(
+            base_url=self._base_url,
+            model=self._model,
+            api_key=self._api_key,
+            request_timeout=seconds,
+            retry_times=self.retry_times,
+            retry_interval=self.retry_interval,
+        )
 
     async def _init_client(self) -> None:
         """

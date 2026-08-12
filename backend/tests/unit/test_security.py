@@ -72,7 +72,11 @@ class TestJWT:
 
     def test_decode_returns_extra_claims(self) -> None:
         """验证额外声明被包含在 payload 中"""
-        token = create_access_token(subject="1", device_id="dev-1", extra_claims={"role": "admin", "scope": "all"})
+        token = create_access_token(
+            subject="1",
+            device_id="dev-1",
+            extra_claims={"role": "admin", "scope": "all"},
+        )
         payload = decode_access_token(token)
         assert payload["role"] == "admin"
         assert payload["scope"] == "all"

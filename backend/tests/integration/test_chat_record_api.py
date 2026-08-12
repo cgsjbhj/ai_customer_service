@@ -188,10 +188,7 @@ class TestChatRecordExport:
     ) -> None:
         """当日 3 个群全部消息一次性导出，序号跨群连续、列格式化正确"""
         collect_date = date(2026, 8, 8)
-        groups = [
-            (f"wr_export_00{i}", i)  # roomid, 消息数
-            for i in (1, 2, 3)
-        ]
+        groups = [(f"wr_export_00{i}", i) for i in (1, 2, 3)]  # roomid, 消息数
         for roomid, count in groups:
             db_session.add(
                 ChatRecordDay(
@@ -225,7 +222,15 @@ class TestChatRecordExport:
         wb = load_workbook(BytesIO(decoded))
         rows = list(wb.active.iter_rows(values_only=True))
         assert len(rows) == 1 + 6  # 表头 + 1+2+3 条消息
-        assert rows[0] == ("序号", "群名称", "采集日期", "发送人", "发送人类型", "发送内容", "消息时间")
+        assert rows[0] == (
+            "序号",
+            "群名称",
+            "采集日期",
+            "发送人",
+            "发送人类型",
+            "发送内容",
+            "消息时间",
+        )
         assert [row[0] for row in rows[1:]] == [1, 2, 3, 4, 5, 6]  # 序号跨群连续
         assert rows[1][2] == "2026-08-08"
 
@@ -237,7 +242,15 @@ class TestChatRecordExport:
         """指定日期无数据时仅表头、无数据行，仍 code=0"""
         rows = await self._export_rows(auth_client, {"collect_date": "2025-01-01"})
         assert len(rows) == 1
-        assert rows[0] == ("序号", "群名称", "采集日期", "发送人", "发送人类型", "发送内容", "消息时间")
+        assert rows[0] == (
+            "序号",
+            "群名称",
+            "采集日期",
+            "发送人",
+            "发送人类型",
+            "发送内容",
+            "消息时间",
+        )
 
     async def test_export_empty_collect_date_defaults_yesterday(
         self,

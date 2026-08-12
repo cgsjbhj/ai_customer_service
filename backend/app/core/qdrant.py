@@ -127,7 +127,7 @@ class QdrantClient:
                 try:
                     client = _AsyncQdrantClient(
                         url=settings.QDRANT_URL,
-                        api_key=settings.QDRANT_API_KEY if settings.QDRANT_API_KEY else None,
+                        api_key=(settings.QDRANT_API_KEY if settings.QDRANT_API_KEY else None),
                     )
                     await self._ensure_collection(client)
                     self._client = client

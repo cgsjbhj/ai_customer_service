@@ -39,7 +39,13 @@ class _FakeStrategy:
     """固定返回单个 FAQ chunk 的假策略"""
 
     def load_and_split(self, content: bytes, file_name: str):
-        return [ChunkResult(text="Q1\nA1", line_number=1, metadata={"question": "Q1", "answer": "A1"})]
+        return [
+            ChunkResult(
+                text="Q1\nA1",
+                line_number=1,
+                metadata={"question": "Q1", "answer": "A1"},
+            )
+        ]
 
 
 async def _create_file_record(db_session: AsyncSession, ref_count: int = 0, md5: Optional[str] = None) -> FileRecord:
@@ -105,11 +111,20 @@ class TestExecuteImport:
         qc.upsert = AsyncMock()
 
         with (
-            patch("app.services.knowledge_service.AsyncSessionLocal", return_value=_FakeSessionCtx(db_session)),
+            patch(
+                "app.services.knowledge_service.AsyncSessionLocal",
+                return_value=_FakeSessionCtx(db_session),
+            ),
             patch("app.services.knowledge_service.get_cos_uploader", return_value=uploader),
             patch("app.services.knowledge_service.get_strategy", return_value=strategy),
-            patch("app.services.knowledge_service.embed_texts", AsyncMock(return_value=[[0.1, 0.2]])),
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.embed_texts",
+                AsyncMock(return_value=[[0.1, 0.2]]),
+            ),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             result = await execute_import(
                 cos_key="ai-customer-service/knowledge/2026-08-03/faq.txt",
@@ -166,7 +181,10 @@ class TestDeleteKnowledgeRefLink:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             await delete_knowledge(db_session, knowledge.id)
 
@@ -188,7 +206,10 @@ class TestDeleteKnowledgeRefLink:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             await delete_knowledge(db_session, knowledge.id)
 
@@ -205,7 +226,10 @@ class TestDeleteKnowledgeRefLink:
 
         with (
             patch("app.services.knowledge_service.cleanup_if_zero", AsyncMock()) as mock_cleanup,
-            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            patch(
+                "app.services.knowledge_service.get_qdrant_client",
+                AsyncMock(return_value=qc),
+            ),
         ):
             await delete_knowledge(db_session, knowledge.id)
 

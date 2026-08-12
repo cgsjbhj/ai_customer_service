@@ -101,7 +101,11 @@ class TestProcessMessageClassification:
     """process_message 异常分类: 瞬时 RETRY / 永久 DROP"""
 
     async def test_cos_download_failure_is_retried(self) -> None:
-        err = CosServiceError(method="GET", message="<Error><Code>NoSuchKey</Code></Error>", status_code=404)
+        err = CosServiceError(
+            method="GET",
+            message="<Error><Code>NoSuchKey</Code></Error>",
+            status_code=404,
+        )
         with patch(
             "consumer.knowledge_import_consumer.execute_import",
             new=AsyncMock(side_effect=err),

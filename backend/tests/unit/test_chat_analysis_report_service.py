@@ -23,7 +23,11 @@ from app.agents.chat_analysis_report.schemas import (
     SentimentAnalysisResult,
     SentimentItem,
 )
-from app.services.chat_analysis_report import ChatAnalysisReportService, MAX_TRANSCRIPT_CHARS, CST
+from app.services.chat_analysis_report import (
+    ChatAnalysisReportService,
+    MAX_TRANSCRIPT_CHARS,
+    CST,
+)
 from utils.logger_setup import logger
 
 
@@ -250,8 +254,6 @@ def _build_structured_llm_mock(
         runnable.ainvoke = AsyncMock(return_value=structured_return)
     llm = MagicMock()
     llm.with_structured_output = MagicMock(return_value=runnable)
-    # _invoke_json 会先 .bind(request_timeout=...) 再 with_structured_output / ainvoke
-    llm.bind = MagicMock(return_value=llm)
     if plain_return is not None:
         from langchain_core.messages import AIMessage
 
@@ -259,16 +261,36 @@ def _build_structured_llm_mock(
     return llm
 
 
+def _patch_invoke_json_llm(monkeypatch: pytest.MonkeyPatch, llm: MagicMock) -> None:
+    """
+    patch ``app.services.chat_analysis_report.get_llm_client`` 以让
+    ``(await get_llm_client()).with_request_timeout(N).get_client()`` 返回 ``llm``。
+
+    :param monkeypatch: pytest.MonkeyPatch
+    :type monkeypatch: pytest.MonkeyPatch
+    :param llm: 伪 LLM MagicMock（由 _build_structured_llm_mock 构造）
+    :type llm: MagicMock
+    :return: None
+    :rtype: None
+    """
+    wrapper = MagicMock()
+    wrapper.with_request_timeout.return_value.get_client.return_value = llm
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.get_llm_client",
+        AsyncMock(return_value=wrapper),
+    )
+
+
 @pytest.mark.asyncio
-async def test_invoke_json_returns_structured_pydantic_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_invoke_json_returns_structured_pydantic_instance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     provider 走 tool-calling 返回 Pydantic 实例时，_invoke_json 直接透传。
     """
     expected = IntentClassificationResult(items=[MessageIntentItem(msgid="m1", intent="acknowledgment")])
-    monkeypatch.setattr(
-        "app.services.chat_analysis_report.get_llm",
-        lambda: _build_structured_llm_mock(expected),
-    )
+    llm = _build_structured_llm_mock(expected)
+    _patch_invoke_json_llm(monkeypatch, llm)
     service = ChatAnalysisReportService(AsyncMock())
     result = await service._invoke_json("sys", "user", IntentClassificationResult)
     assert result is expected
@@ -282,10 +304,8 @@ async def test_invoke_json_text_fallback_strips_fence_and_validates(
     provider 退化为字符串 + 围栏时，剥离围栏后走 model_validate_json。
     """
     fenced = '```json\n{"items": [{"msgid": "m1", "intent": "noise"}]}\n```'
-    monkeypatch.setattr(
-        "app.services.chat_analysis_report.get_llm",
-        lambda: _build_structured_llm_mock(fenced),
-    )
+    llm = _build_structured_llm_mock(fenced)
+    _patch_invoke_json_llm(monkeypatch, llm)
     service = ChatAnalysisReportService(AsyncMock())
     result = await service._invoke_json("sys", "user", IntentClassificationResult)
     assert isinstance(result, IntentClassificationResult)
@@ -308,14 +328,12 @@ async def test_invoke_json_falls_back_to_plain_ainvoke_on_structured_failure(
     fake_response.text = '{"error":{"message":"unavailable"}}'
     structured_err = BadRequestError("response_format unavailable", response=fake_response, body=None)
 
-    monkeypatch.setattr(
-        "app.services.chat_analysis_report.get_llm",
-        lambda: _build_structured_llm_mock(
-            structured_return=None,
-            plain_return=fenced,
-            structured_side_effect=structured_err,
-        ),
+    llm = _build_structured_llm_mock(
+        structured_return=None,
+        plain_return=fenced,
+        structured_side_effect=structured_err,
     )
+    _patch_invoke_json_llm(monkeypatch, llm)
     service = ChatAnalysisReportService(AsyncMock())
     result = await service._invoke_json("sys", "user", IntentClassificationResult)
     assert isinstance(result, IntentClassificationResult)
@@ -332,17 +350,17 @@ async def test_invoke_json_malformed_text_raises_validation_error(
     from pydantic import ValidationError
 
     truncated = '{"items": [{"msgid": "m1", "intent": "acknowledgment'  # 截断
-    monkeypatch.setattr(
-        "app.services.chat_analysis_report.get_llm",
-        lambda: _build_structured_llm_mock(structured_return=truncated, plain_return=truncated),
-    )
+    llm = _build_structured_llm_mock(structured_return=truncated, plain_return=truncated)
+    _patch_invoke_json_llm(monkeypatch, llm)
     service = ChatAnalysisReportService(AsyncMock())
     with pytest.raises(ValidationError):
         await service._invoke_json("sys", "user", IntentClassificationResult)
 
 
 @pytest.mark.asyncio
-async def test_invoke_with_retry_retries_transient_then_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_invoke_with_retry_retries_transient_then_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     _invoke_with_retry 对非 4xx 异常按抖动退避重试；超过 LLM_MAX_RETRIES 后上抛最后一次异常。
     """
@@ -363,7 +381,9 @@ async def test_invoke_with_retry_retries_transient_then_raises(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_invoke_with_retry_does_not_retry_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_invoke_with_retry_does_not_retry_4xx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     _invoke_with_retry 对 4xx（非 429）立即上抛，不重试。
     """
@@ -391,7 +411,9 @@ async def test_invoke_with_retry_does_not_retry_4xx(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_invoke_with_retry_escalating_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_invoke_with_retry_escalating_timeouts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     每次重试用 asyncio.wait_for 包裹，超时序列遵循 LLM_PER_ATTEMPT_TIMEOUTS（递增）；
     首次超时、第二次成功 → 返回成功值。
@@ -457,7 +479,9 @@ async def test_invoke_with_retry_all_timeouts_uses_escalating_sequence(
 
 
 @pytest.mark.asyncio
-async def test_invoke_with_retry_backoff_has_jitter(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_invoke_with_retry_backoff_has_jitter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     退避 = base * (attempt+1) + random.uniform(0, 0.5)；mock random.uniform 验证抖动叠加。
     """
@@ -566,15 +590,33 @@ async def test_run_dimension_merges_list_field_across_chunks() -> None:
             "room-1",
             "群一",
             [
-                {"msgid": "m1", "sender_type": 3, "content": "咨询A", "msgtime": 1, "from_user": "c1"},
-                {"msgid": "m2", "sender_type": 3, "content": "咨询B", "msgtime": 2, "from_user": "c2"},
+                {
+                    "msgid": "m1",
+                    "sender_type": 3,
+                    "content": "咨询A",
+                    "msgtime": 1,
+                    "from_user": "c1",
+                },
+                {
+                    "msgid": "m2",
+                    "sender_type": 3,
+                    "content": "咨询B",
+                    "msgtime": 2,
+                    "from_user": "c2",
+                },
             ],
         ),
         (
             "room-2",
             "群二",
             [
-                {"msgid": "m3", "sender_type": 3, "content": "咨询C", "msgtime": 3, "from_user": "c3"},
+                {
+                    "msgid": "m3",
+                    "sender_type": 3,
+                    "content": "咨询C",
+                    "msgtime": 3,
+                    "from_user": "c3",
+                },
             ],
         ),
     ]
@@ -583,7 +625,13 @@ async def test_run_dimension_merges_list_field_across_chunks() -> None:
         # 让每个 chunk 返回不同 evidence，包含一个非法 msgid 验证过滤
         if "m1" in user_prompt and "m3" not in user_prompt:
             return SentimentAnalysisResult(
-                items=[SentimentItem(polarity="positive", content="x", evidence_message_ids=["m1", "BAD"])],
+                items=[
+                    SentimentItem(
+                        polarity="positive",
+                        content="x",
+                        evidence_message_ids=["m1", "BAD"],
+                    )
+                ],
             )
         return SentimentAnalysisResult(
             items=[SentimentItem(polarity="neutral", content="y", evidence_message_ids=["m3"])],
@@ -613,8 +661,32 @@ async def test_classify_message_intents_merges_items_across_chunks() -> None:
     service._time_slot = "day"
 
     groups: Groups = [
-        ("room-1", "群一", [{"msgid": "m1", "sender_type": 3, "content": "好的", "msgtime": 1, "from_user": "c"}]),
-        ("room-2", "群二", [{"msgid": "m2", "sender_type": 3, "content": "哦", "msgtime": 2, "from_user": "c"}]),
+        (
+            "room-1",
+            "群一",
+            [
+                {
+                    "msgid": "m1",
+                    "sender_type": 3,
+                    "content": "好的",
+                    "msgtime": 1,
+                    "from_user": "c",
+                }
+            ],
+        ),
+        (
+            "room-2",
+            "群二",
+            [
+                {
+                    "msgid": "m2",
+                    "sender_type": 3,
+                    "content": "哦",
+                    "msgtime": 2,
+                    "from_user": "c",
+                }
+            ],
+        ),
     ]
 
     async def fake_invoke(system_prompt: str, user_prompt: str, payload_model: type) -> Any:
@@ -623,7 +695,7 @@ async def test_classify_message_intents_merges_items_across_chunks() -> None:
         return IntentClassificationResult(items=[MessageIntentItem(msgid="m2", intent="noise")])
 
     service._invoke_json = AsyncMock(side_effect=fake_invoke)
-    service._split_transcript = MagicMock(return_value=["chunk-m1", "chunk-m2"])
+    service._pack_customer_messages_for_intent = MagicMock(return_value=(["chunk-m1", "chunk-m2"], {"m1", "m2"}))
 
     excluded = await service._classify_message_intents(groups)
     assert excluded == {"m1", "m2"}
@@ -644,8 +716,32 @@ async def test_analyze_segmentation_dedupes_customers_across_chunks() -> None:
     service._time_slot = "day"
 
     groups: Groups = [
-        ("room-1", "群一", [{"msgid": "m1", "sender_type": 3, "content": "x", "msgtime": 1, "from_user": "c1"}]),
-        ("room-2", "群二", [{"msgid": "m2", "sender_type": 3, "content": "y", "msgtime": 2, "from_user": "c1"}]),
+        (
+            "room-1",
+            "群一",
+            [
+                {
+                    "msgid": "m1",
+                    "sender_type": 3,
+                    "content": "x",
+                    "msgtime": 1,
+                    "from_user": "c1",
+                }
+            ],
+        ),
+        (
+            "room-2",
+            "群二",
+            [
+                {
+                    "msgid": "m2",
+                    "sender_type": 3,
+                    "content": "y",
+                    "msgtime": 2,
+                    "from_user": "c1",
+                }
+            ],
+        ),
     ]
 
     async def fake_invoke(system_prompt: str, user_prompt: str, payload_model: type) -> Any:
@@ -682,9 +778,24 @@ class TestResolveSourceFromEvidence:
                 "room-1",
                 "VIP群",
                 [
-                    {"msgid": "m1", "sender_type": 2, "content": "客服回复", "from_user": "staff_a"},
-                    {"msgid": "m2", "sender_type": 3, "content": "客户提问", "from_user": "c1"},
-                    {"msgid": "m3", "sender_type": 3, "content": "再问", "from_user": "c2"},
+                    {
+                        "msgid": "m1",
+                        "sender_type": 2,
+                        "content": "客服回复",
+                        "from_user": "staff_a",
+                    },
+                    {
+                        "msgid": "m2",
+                        "sender_type": 3,
+                        "content": "客户提问",
+                        "from_user": "c1",
+                    },
+                    {
+                        "msgid": "m3",
+                        "sender_type": 3,
+                        "content": "再问",
+                        "from_user": "c2",
+                    },
                 ],
             )
         ]
@@ -706,7 +817,11 @@ class TestResolveSourceFromEvidence:
         """证据无客户消息时来源字段置空。"""
         groups: Groups = [("room-1", "群一", [{"msgid": "m1", "sender_type": 2, "from_user": "s"}])]
         item = SimpleNamespace(
-            evidence_message_ids=["m1"], roomid=None, room_name=None, customer_wx_user_id=None, customer_name=None
+            evidence_message_ids=["m1"],
+            roomid=None,
+            room_name=None,
+            customer_wx_user_id=None,
+            customer_name=None,
         )
         self._service()._resolve_source_from_evidence([item], groups)
         assert item.roomid is None
@@ -714,7 +829,9 @@ class TestResolveSourceFromEvidence:
 
 
 @pytest.mark.asyncio
-async def test_backfill_source_names_uses_repo_lookups(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_backfill_source_names_uses_repo_lookups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """_backfill_source_names 用 RoomRepository / WecomExternalUserRepository 补齐名称。"""
     service = ChatAnalysisReportService(AsyncMock())
     items = [
@@ -727,7 +844,10 @@ async def test_backfill_source_names_uses_repo_lookups(monkeypatch: pytest.Monke
     wecom_repo = MagicMock()
     wecom_repo.batch_get_by_wx_user_ids = AsyncMock(return_value={"c1": SimpleNamespace(name="张三")})
     monkeypatch.setattr("app.services.chat_analysis_report.RoomRepository", lambda _db: room_repo)
-    monkeypatch.setattr("app.services.chat_analysis_report.WecomExternalUserRepository", lambda _db: wecom_repo)
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.WecomExternalUserRepository",
+        lambda _db: wecom_repo,
+    )
 
     await service._backfill_source_names(items)
     assert items[0].room_name == "VIP群"
@@ -741,7 +861,9 @@ async def test_backfill_source_names_uses_repo_lookups(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
-async def test_map_roomid_to_bound_responders_special_group_union(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_map_roomid_to_bound_responders_special_group_union(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """值班群（特殊前缀）→ 已绑定 ∪ 特殊负责人；普通群 → 仅已绑定。"""
     from app.services import room_service as rs
 
@@ -770,8 +892,21 @@ async def test_map_roomid_to_bound_responders_special_group_union(monkeypatch: p
     result = await rs.map_roomid_to_bound_responders(AsyncMock(), pairs)
 
     assert result["r_normal"] == {"wx_a"}
-    assert result["r_special_bound"] == {"wx_b", "zhibanjingli", "linyanchan", "tanzhengrong", "TianYi", "zouye"}
-    assert result["r_special_unbound"] == {"zhibanjingli", "linyanchan", "tanzhengrong", "TianYi", "zouye"}
+    assert result["r_special_bound"] == {
+        "wx_b",
+        "zhibanjingli",
+        "linyanchan",
+        "tanzhengrong",
+        "TianYi",
+        "zouye",
+    }
+    assert result["r_special_unbound"] == {
+        "zhibanjingli",
+        "linyanchan",
+        "tanzhengrong",
+        "TianYi",
+        "zouye",
+    }
     # 无绑定普通群不出现在结果中
     assert "r_no_owner" not in result
 
@@ -862,11 +997,36 @@ class TestStaffTimelinessCounts:
                 "room-1",
                 "群一",
                 [
-                    {"msgid": "a", "sender_type": 2, "from_user": "wx_a", "msgtime": 100},
-                    {"msgid": "b", "sender_type": 2, "from_user": "wx_a", "msgtime": 150},
-                    {"msgid": "c", "sender_type": 2, "from_user": "wx_a", "msgtime": 300},  # 窗口外
-                    {"msgid": "d", "sender_type": 3, "from_user": "wx_c", "msgtime": 120},  # 非员工
-                    {"msgid": "e", "sender_type": 2, "from_user": "wx_b", "msgtime": 180},
+                    {
+                        "msgid": "a",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 100,
+                    },
+                    {
+                        "msgid": "b",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 150,
+                    },
+                    {
+                        "msgid": "c",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 300,
+                    },  # 窗口外
+                    {
+                        "msgid": "d",
+                        "sender_type": 3,
+                        "from_user": "wx_c",
+                        "msgtime": 120,
+                    },  # 非员工
+                    {
+                        "msgid": "e",
+                        "sender_type": 2,
+                        "from_user": "wx_b",
+                        "msgtime": 180,
+                    },
                 ],
             )
         ]
@@ -875,7 +1035,13 @@ class TestStaffTimelinessCounts:
 
     def test_compute_staff_message_counts_missing_uid_skipped(self) -> None:
         """from_user 缺失的员工消息跳过。"""
-        groups: Groups = [("room-1", "群一", [{"msgid": "x", "sender_type": 2, "from_user": "", "msgtime": 100}])]
+        groups: Groups = [
+            (
+                "room-1",
+                "群一",
+                [{"msgid": "x", "sender_type": 2, "from_user": "", "msgtime": 100}],
+            )
+        ]
         assert ChatAnalysisReportService._compute_staff_message_counts(groups, 0, 1000) == {}
 
 
@@ -893,7 +1059,9 @@ def test_slot_window_ms_evening_to_midnight() -> None:
 
 
 @pytest.mark.asyncio
-async def test_aggregate_staff_timeliness_reply_count_sums_buckets(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_aggregate_staff_timeliness_reply_count_sums_buckets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """aggregate_staff_timeliness 返回的每条记录 reply_count = 5 个已回复分桶之和（不含 unanswered）。"""
     from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
 

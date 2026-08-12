@@ -34,6 +34,13 @@
 - **WHEN** 发送者补录遇到本批次内已确认无法获取群详情的 roomid
 - **THEN** 该群不再重复调用群详情接口,其未命中发送者直接按降级规则归为 `4`(未知)
 
+#### Scenario: 明文 JSON 含未转义控制字符仍被采集
+
+- **WHEN** C-SDK `DecryptData` 返回成功(`ret=0`),但其明文 JSON 字符串值内含未转义的裸控制字符(如用户多行文本正文内嵌真实换行 `\n`=0x0A、制表符 `\t`=0x09)
+- **THEN** 该消息被成功解析并采集,不抛 `json.decoder.JSONDecodeError`、不进入异常分支、不被丢弃
+- **AND** 消息正文中的真实换行等控制字符原样保留,随 `messages_json` 透传落库
+- **AND** 采集任务继续处理其余消息
+
 ### Requirement: 群聊消息发送者类型标记
 
 `scheduler/chat_sync` 采集链路 SHALL 在每条落库的群聊消息对象中写入 `sender_type` 字段,取值为**整数枚举** `1`(机器人)、`2`(员工)、`3`(客户)、`4`(未知人员)。`sender_type` 的判定由**企微外部用户主数据表**(`wecom_external_users`)驱动,不再使用单纯的 `_target_userid` 二分字符串判定。

@@ -330,7 +330,12 @@ class TestEnsureKnownRooms:
         api.get_group_detail.return_value = {
             "name": "外部客户群",
             "member_list": [
-                {"userid": "wm1_x", "type": 2, "join_time": 1_700_000_000, "name": "客户甲"},
+                {
+                    "userid": "wm1_x",
+                    "type": 2,
+                    "join_time": 1_700_000_000,
+                    "name": "客户甲",
+                },
             ],
         }
         fetcher = _make_fetcher(api=api)

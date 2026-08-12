@@ -65,7 +65,10 @@ class YJYAdapter(BaseAdapter):
                 pass
 
         url = self._api_url(_AUTH_PATH)
-        payload = {"accessKey": self.config["access_key"], "accessSecret": self.config["access_secret"]}
+        payload = {
+            "accessKey": self.config["access_key"],
+            "accessSecret": self.config["access_secret"],
+        }
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()

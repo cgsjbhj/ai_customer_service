@@ -38,7 +38,9 @@ def _image_message(
     return msg
 
 
-def _make_session_factory(db_session: AsyncSession) -> "async_sessionmaker[AsyncSession]":
+def _make_session_factory(
+    db_session: AsyncSession,
+) -> "async_sessionmaker[AsyncSession]":
     """
     构造绑定到 db_session 同一 connection 的 session 工厂
 

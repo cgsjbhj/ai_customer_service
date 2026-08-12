@@ -86,7 +86,11 @@ class TestChatRecordImagePassthrough:
             room_name="图片群",
             message_count=1,
             messages_json=[
-                _make_image_message(msgid="img-1", image_url="https://cos.example.com/a.jpg", file_record_id=42)
+                _make_image_message(
+                    msgid="img-1",
+                    image_url="https://cos.example.com/a.jpg",
+                    file_record_id=42,
+                )
             ],
         )
         db_session.add(record)

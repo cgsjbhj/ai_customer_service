@@ -12,7 +12,11 @@ from unittest.mock import AsyncMock, patch
 from httpx import AsyncClient
 
 from app.core.constants import ErrorCode
-from app.utils.security import create_refresh_token, decode_access_token, decode_refresh_token
+from app.utils.security import (
+    create_refresh_token,
+    decode_access_token,
+    decode_refresh_token,
+)
 
 
 class TestRegister:
@@ -291,7 +295,10 @@ class TestChangePassword:
 
     async def test_change_password_succeeds_even_if_revoke_fails(self, auth_client: AsyncClient) -> None:
         """验证改密后吊销会话失败不影响改密成功 (m3: try/except 兜底)"""
-        with patch("app.api.endpoints.auth.TokenService.revoke_user", AsyncMock(side_effect=Exception("redis down"))):
+        with patch(
+            "app.api.endpoints.auth.TokenService.revoke_user",
+            AsyncMock(side_effect=Exception("redis down")),
+        ):
             resp = await auth_client.post(
                 "/change-password",
                 json={
@@ -324,7 +331,10 @@ class TestRefresh:
 
     @staticmethod
     async def _login(
-        db_client: AsyncClient, db_session, username: str = "refreshuser", code: str = "refresh-code"
+        db_client: AsyncClient,
+        db_session,
+        username: str = "refreshuser",
+        code: str = "refresh-code",
     ) -> dict:
         """注册并登录, 返回 data (双 token + device_id)"""
         from app.models.registration_code import RegistrationCode

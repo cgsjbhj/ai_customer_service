@@ -17,11 +17,22 @@ from openpyxl import load_workbook
 
 from app.services.chat_record_export import build_chat_record_xlsx, export_chat_records
 
-_HEADERS = ("序号", "群名称", "采集日期", "发送人", "发送人类型", "发送内容", "消息时间")
+_HEADERS = (
+    "序号",
+    "群名称",
+    "采集日期",
+    "发送人",
+    "发送人类型",
+    "发送内容",
+    "消息时间",
+)
 
 
 def _row(
-    roomid: str, messages: List[Dict[str, Any]], room_name: str = "测试群", collect_date: date = date(2026, 8, 5)
+    roomid: str,
+    messages: List[Dict[str, Any]],
+    room_name: str = "测试群",
+    collect_date: date = date(2026, 8, 5),
 ) -> Any:
     """
     构造一个群日记录伪对象（SimpleNamespace，仅暴露 service 访问的属性）。
@@ -37,7 +48,12 @@ def _row(
     :return: 群日记录伪对象
     :rtype: Any
     """
-    return SimpleNamespace(roomid=roomid, room_name=room_name, collect_date=collect_date, messages_json=messages)
+    return SimpleNamespace(
+        roomid=roomid,
+        room_name=room_name,
+        collect_date=collect_date,
+        messages_json=messages,
+    )
 
 
 def _rows_of(rows: List[Any]) -> List[tuple]:
@@ -76,16 +92,46 @@ def test_build_chat_record_xlsx_seq_continuous_across_groups() -> None:
             _row(
                 "wr_a",
                 [
-                    {"msgid": "a1", "from_user": "u1", "from_user_name": "甲", "msgtype": "text", "content": "x"},
-                    {"msgid": "a2", "from_user": "u2", "from_user_name": "乙", "msgtype": "text", "content": "y"},
+                    {
+                        "msgid": "a1",
+                        "from_user": "u1",
+                        "from_user_name": "甲",
+                        "msgtype": "text",
+                        "content": "x",
+                    },
+                    {
+                        "msgid": "a2",
+                        "from_user": "u2",
+                        "from_user_name": "乙",
+                        "msgtype": "text",
+                        "content": "y",
+                    },
                 ],
             ),
             _row(
                 "wr_b",
                 [
-                    {"msgid": "b1", "from_user": "u3", "from_user_name": "丙", "msgtype": "text", "content": "z"},
-                    {"msgid": "b2", "from_user": "u4", "from_user_name": "丁", "msgtype": "text", "content": "w"},
-                    {"msgid": "b3", "from_user": "u5", "from_user_name": "戊", "msgtype": "text", "content": "v"},
+                    {
+                        "msgid": "b1",
+                        "from_user": "u3",
+                        "from_user_name": "丙",
+                        "msgtype": "text",
+                        "content": "z",
+                    },
+                    {
+                        "msgid": "b2",
+                        "from_user": "u4",
+                        "from_user_name": "丁",
+                        "msgtype": "text",
+                        "content": "w",
+                    },
+                    {
+                        "msgid": "b3",
+                        "from_user": "u5",
+                        "from_user_name": "戊",
+                        "msgtype": "text",
+                        "content": "v",
+                    },
                 ],
             ),
         ]
@@ -117,9 +163,27 @@ def test_build_chat_record_xlsx_image_url_and_null_placeholder() -> None:
                         "from_user": "u1",
                         "from_user_name": "甲",
                     },
-                    {"msgid": "img2", "msgtype": "image", "image_url": None, "from_user": "u1", "from_user_name": "甲"},
-                    {"msgid": "img3", "msgtype": "image", "image_url": "", "from_user": "u1", "from_user_name": "甲"},
-                    {"msgid": "txt1", "msgtype": "text", "content": "", "from_user": "u2", "from_user_name": "乙"},
+                    {
+                        "msgid": "img2",
+                        "msgtype": "image",
+                        "image_url": None,
+                        "from_user": "u1",
+                        "from_user_name": "甲",
+                    },
+                    {
+                        "msgid": "img3",
+                        "msgtype": "image",
+                        "image_url": "",
+                        "from_user": "u1",
+                        "from_user_name": "甲",
+                    },
+                    {
+                        "msgid": "txt1",
+                        "msgtype": "text",
+                        "content": "",
+                        "from_user": "u2",
+                        "from_user_name": "乙",
+                    },
                 ],
             )
         ]
@@ -166,8 +230,20 @@ def test_build_chat_record_xlsx_sender_name_fallback() -> None:
                 room_name=None,
                 collect_date=date(2026, 8, 5),
                 messages_json=[
-                    {"msgid": "m1", "from_user": "staff123", "from_user_name": None, "msgtype": "text", "content": "x"},
-                    {"msgid": "m2", "from_user": "", "from_user_name": "", "msgtype": "text", "content": "y"},
+                    {
+                        "msgid": "m1",
+                        "from_user": "staff123",
+                        "from_user_name": None,
+                        "msgtype": "text",
+                        "content": "x",
+                    },
+                    {
+                        "msgid": "m2",
+                        "from_user": "",
+                        "from_user_name": "",
+                        "msgtype": "text",
+                        "content": "y",
+                    },
                 ],
             )
         ]
@@ -188,8 +264,20 @@ def test_build_chat_record_xlsx_msgtime_format() -> None:
             _row(
                 "wr_t",
                 [
-                    {"msgid": "m1", "from_user": "u", "msgtype": "text", "content": "x", "msgtime": 1722873600000},
-                    {"msgid": "m2", "from_user": "u", "msgtype": "text", "content": "y", "msgtime": None},
+                    {
+                        "msgid": "m1",
+                        "from_user": "u",
+                        "msgtype": "text",
+                        "content": "x",
+                        "msgtime": 1722873600000,
+                    },
+                    {
+                        "msgid": "m2",
+                        "from_user": "u",
+                        "msgtype": "text",
+                        "content": "y",
+                        "msgtime": None,
+                    },
                 ],
             )
         ]
@@ -198,7 +286,9 @@ def test_build_chat_record_xlsx_msgtime_format() -> None:
     assert rows[2][6] in ("", None)  # 空 msgtime 留空串（openpyxl 空单元格读回为 None）
 
 
-async def test_export_chat_records_defaults_to_yesterday(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_export_chat_records_defaults_to_yesterday(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     collect_date 空串时默认前一天，文件名与查询日期一致。
     :param monkeypatch: pytest 的 monkeypatch 夹具
@@ -215,7 +305,19 @@ async def test_export_chat_records_defaults_to_yesterday(monkeypatch: pytest.Mon
 
         async def list_all_by_date(self, collect_date: str) -> List[Any]:
             assert collect_date == expected_date
-            return [_row("wr_a", [{"msgid": "m1", "msgtype": "text", "content": "x", "from_user": "u"}])]
+            return [
+                _row(
+                    "wr_a",
+                    [
+                        {
+                            "msgid": "m1",
+                            "msgtype": "text",
+                            "content": "x",
+                            "from_user": "u",
+                        }
+                    ],
+                )
+            ]
 
     import app.services.chat_record_export as m
 

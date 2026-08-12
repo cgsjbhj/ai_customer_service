@@ -38,7 +38,10 @@ class TestYJYLogin:
 
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
-                mock_resp.json.return_value = {"accessToken": "token-abc", "expireMinutes": 120}
+                mock_resp.json.return_value = {
+                    "accessToken": "token-abc",
+                    "expireMinutes": 120,
+                }
                 mock_resp.raise_for_status.return_value = None
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
 
@@ -74,7 +77,10 @@ class TestYJYLogin:
 
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
-                mock_resp.json.return_value = {"accessToken": "new-token", "expireMinutes": 120}
+                mock_resp.json.return_value = {
+                    "accessToken": "new-token",
+                    "expireMinutes": 120,
+                }
                 mock_resp.raise_for_status.return_value = None
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
 
@@ -143,7 +149,10 @@ class TestYJYRetry:
 
             with patch("httpx.AsyncClient") as mock_http:
                 resp_401 = MagicMock()
-                resp_401.json.return_value = {"code": _AUTH_ERROR_CODE, "msg": "auth failed"}
+                resp_401.json.return_value = {
+                    "code": _AUTH_ERROR_CODE,
+                    "msg": "auth failed",
+                }
                 resp_ok = MagicMock()
                 resp_ok.json.return_value = {"code": 0, "msg": "ok"}
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(side_effect=[resp_401, resp_ok])
@@ -165,7 +174,10 @@ class TestYJYRetry:
 
             with patch("httpx.AsyncClient") as mock_http:
                 resp_401 = MagicMock()
-                resp_401.json.return_value = {"code": _AUTH_ERROR_CODE, "msg": "auth failed"}
+                resp_401.json.return_value = {
+                    "code": _AUTH_ERROR_CODE,
+                    "msg": "auth failed",
+                }
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=resp_401)
 
                 ok = await adapter.send_message("hello", "conv-1", False, "text")

@@ -292,7 +292,8 @@ class TestResolveImageMeta:
         msg = {"msgid": "m1", "md5sum": "fresh", "sdkfileid": "sid"}
 
         with patch(
-            "app.services.chat_image_service.download_and_upload", new=AsyncMock(return_value=new_meta)
+            "app.services.chat_image_service.download_and_upload",
+            new=AsyncMock(return_value=new_meta),
         ) as mock_dl:
             meta = await resolve_image_meta(sdk, msg, existing_by_md5, uploaded_by_md5)
 

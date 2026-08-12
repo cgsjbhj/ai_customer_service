@@ -59,7 +59,11 @@ class TestImageMerge:
             mock_redis.return_value = mock_client
 
             svc = WebhookService(AsyncMock())
-            req = _make_request(type="message.image", pic="https://img.example.com/pic.jpg", messageId="msg-001")
+            req = _make_request(
+                type="message.image",
+                pic="https://img.example.com/pic.jpg",
+                messageId="msg-001",
+            )
 
             result = await svc.handle_image_merge(req)
             assert result is not None

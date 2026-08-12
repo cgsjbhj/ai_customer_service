@@ -73,7 +73,11 @@ class TestStoreSession:
 
         key = TokenService._session_key(42, "dev-42")
         conn.set.assert_called_once()
-        call_key, call_value, call_kwargs = conn.set.call_args[0][0], conn.set.call_args[0][1], conn.set.call_args[1]
+        call_key, call_value, call_kwargs = (
+            conn.set.call_args[0][0],
+            conn.set.call_args[0][1],
+            conn.set.call_args[1],
+        )
         assert call_key == key
         assert REFRESH_SESSION_PREFIX in key
         value = json.loads(call_value)

@@ -43,18 +43,30 @@ class FileRecord(Base):
     file_name: Mapped[str] = mapped_column(String(255), nullable=False, comment="原始文件名")
     file_size_kb: Mapped[int] = mapped_column(Integer, nullable=False, comment="文件大小 (KB)")
     file_md5: Mapped[str] = mapped_column(
-        String(64), nullable=False, index=True, comment="文件级 MD5 (内容寻址去重键, 非唯一)"
+        String(64),
+        nullable=False,
+        index=True,
+        comment="文件级 MD5 (内容寻址去重键, 非唯一)",
     )
     ref_count: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=0, comment="活跃引用数 (关联未逻辑删除的 Knowledge 行数)"
+        Integer,
+        nullable=False,
+        default=0,
+        comment="活跃引用数 (关联未逻辑删除的 Knowledge 行数)",
     )
     file_key: Mapped[str] = mapped_column(String(255), nullable=False, comment="COS 对象 Key")
     download_url: Mapped[str] = mapped_column(String(512), nullable=False, comment="COS 访问地址")
     upload_source: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=1, comment="上传来源: 1=知识库导入, 2=聊天图片采集"
+        Integer,
+        nullable=False,
+        default=1,
+        comment="上传来源: 1=知识库导入, 2=聊天图片采集",
     )
     upload_status: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=3, comment="上传状态: 1=未上传/2=上传中/3=已上传"
+        Integer,
+        nullable=False,
+        default=3,
+        comment="上传状态: 1=未上传/2=上传中/3=已上传",
     )
     file_type: Mapped[str] = mapped_column(String(20), nullable=False, comment="文件类型 (如 txt/csv/xlsx)")
     business_module: Mapped[str] = mapped_column(String(100), nullable=False, default="", comment="业务模块名")

@@ -19,7 +19,12 @@ from redis.exceptions import WatchError
 from app.core.config import settings
 from app.core.redis import RedisClient
 
-__all__ = ["TokenService", "RotateResult", "REFRESH_SESSION_PREFIX", "USER_DEVICES_PREFIX"]
+__all__ = [
+    "TokenService",
+    "RotateResult",
+    "REFRESH_SESSION_PREFIX",
+    "USER_DEVICES_PREFIX",
+]
 
 # Redis key 前缀 (D3/D8): 与现有 key 隔离, 无需迁移
 REFRESH_SESSION_PREFIX = "auth:refresh:"
@@ -131,7 +136,9 @@ class TokenService:
         }
         conn = await self.redis.get_conn()
         await conn.set(
-            self._session_key(user_id, device_id), json.dumps(value), ex=self._absolute_ttl(session_created_at)
+            self._session_key(user_id, device_id),
+            json.dumps(value),
+            ex=self._absolute_ttl(session_created_at),
         )
         await conn.sadd(self._device_index_key(user_id), device_id)
 
@@ -183,14 +190,25 @@ class TokenService:
                 grace_slots = [slot for slot in value.get("grace", []) if now < int(slot["until"])]
                 if value["active_jti"] == jti:
                     new_jti = str(uuid4())
-                    grace_slots.append({"jti": value["active_jti"], "until": now + settings.REFRESH_GRACE_SECONDS})
+                    grace_slots.append(
+                        {
+                            "jti": value["active_jti"],
+                            "until": now + settings.REFRESH_GRACE_SECONDS,
+                        }
+                    )
                     value["grace"] = grace_slots[-_MAX_GRACE_SLOTS:]
                     value["active_jti"] = new_jti
                     pipe.multi()
-                    pipe.set(key, json.dumps(value), ex=self._absolute_ttl(value["session_created_at"]))
+                    pipe.set(
+                        key,
+                        json.dumps(value),
+                        ex=self._absolute_ttl(value["session_created_at"]),
+                    )
                     await pipe.execute()
                     return RotateResult(
-                        action="rotate", new_jti=new_jti, session_created_at=value["session_created_at"]
+                        action="rotate",
+                        new_jti=new_jti,
+                        session_created_at=value["session_created_at"],
                     )
                 for slot in grace_slots:
                     if slot["jti"] == jti and now < int(slot["until"]):

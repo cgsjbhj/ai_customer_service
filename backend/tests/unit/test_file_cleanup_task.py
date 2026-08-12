@@ -40,7 +40,13 @@ def _build_ctx(pending_ids, cleanup_side_effect=None):
         cleanup_if_zero=cleanup,
     )
     ctx = TaskContext(db=db)
-    return patcher, {"db": db, "repo": repo, "cleanup": cleanup, "pending": pending, "ctx": ctx}
+    return patcher, {
+        "db": db,
+        "repo": repo,
+        "cleanup": cleanup,
+        "pending": pending,
+        "ctx": ctx,
+    }
 
 
 class TestCleanupPendingFileRecords:

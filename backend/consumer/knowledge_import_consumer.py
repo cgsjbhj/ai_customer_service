@@ -14,7 +14,11 @@ from qcloud_cos import CosClientError, CosServiceError
 
 from app.core.exceptions import AppException
 from app.services.knowledge_service import execute_import
-from consumer.base_consumer import BaseConsumer, PermanentConsumerError, TransientConsumerError
+from consumer.base_consumer import (
+    BaseConsumer,
+    PermanentConsumerError,
+    TransientConsumerError,
+)
 from consumer.queue_names import KNOWLEDGE_IMPORT_QUEUE
 from utils.logger_setup import logger
 
@@ -39,7 +43,13 @@ class KnowledgeImportConsumer(BaseConsumer):
         if not isinstance(payload, dict):
             raise ValueError("知识导入任务必须是 JSON 对象")
 
-        for field_name in ("task_id", "cos_key", "file_name", "uploader", "knowledge_base_id"):
+        for field_name in (
+            "task_id",
+            "cos_key",
+            "file_name",
+            "uploader",
+            "knowledge_base_id",
+        ):
             field_value = payload.get(field_name)
             if not isinstance(field_value, str) or not field_value:
                 raise ValueError(f"知识导入任务缺少有效 {field_name}")

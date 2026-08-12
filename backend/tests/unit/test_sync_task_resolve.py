@@ -51,7 +51,10 @@ class TestResolveImageMetas:
             )
 
         with (
-            patch("scheduler.chat_sync.sync_task.FileRecordRepository", return_value=repo_mock),
+            patch(
+                "scheduler.chat_sync.sync_task.FileRecordRepository",
+                return_value=repo_mock,
+            ),
             patch("scheduler.chat_sync.sync_task.resolve_image_meta", new=fake_resolve),
         ):
             image_metas = await _resolve_image_metas(MagicMock(), MagicMock(), messages_by_date)
@@ -76,7 +79,10 @@ class TestResolveImageMetas:
         repo_mock.find_existing_by_md5s = AsyncMock(return_value=[])
 
         with (
-            patch("scheduler.chat_sync.sync_task.FileRecordRepository", return_value=repo_mock),
+            patch(
+                "scheduler.chat_sync.sync_task.FileRecordRepository",
+                return_value=repo_mock,
+            ),
             patch("scheduler.chat_sync.sync_task.resolve_image_meta", new=AsyncMock()) as mock_resolve,
         ):
             image_metas = await _resolve_image_metas(MagicMock(), MagicMock(), messages_by_date)

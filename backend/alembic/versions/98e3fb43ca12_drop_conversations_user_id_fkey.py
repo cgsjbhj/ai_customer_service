@@ -19,7 +19,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """移除 user_id 外键约束，改为逻辑关联。"""
-    op.drop_constraint("conversations_user_id_fkey", "conversations", type_="foreignkey")
+    op.drop_constraint(
+        "conversations_user_id_fkey", "conversations", type_="foreignkey"
+    )
 
 
 def downgrade() -> None:

@@ -129,7 +129,12 @@ class TestExitCodes:
 # ─ order_by_schedule 排序 ─────────────────────────────────────
 
 
-def _spec(sid: str, hour: Optional[int] = None, minute: Optional[int] = None, trigger: str = "cron") -> TaskSpec:
+def _spec(
+    sid: str,
+    hour: Optional[int] = None,
+    minute: Optional[int] = None,
+    trigger: str = "cron",
+) -> TaskSpec:
     """
     构造测试用任务规格。
 
@@ -148,7 +153,14 @@ def _spec(sid: str, hour: Optional[int] = None, minute: Optional[int] = None, tr
         trigger_args["hour"] = str(hour)
     if minute is not None:
         trigger_args["minute"] = str(minute)
-    return TaskSpec(func=_noop, id=sid, name=sid, trigger=trigger, trigger_args=trigger_args, needs_db=False)
+    return TaskSpec(
+        func=_noop,
+        id=sid,
+        name=sid,
+        trigger=trigger,
+        trigger_args=trigger_args,
+        needs_db=False,
+    )
 
 
 class TestOrderBySchedule:

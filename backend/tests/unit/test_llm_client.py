@@ -173,6 +173,47 @@ class TestTimeout:
         assert mock_chat_cls.call_args.kwargs["max_retries"] == 2
 
 
+class TestWithRequestTimeout:
+    """with_request_timeout: 按 (base_url, model, request_timeout) 维度去重"""
+
+    def test_same_timeout_returns_same_instance(self) -> None:
+        """相同 timeout 解析出同一 LLMClient 实例"""
+        client = _make_client(request_timeout=100)
+        derived = client.with_request_timeout(100)
+        assert derived is client
+
+    def test_different_timeout_returns_different_instance(self) -> None:
+        """不同 timeout 返回不同实例（共享 base_url/model）"""
+        client = _make_client(request_timeout=100)
+        derived = client.with_request_timeout(200)
+        assert derived is not client
+
+    def test_explicit_default_equals_omitted(self) -> None:
+        """显式传 settings.LLM_REQUEST_TIMEOUT 与省略参数返回同一实例"""
+        client_default = _make_client()  # request_timeout=None → 解析为 settings 默认值
+        client_explicit = _make_client(request_timeout=settings.LLM_REQUEST_TIMEOUT)
+        assert client_default is client_explicit
+
+    @patch("app.core.llm_client.ChatOpenAI")
+    def test_with_request_timeout_propagates_to_chat_openai(self, mock_chat_cls: MagicMock) -> None:
+        """with_request_timeout(N).get_client() 构造 ChatOpenAI 时 request_timeout=N"""
+        client = _make_client(request_timeout=100)
+        derived = client.with_request_timeout(250)
+        derived.get_client()
+        assert mock_chat_cls.call_args.kwargs["request_timeout"] == 250
+
+    @patch("app.core.llm_client.ChatOpenAI")
+    def test_each_timeout_gets_distinct_chat_openai(self, mock_chat_cls: MagicMock) -> None:
+        """不同 timeout 各自构造独立的 ChatOpenAI（不共享底层 client）"""
+        # 默认 mock_chat_cls.return_value 是单例，用 side_effect 让每次构造返回不同实例
+        mock_chat_cls.side_effect = [MagicMock(name="chat-a"), MagicMock(name="chat-b")]
+        client = _make_client(request_timeout=100)
+        a = client.with_request_timeout(100).get_client()
+        b = client.with_request_timeout(200).get_client()
+        assert a is not b
+        assert mock_chat_cls.call_count == 2
+
+
 class TestFactories:
     """模块级工厂函数"""
 

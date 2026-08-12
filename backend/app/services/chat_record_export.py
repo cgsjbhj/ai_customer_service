@@ -25,7 +25,15 @@ CST = timezone(timedelta(hours=8))
 # 表头样式 — 蓝底白字，复刻 chat_analysis_export._HEADER_FILL / _HEADER_FONT
 _HEADER_FILL = PatternFill(start_color="FF2D8CF0", end_color="FF2D8CF0", fill_type="solid")
 _HEADER_FONT = Font(color="FFFFFFFF", bold=True)
-_HEADERS = ["序号", "群名称", "采集日期", "发送人", "发送人类型", "发送内容", "消息时间"]
+_HEADERS = [
+    "序号",
+    "群名称",
+    "采集日期",
+    "发送人",
+    "发送人类型",
+    "发送内容",
+    "消息时间",
+]
 _COLUMN_WIDTHS = [8, 24, 14, 18, 12, 50, 20]
 
 # 发送人类型枚举（与 chat_analysis_pairing.SENDER_TYPE_* 对齐）

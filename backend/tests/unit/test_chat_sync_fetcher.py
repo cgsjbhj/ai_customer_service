@@ -67,6 +67,9 @@ def _make_msg(
         msg["text"] = {"content": "hello"}
     elif msgtype == "image":
         msg["image"] = {"sdkfileid": "sfid-1"}
+    else:
+        # 非 text/image 类型需要有子对象数据，否则 extract_content 序列化时为空
+        msg[msgtype] = {"_type": msgtype}
     return msg
 
 
@@ -210,12 +213,16 @@ class TestGroupByDateFiltering:
         assert msgs[0]["room_name"] == ""
         assert msgs[0]["sender_type"] == 4
 
-    def test_disallowed_msgtype_is_dropped(self) -> None:
-        """msgtype 非允许类型（非 text/image）时消息被丢弃"""
+    def test_unknown_msgtype_is_kept(self) -> None:
+        """未知 msgtype 消息保留，content 为子对象 JSON 序列化字符串"""
         fetcher = _make_fetcher()
         result = fetcher._group_by_date([_make_msg(from_user=_TARGET_USERID, msgtype="emoji")])
 
-        assert result == {}
+        msgs: List[Dict[str, Any]] = next(iter(result.values()))
+        assert len(msgs) == 1
+        assert msgs[0]["msgtype"] == "emoji"
+        assert msgs[0]["content"] == '{"_type": "emoji"}'
+        assert msgs[0]["sender_type"] == 1
 
     def test_single_chat_message_with_empty_roomid_is_dropped(self) -> None:
         """单聊消息（roomid 为空字符串）不进入结果：_format 必填校验排除"""

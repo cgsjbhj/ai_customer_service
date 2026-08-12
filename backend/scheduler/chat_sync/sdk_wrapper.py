@@ -9,7 +9,7 @@
 
 import ctypes
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from scheduler.chat_sync._preload import PRELOADED_LIB, PRELOADED_LIB_PATH
 from utils.logger_setup import logger
@@ -204,7 +204,7 @@ class SDKManager:
 
     # ── 核心方法 ──────────────────────────────────────
 
-    def get_chat_data(self, seq: int, limit: int = 500) -> Dict[str, Any]:
+    def get_chat_data(self, seq: int, limit: int = 500) -> Union[Dict[str, Any], bool]:
         """
         按 seq 增量拉取会话记录
 
@@ -241,12 +241,16 @@ class SDKManager:
                 raise RuntimeError(f"GetChatData 返回错误码: {ret}")
 
             content = self._GetContentFromSlice(chat_datas)
-            logger.info(f"GetChatData 返回内容长度: {content}")
+            logger.info(f"GetChatData 返回内容长度: {len(content)}")
             if content is None:
                 return {"seq": seq, "chatdata": []}
 
             # 信封层防御性一致：与 decrypt_data 同样放宽控制字符（见 decrypt_data 注释）
-            return json.loads(content.decode("utf-8"), strict=False)
+            data = json.loads(content.decode("utf-8"), strict=False)
+            if data.get("errcode") == 301042:
+                logger.error(f"IP不在白名单中,msg={data.get('errmsg')}")
+                return False
+            return data
         except Exception as e:
             logger.exception(f"GetChatData 调用失败: {e}")
             raise e

@@ -105,7 +105,7 @@ class ChatFetcher:
             batch_no += 1
             logger.info(f"批次 {batch_no}: seq={seq}")
 
-            raw_data = self._fetch_raw(seq)
+            raw_data, resp_seq = self._fetch_raw(seq)
             if not raw_data:
                 break
 
@@ -122,14 +122,15 @@ class ChatFetcher:
                 if isinstance(item_seq, int) and item_seq > new_seq:
                     new_seq = item_seq
 
-            # 检查是否有更多数据
+            # 检查是否有更多数据（本批返回满时 SDK 可能还有后续页）
             has_more = len(raw_data) >= self._batch_size
 
-            # 本批处理完成，更新 seq 并等待
-            if new_seq > seq:
+            # seq 前进优先级：SDK 响应 seq > max(item.seq) > 保持不变（无新数据）
+            if isinstance(resp_seq, int) and resp_seq > seq:
+                seq = resp_seq
+            elif new_seq > seq:
                 seq = new_seq
             else:
-                # seq 未前进说明无新数据
                 has_more = False
 
             if has_more and self._batch_interval > 0:
@@ -154,22 +155,25 @@ class ChatFetcher:
 
     # ── 拉取 ──────────────────────────────────────────
 
-    def _fetch_raw(self, seq: int) -> List[Dict[str, Any]]:
+    def _fetch_raw(self, seq: int) -> Tuple[List[Dict[str, Any]], int]:
         """
-        调用 SDKManager.GetChatData 拉取一批原始消息
+        调用 SDKManager.GetChatData 拉取一批原始消息。
 
         :param seq: 起始 seq
-        :return: 原始消息列表
-        :rtype: List[Dict[str, Any]]
+        :return: (chatdata 列表, SDK 响应中的 seq 字段)
+        :rtype: Tuple[List[Dict[str, Any]], int]
         """
         try:
             logger.info(f"拉取消息: seq={seq}, limit={self._batch_size}")
             raw_result = self._sdk.get_chat_data(seq=seq, limit=self._batch_size)
+            if raw_result is False:
+                return [], seq
             logger.info(f"拉取完成: seq={seq}")
         except Exception:
             logger.exception(f"拉取消息失败: seq={seq}")
-            return []
-        return raw_result.get("chatdata", [])
+            return [], seq
+        resp_seq: int = raw_result.get("seq", seq)
+        return raw_result.get("chatdata", []), resp_seq
 
     # ── 群验证 ─────────────────────────────────────────
 
@@ -436,7 +440,6 @@ class ChatFetcher:
         """
         将消息按日期分组，并过滤：
         - 所有群聊（roomid 非空，单聊由 _format 必填校验排除）
-        - 仅保留 text/image 消息类型
         - 若指定日期，仅保留目标日期的消息
 
         同时根据 sender_map 改写消息体：
@@ -455,19 +458,12 @@ class ChatFetcher:
         """
         grouped: Dict[date, List[Dict[str, Any]]] = defaultdict(list)
         discard = {
-            "invalid_msgtype": 0,
             "parse_fail": 0,
             "not_in_target": 0,
         }
 
         for msg in msgs:
             roomid = msg.get("roomid", "")
-
-            msgtype = msg.get("msgtype", "")
-            if msgtype not in MessageDecryptor.ALLOWED_MSGTYPES:
-                discard["invalid_msgtype"] += 1
-                logger.debug(f"丢弃消息: roomid={roomid}, msgtype={msgtype} 不允许")
-                continue
 
             # 按 msgtime 转日历日期（企微返回的 msgtime 是毫秒级时间戳）
             msgtime = msg.get("msgtime", 0)

@@ -312,3 +312,23 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
         record = result.scalar_one_or_none()
         logger.debug(f"get_by_date: collect_date={collect_date}, exists={record is not None}")
         return record
+
+    async def get_seq_before_date(self, before_date: date) -> int:
+        """
+        查询 before_date 之前最近的成功采集记录的 last_seq，用于回填空缺日期时的起始 seq。
+
+        若 before_date 之前无任何成功采集记录，返回 0（从头拉取）。
+
+        :param before_date: 目标日期（不含该日）
+        :type before_date: date
+        :return: 最近的成功采集记录的 last_seq；无记录返回 0
+        :rtype: int
+        """
+        stmt = select(func.max(CollectionTracker.last_seq)).where(
+            CollectionTracker.collect_date < before_date,
+            CollectionTracker.status == "success",
+            CollectionTracker.is_deleted == 0,
+        )
+        result = await self.db.execute(stmt)
+        max_seq = result.scalar()
+        return max_seq if max_seq is not None else 0

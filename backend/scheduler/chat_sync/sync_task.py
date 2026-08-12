@@ -160,6 +160,8 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
         persister = ChatPersister(session_factory)
 
         # ── 2. 查询 last_seq 和缺失日期（短 session，用完即还） ──
+        # 注意：企微 SDK 的 GetChatData 只支持向前拉取，不支持往低 seq 回退游标。
+        # 因此始终用全局 max(last_seq) 作为起始 seq，缺失日期的消息无法通过 seq 回退恢复。
         today = date.today()
         async with session_factory() as s:
             tracker_repo = CollectionTrackerRepository(s)

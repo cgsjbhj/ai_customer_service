@@ -112,10 +112,7 @@ class ChatPersister:
 
                 date_counts[collect_date] = day_total
                 logger.info(
-                    "持久化完成: date=%s, groups=%d, total_msgs=%d",
-                    collect_date,
-                    len(grouped_by_room),
-                    day_total,
+                    f"持久化完成: date={collect_date}, groups={len(grouped_by_room)}, total_msgs={day_total}"
                 )
 
             await s.commit()

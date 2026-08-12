@@ -9,6 +9,7 @@
 #        调用 SDKManager.DecryptData 解密为明文 JSON，
 #        再按 msgtype/roomid 过滤筛选
 
+import json
 from typing import Any, Dict, List, Optional
 
 from scheduler.chat_sync.crypto import RSADecryptor
@@ -23,12 +24,11 @@ class MessageDecryptor:
     职责：
     1. 将 SDKManager 拉取的原始数据逐一调 DecryptData 解密
     2. 明文 JSON 解析 + 基础验证
-    3. 按 msgtype 过滤（仅保留 text/image）
-    4. maiyun 所在群的过滤（由上层 fetcher 注入已知群集合）
+    3. maiyun 所在群的过滤（由上层 fetcher 注入已知群集合）
     """
 
-    # 保留的消息类型
-    ALLOWED_MSGTYPES = {"text", "image"}
+    # 支持的全部消息类型
+    ALLOWED_MSGTYPES = {"text", "image", "voice", "video", "file", "link", "weapp"}
 
     def __init__(self, sdk: SDKManager, rsa_decryptor: RSADecryptor) -> None:
         """
@@ -120,31 +120,48 @@ class MessageDecryptor:
 
     # ── 提取非文本字段 ─────────────────────────────────
 
+    # 非文本消息类型的占位文本
+    _CONTENT_PLACEHOLDER: Dict[str, str] = {
+        "image": "【图片】",
+        "voice": "【语音】",
+        "video": "【视频】",
+        "file": "【文件】",
+        "link": "【链接】",
+        "weapp": "【小程序】",
+    }
+
     @staticmethod
     def extract_content(msg: Dict[str, Any]) -> Optional[str]:
         """
-        从消息中提取文本内容或图片描述/URL
+        从消息中提取文本内容或媒体类型占位文本。
+        未知消息类型将其 msgtype 子对象序列化为 JSON 字符串，保留原始内容。
 
         :param msg: 解密后的消息字典
-        :return: 文本内容；图片消息返回 "【图片】" 占位；其他类型返回 None
+        :return: 文本内容；非文本类型返回对应占位文本；未知类型返回 JSON 字符串；无数据返回 None
         :rtype: Optional[str]
         """
         msgtype: str = msg.get("msgtype", "")
         msg_data = msg.get(msgtype, {})
 
         if msgtype == "text":
-            text_content: Optional[str] = msg_data.get("content")
-            return text_content
+            return msg_data.get("content")
 
-        if msgtype == "image":
-            return "【图片】"
+        placeholder = MessageDecryptor._CONTENT_PLACEHOLDER.get(msgtype)
+        if placeholder is not None:
+            return placeholder
 
+        # 未知消息类型：将子对象序列化为 JSON 保留原始内容
+        if msg_data and isinstance(msg_data, dict):
+            try:
+                return json.dumps(msg_data, ensure_ascii=False)
+            except (TypeError, ValueError):
+                return str(msg_data)
         return None
 
     @staticmethod
     def extract_sdkfileid(msg: Dict[str, Any]) -> Optional[str]:
         """
-        提取 sdkfileid（图片/音视频/文件消息）
+        提取 sdkfileid（图片/语音/视频/文件消息）。
 
         :param msg: 解密后的消息字典
         :return: sdkfileid 字符串，不含则返回 None
@@ -153,7 +170,7 @@ class MessageDecryptor:
         msgtype: str = msg.get("msgtype", "")
         msg_data = msg.get(msgtype, {})
 
-        if msgtype == "image":
+        if msgtype in ("image", "voice", "video", "file"):
             return msg_data.get("sdkfileid")
 
         return None
@@ -192,7 +209,7 @@ class MessageDecryptor:
         1. 解密每条 raw_item
         2. 过滤非群聊消息
         3. 过滤不在 known_roomids 中的群
-        4. 过滤非 text/image 消息类型
+        4. 按 ALLOWED_MSGTYPES 过滤不支持的消息类型
         5. 格式化为统一结构
 
         :param raw_items: C-SDK 原始消息列表

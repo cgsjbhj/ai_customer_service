@@ -21,7 +21,13 @@ from app.repositories.user import UserRepository
 from app.services.token_service import TokenService
 from app.utils.security import decode_access_token
 
-__all__ = ["get_db", "get_current_user", "get_current_user_optional", "require_admin", "get_redis_client_dep"]
+__all__ = [
+    "get_db",
+    "get_current_user",
+    "get_current_user_optional",
+    "require_admin",
+    "get_redis_client_dep",
+]
 
 
 async def get_redis_client_dep() -> RedisClient:

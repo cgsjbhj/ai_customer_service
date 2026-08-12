@@ -82,7 +82,9 @@ async def test_list_all_by_date_empty_result(db_session: AsyncSession) -> None:
     assert rows == []
 
 
-async def test_list_all_by_date_different_dates_isolated(db_session: AsyncSession) -> None:
+async def test_list_all_by_date_different_dates_isolated(
+    db_session: AsyncSession,
+) -> None:
     """
     不同采集日期的记录互不串：查 8 月 1 日只返回 8 月 1 日的行。
     :param db_session: 测试数据库会话

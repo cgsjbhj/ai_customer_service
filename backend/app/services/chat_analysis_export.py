@@ -97,7 +97,10 @@ def build_timeout_xlsx(events: List[Any]) -> bytes:
 
 
 async def export_timeout_conversations(
-    db: AsyncSession, report_date_str: str, time_slot: str, bucket_filter: Optional[List[str]] = None
+    db: AsyncSession,
+    report_date_str: str,
+    time_slot: str,
+    bucket_filter: Optional[List[str]] = None,
 ) -> Tuple[str, str]:
     """
     导出某日某时段全部超时会话为 xlsx，返回 (filename, content_base64)。

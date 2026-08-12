@@ -12,7 +12,12 @@ import pytest
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
-from scheduler.scheduler import _create_store, build_scheduler, load_task_modules, register_tasks
+from scheduler.scheduler import (
+    _create_store,
+    build_scheduler,
+    load_task_modules,
+    register_tasks,
+)
 
 # 任务模块不再经 scheduler/__init__.py 自动加载，测试需显式触发 @task 注册
 load_task_modules()
@@ -114,7 +119,8 @@ class TestRegisterTasks:
 
     def test_add_task_uses_serializable_fn(self) -> None:
         """register_tasks 传给 add_task 的 fn 必须是 run_task + args=(spec,)(可被 asyncz RedisStore 序列化),
-        不能用 functools.partial(partial 无法解析 textual reference, scheduler.start 时序列化崩溃)。"""
+        不能用 functools.partial(partial 无法解析 textual reference, scheduler.start 时序列化崩溃)。
+        """
         from functools import partial
 
         from scheduler.registry import all_tasks
@@ -165,8 +171,14 @@ class TestRegistry:
             "minute": "0",
             "mistrigger_grace_time": 3600,  # daily_chat_sync 单独放宽 misfire 宽限至 1 小时(覆盖全局 300s)
         }
-        assert spec_map["daily_chat_summary"].trigger_args == {"hour": "3", "minute": "0"}
-        assert spec_map["daily_chat_analysis_report"].trigger_args == {"hour": "3", "minute": "0"}
+        assert spec_map["daily_chat_summary"].trigger_args == {
+            "hour": "3",
+            "minute": "0",
+        }
+        assert spec_map["daily_chat_analysis_report"].trigger_args == {
+            "hour": "3",
+            "minute": "0",
+        }
 
     def test_decorator_returns_original_func(self) -> None:
         """@task 装饰器返回原函数，仍可直接调用"""

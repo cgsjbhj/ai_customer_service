@@ -92,8 +92,14 @@ class TestCleanupIfZero:
         client = _make_lock_client()
 
         with (
-            patch("app.services.file_record_service.get_cos_uploader", return_value=uploader),
-            patch("app.services.file_record_service.get_redis_client", AsyncMock(return_value=client)),
+            patch(
+                "app.services.file_record_service.get_cos_uploader",
+                return_value=uploader,
+            ),
+            patch(
+                "app.services.file_record_service.get_redis_client",
+                AsyncMock(return_value=client),
+            ),
         ):
             result = await cleanup_if_zero(db_session, record.id)
 
@@ -119,9 +125,18 @@ class TestCleanupIfZero:
         client = _make_lock_client()
 
         with (
-            patch("app.services.file_record_service.FileRecordRepository", return_value=repo_mock),
-            patch("app.services.file_record_service.get_cos_uploader", return_value=uploader),
-            patch("app.services.file_record_service.get_redis_client", AsyncMock(return_value=client)),
+            patch(
+                "app.services.file_record_service.FileRecordRepository",
+                return_value=repo_mock,
+            ),
+            patch(
+                "app.services.file_record_service.get_cos_uploader",
+                return_value=uploader,
+            ),
+            patch(
+                "app.services.file_record_service.get_redis_client",
+                AsyncMock(return_value=client),
+            ),
         ):
             result = await cleanup_if_zero(db_session, record.id)
 
@@ -138,15 +153,23 @@ class TestCleanupIfZero:
         uploader = MagicMock()
         uploader.delete_object = AsyncMock(
             side_effect=CosServiceError(
-                method="DELETE", message="<Error><Code>Internal</Code></Error>", status_code=500
+                method="DELETE",
+                message="<Error><Code>Internal</Code></Error>",
+                status_code=500,
             )
         )
         client = _make_lock_client()
 
         with (
             patch("app.services.file_record_service.logger") as mock_logger,
-            patch("app.services.file_record_service.get_cos_uploader", return_value=uploader),
-            patch("app.services.file_record_service.get_redis_client", AsyncMock(return_value=client)),
+            patch(
+                "app.services.file_record_service.get_cos_uploader",
+                return_value=uploader,
+            ),
+            patch(
+                "app.services.file_record_service.get_redis_client",
+                AsyncMock(return_value=client),
+            ),
         ):
             result = await cleanup_if_zero(db_session, record.id)
 
@@ -164,7 +187,10 @@ class TestCleanupIfZero:
 
         with (
             patch("app.services.file_record_service.get_cos_uploader") as mock_get_uploader,
-            patch("app.services.file_record_service.get_redis_client", AsyncMock(return_value=client)),
+            patch(
+                "app.services.file_record_service.get_redis_client",
+                AsyncMock(return_value=client),
+            ),
         ):
             result = await cleanup_if_zero(db_session, record.id)
 

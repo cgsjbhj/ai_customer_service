@@ -42,7 +42,11 @@ from app.core.database import AsyncSessionLocal
 from app.models.chat_record import ChatRecordDay
 from app.models.file_record import FileRecord
 from app.repositories.file_record_repository import FileRecordRepository
-from app.services.chat_image_service import ChatImageMeta, register_file_record, resolve_image_meta
+from app.services.chat_image_service import (
+    ChatImageMeta,
+    register_file_record,
+    resolve_image_meta,
+)
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from utils.logger_setup import logger
 

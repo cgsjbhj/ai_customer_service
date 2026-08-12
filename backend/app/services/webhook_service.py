@@ -103,7 +103,10 @@ class WebhookService:
             return None
 
         if request.pic:
-            request_data = {"content": request.content, "senderName": request.senderName}
+            request_data = {
+                "content": request.content,
+                "senderName": request.senderName,
+            }
             await redis_client.set(key, json.dumps(request_data, ensure_ascii=False), ex=_IMAGE_CACHE_TTL)
             logger.info("webhook 图片第一阶段缓存: message_id={}".format(request.messageId))
 

@@ -185,8 +185,18 @@ class TestResolveSenders:
         mock_api.get_group_detail.return_value = {
             "name": "测试群",
             "member_list": [
-                {"userid": "user_x", "type": 2, "join_time": 1_700_000_000, "name": "用户X"},
-                {"userid": "user_y", "type": 2, "join_time": 1_700_000_000, "name": "用户Y"},
+                {
+                    "userid": "user_x",
+                    "type": 2,
+                    "join_time": 1_700_000_000,
+                    "name": "用户X",
+                },
+                {
+                    "userid": "user_y",
+                    "type": 2,
+                    "join_time": 1_700_000_000,
+                    "name": "用户Y",
+                },
             ],
         }
         user_x = MagicMock()
@@ -263,7 +273,12 @@ class TestResolveSenders:
         mock_api.get_group_detail.return_value = {
             "name": "测试群",
             "member_list": [
-                {"userid": _TARGET_USERID, "type": 1, "join_time": 1_700_000_000, "name": "机器人"},
+                {
+                    "userid": _TARGET_USERID,
+                    "type": 1,
+                    "join_time": 1_700_000_000,
+                    "name": "机器人",
+                },
             ],
         }
         robot_mock = MagicMock()
@@ -300,7 +315,12 @@ class TestResolveSenders:
         mock_api.get_group_detail.return_value = {
             "name": "测试群",
             "member_list": [
-                {"userid": "new_user", "type": 2, "join_time": 1_700_000_000, "name": "新用户"},
+                {
+                    "userid": "new_user",
+                    "type": 2,
+                    "join_time": 1_700_000_000,
+                    "name": "新用户",
+                },
             ],
         }
         new_user_mock = MagicMock()

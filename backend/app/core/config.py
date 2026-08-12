@@ -97,7 +97,11 @@ class Settings(BaseSettings):
         "哦",
     ]
     # 特殊分组（值班群）识别：群名以任一前缀开头即为值班群，无固定负责人，由多人共同值守
-    CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES: List[str] = ["【央厨】", "【新架构】", "【轻巧】"]
+    CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES: List[str] = [
+        "【央厨】",
+        "【新架构】",
+        "【轻巧】",
+    ]
     # 值班群共享负责人 wx_user_id 列表（与该群已绑定负责人取并集作为有效回复人集合）
     CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS: List[str] = [
         "zhibanjingli",
@@ -168,7 +172,13 @@ class Settings(BaseSettings):
 
     # ---- Webhook 匿名接入 ----
     # 有机云IP白名单
-    WEBHOOK_IP_WHITELIST: List[str] = ["47.113.123.70", "120.78.7.228", "120.77.149.40", "47.113.120.80", "127.0.0.1"]
+    WEBHOOK_IP_WHITELIST: List[str] = [
+        "47.113.123.70",
+        "120.78.7.228",
+        "120.77.149.40",
+        "47.113.120.80",
+        "127.0.0.1",
+    ]
     WEBHOOK_ROBOT_CONFIG: Dict[str, Dict[str, Any]] = {
         "104fd5f78ed243f38abd286dd56b8320": {
             "agent_id": "customer_service",

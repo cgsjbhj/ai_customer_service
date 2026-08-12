@@ -27,7 +27,11 @@ from app.schemas.common import ApiResponse, success
 from app.schemas.user import UserPublic
 from app.services import auth_service, password_service
 from app.services.token_service import TokenService
-from app.utils.security import create_access_token, create_refresh_token, decode_refresh_token
+from app.utils.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_refresh_token,
+)
 from utils.logger_setup import logger
 
 router = APIRouter(tags=["auth"])

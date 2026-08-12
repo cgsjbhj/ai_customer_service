@@ -52,17 +52,17 @@ class MessageDecryptor:
         encrypt_chat_msg: str = raw_item.get("encrypt_chat_msg", "")
 
         if not encrypt_random_key or not encrypt_chat_msg:
-            logger.debug("跳过空数据: seq=%s", raw_item.get("seq"))
+            logger.debug(f"跳过空数据: seq={raw_item.get('seq')}")
             return None
 
         try:
             # 先 RSA 解密 encrypt_random_key → encrypt_key
             encrypt_key = self._rsa.decrypt(encrypt_random_key)
         except ValueError as exc:
-            logger.warning("RSA 解密失败 (%s)，跳过: msgid=%s", exc, raw_item.get("msgid"))
+            logger.warning(f"RSA 解密失败 ({exc})，跳过: msgid={raw_item.get('msgid')}")
             return None
         except RuntimeError as exc:
-            logger.error("RSA 解密器未初始化 (%s)，跳过: msgid=%s", exc, raw_item.get("msgid"))
+            logger.error(f"RSA 解密器未初始化 ({exc})，跳过: msgid={raw_item.get('msgid')}")
             return None
 
         try:
@@ -71,11 +71,11 @@ class MessageDecryptor:
                 encrypt_chat_msg=encrypt_chat_msg,
             )
         except Exception:
-            logger.exception("DecryptData 失败: msgid=%s", raw_item.get("msgid"))
+            logger.exception(f"DecryptData 失败: msgid={raw_item.get('msgid')}")
             return None
 
         if not decrypted:
-            logger.warning("DecryptData 返回空: msgid=%s", raw_item.get("msgid"))
+            logger.warning(f"DecryptData 返回空: msgid={raw_item.get('msgid')}")
             return None
 
         # decrypt_data 已返回解析好的 dict，直接使用
@@ -237,7 +237,7 @@ class MessageDecryptor:
         msgtype = msg.get("msgtype")
 
         if not msgid or not roomid or not msgtime:
-            logger.debug("消息缺少必要字段: msgid=%s, roomid=%s", msgid, roomid)
+            logger.debug(f"消息缺少必要字段: msgid={msgid}, roomid={roomid}")
             return None
 
         image_meta: Dict[str, Any] = MessageDecryptor.extract_image_meta(msg)

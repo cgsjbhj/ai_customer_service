@@ -245,7 +245,8 @@ class SDKManager:
             if content is None:
                 return {"seq": seq, "chatdata": []}
 
-            return json.loads(content.decode("utf-8"))
+            # 信封层防御性一致：与 decrypt_data 同样放宽控制字符（见 decrypt_data 注释）
+            return json.loads(content.decode("utf-8"), strict=False)
         except Exception as e:
             logger.exception(f"GetChatData 调用失败: {e}")
             raise e
@@ -283,7 +284,9 @@ class SDKManager:
             if content is None:
                 return {}
 
-            return json.loads(content.decode("utf-8"))
+            # C-SDK 明文 JSON 未按 RFC 8259 转义字符串内控制字符（裸 \n/\t），
+            # strict=False 放行此类字节；结构损坏仍会抛 JSONDecodeError
+            return json.loads(content.decode("utf-8"), strict=False)
         finally:
             self._FreeSlice(msg)
 

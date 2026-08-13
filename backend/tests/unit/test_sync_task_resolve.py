@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from app.models.collection_tracker import CollectionTracker
 from app.services.chat_image_service import ChatImageMeta
 from scheduler.chat_sync.persister import ChatPersister
-from scheduler.chat_sync.sync_task import _build_target_dates_async, _resolve_image_metas
+from scheduler.chat_sync.sync_task import _resolve_image_metas
 
 
 def _img(msgid: str, md5: str) -> Dict[str, Any]:
@@ -92,42 +92,6 @@ class TestResolveImageMetas:
         repo_mock.find_existing_by_md5s.assert_awaited_once_with([])
         mock_resolve.assert_not_awaited()
         assert image_metas == {}
-
-
-class TestBuildTargetDatesAsync:
-    """_build_target_dates_async 覆盖 — 含启动当天、前一天、缺失日期，去重降序"""
-
-    async def test_includes_today_yesterday_and_missing(self) -> None:
-        """
-        目标日期含启动当天、前一天、缺失日期，去重后降序排序。
-        """
-        today = date(2026, 8, 12)
-        # 假设补拉窗口内有缺失日期 8-9
-        tracker_repo = MagicMock()
-        tracker_repo.get_missing_dates = AsyncMock(return_value=[date(2026, 8, 9)])
-
-        targets = await _build_target_dates_async(today, tracker_repo)
-
-        # 含当天、前一天、缺失
-        assert date(2026, 8, 12) in targets  # today
-        assert date(2026, 8, 11) in targets  # yesterday
-        assert date(2026, 8, 9) in targets  # missing
-        # 降序
-        assert targets == sorted(targets, reverse=True)
-        # 去重（无重复）
-        assert len(targets) == len(set(targets))
-
-    async def test_no_missing_dates_still_has_today_and_yesterday(self) -> None:
-        """
-        无缺失日期时，目标日期仍含当天和前一天。
-        """
-        today = date(2026, 8, 12)
-        tracker_repo = MagicMock()
-        tracker_repo.get_missing_dates = AsyncMock(return_value=[])
-
-        targets = await _build_target_dates_async(today, tracker_repo)
-
-        assert targets == [date(2026, 8, 12), date(2026, 8, 11)]
 
 
 class TestPersistByDateStatus:

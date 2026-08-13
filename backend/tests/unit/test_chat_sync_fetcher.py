@@ -431,3 +431,102 @@ class TestGroupByDateTimezone:
         result = fetcher._group_by_date([msg], sender_map=None)
 
         assert date(2026, 8, 12) in result
+
+
+class TestFetchDayGenerator:
+    """fetch_day — async generator 逐批 yield 行为（每批 SDK 消息立即 yield，不在内存累积）"""
+
+    @staticmethod
+    def _make_fetch_fetcher(
+        sdk: Optional[MagicMock] = None,
+        decryptor: Optional[MagicMock] = None,
+        api: Optional[AsyncMock] = None,
+        batch_size: int = 500,
+    ) -> ChatFetcher:
+        """构造 fetch_day 测试用 fetcher：注入 SDK/decryptor/api，禁用限频 sleep，清空群缓存"""
+        fetcher = _make_fetcher(api=api)
+        fetcher._sdk = sdk if sdk is not None else MagicMock()
+        fetcher._decryptor = decryptor if decryptor is not None else MagicMock()
+        fetcher._batch_size = batch_size
+        fetcher._batch_interval = 0  # 禁用限频 sleep，加速测试
+        fetcher._known_roomids = set()
+        fetcher._room_name_map = {}
+        fetcher._room_detail_cache = {}
+        return fetcher
+
+    async def test_single_batch_yields_once(self) -> None:
+        """单批 SDK 拉取（< batch_size）解密后 yield 一次，seq 前进为响应 seq"""
+        api = AsyncMock()
+        api.get_group_detail.return_value = {"name": _ROOM_NAME, "member_list": []}
+        sdk = MagicMock()
+        sdk.get_chat_data.return_value = {"seq": 2, "chatdata": [{"seq": 1}, {"seq": 2}]}
+        decryptor = MagicMock()
+        decryptor.decrypt_raw_item.side_effect = [
+            _make_msg(from_user=_TARGET_USERID),
+            _make_msg(from_user="customer_a"),
+        ]
+        fetcher = self._make_fetch_fetcher(sdk=sdk, decryptor=decryptor, api=api, batch_size=500)
+
+        seqs: List[int] = []
+        async for _batch_msgs, batch_seq in fetcher.fetch_day(last_seq=0):
+            seqs.append(batch_seq)
+
+        assert seqs == [2]
+
+    async def test_multi_batch_yields_multiple_times(self) -> None:
+        """batch_size=2 时两个 SDK 批次分别 yield，seq 逐批前进"""
+        api = AsyncMock()
+        api.get_group_detail.return_value = {"name": _ROOM_NAME, "member_list": []}
+        sdk = MagicMock()
+        sdk.get_chat_data.side_effect = [
+            {"seq": 2, "chatdata": [{"seq": 1}, {"seq": 2}]},
+            {"seq": 3, "chatdata": [{"seq": 3}]},
+        ]
+        decryptor = MagicMock()
+        decryptor.decrypt_raw_item.side_effect = [
+            _make_msg(from_user=_TARGET_USERID),
+            _make_msg(from_user="customer_a"),
+            _make_msg(from_user="customer_b"),
+        ]
+        fetcher = self._make_fetch_fetcher(sdk=sdk, decryptor=decryptor, api=api, batch_size=2)
+
+        seqs: List[int] = []
+        async for _batch_msgs, batch_seq in fetcher.fetch_day(last_seq=0):
+            seqs.append(batch_seq)
+
+        assert seqs == [2, 3]
+
+    async def test_no_new_message_yields_nothing(self) -> None:
+        """无新消息（chatdata 为空）不 yield，generator 自然结束"""
+        sdk = MagicMock()
+        sdk.get_chat_data.return_value = {"seq": 0, "chatdata": []}
+        fetcher = self._make_fetch_fetcher(sdk=sdk, batch_size=500)
+
+        seqs: List[int] = []
+        async for _batch_msgs, batch_seq in fetcher.fetch_day(last_seq=0):
+            seqs.append(batch_seq)
+
+        assert seqs == []
+
+    async def test_room_detail_cache_reused_across_batches(self) -> None:
+        """同一 roomid 跨批出现时 get_group_detail 只调一次（缓存跨批复用）"""
+        api = AsyncMock()
+        api.get_group_detail.return_value = {"name": _ROOM_NAME, "member_list": []}
+        sdk = MagicMock()
+        sdk.get_chat_data.side_effect = [
+            {"seq": 2, "chatdata": [{"seq": 1}, {"seq": 2}]},
+            {"seq": 3, "chatdata": [{"seq": 3}]},
+        ]
+        decryptor = MagicMock()
+        decryptor.decrypt_raw_item.side_effect = [
+            _make_msg(from_user=_TARGET_USERID, roomid="wr_shared"),
+            _make_msg(from_user="customer_a", roomid="wr_shared"),
+            _make_msg(from_user="customer_b", roomid="wr_shared"),
+        ]
+        fetcher = self._make_fetch_fetcher(sdk=sdk, decryptor=decryptor, api=api, batch_size=2)
+
+        async for _batch_msgs, _batch_seq in fetcher.fetch_day(last_seq=0):
+            pass
+
+        assert api.get_group_detail.call_count == 1
+        api.get_group_detail.assert_called_once_with(chat_id="wr_shared", need_name=1)

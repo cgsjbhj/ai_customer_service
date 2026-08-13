@@ -4,9 +4,9 @@
 # @File: test_chat_record_repository.py
 # @Author: 金松
 # @Date: 2026/8/10
-# @Desc: 单测 — 全量查询/排序/跨日期隔离/upsert msgid 去重合并/mark_collected 增量累计/partial 视为缺失
+# @Desc: 单测 — 全量查询/排序/跨日期隔离/upsert msgid 去重合并/mark_collected 增量累计
 
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Dict, List
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -268,51 +268,3 @@ async def test_mark_collected_seq_takes_max_when_new_lower(db_session: AsyncSess
 
     assert record.last_seq == 3000
     assert record.message_count == 15
-
-
-# ── get_missing_dates 视 partial 为缺失 ───────────────
-
-
-async def test_get_missing_dates_treats_partial_as_missing(db_session: AsyncSession) -> None:
-    """
-    补拉窗口内 partial 状态日期视为缺失，纳入补拉。
-    :param db_session: 测试数据库会话
-    :type db_session: AsyncSession
-    :return: None
-    :rtype: None
-    """
-    repo = CollectionTrackerRepository(db_session)
-    today = date(2026, 8, 14)
-    # 窗口 [today-5, today-2] = [8-9, 8-12]
-    # 8-10 成功，8-11 partial，8-12 无记录
-    await repo.mark_collected(date(2026, 8, 10), count=5, last_seq=100, status=CollectionTracker.STATUS_SUCCESS)
-    await repo.mark_collected(date(2026, 8, 11), count=3, last_seq=200, status=CollectionTracker.STATUS_PARTIAL)
-
-    missing = await repo.get_missing_dates(today)
-
-    # 8-9 无记录、8-11 partial、8-12 无记录 → 缺失；8-10 success 不缺
-    assert date(2026, 8, 9) in missing
-    assert date(2026, 8, 11) in missing
-    assert date(2026, 8, 12) in missing
-    assert date(2026, 8, 10) not in missing
-
-
-async def test_get_missing_dates_all_success_returns_empty(db_session: AsyncSession) -> None:
-    """
-    补拉窗口内全部 success 时返回空列表。
-    :param db_session: 测试数据库会话
-    :type db_session: AsyncSession
-    :return: None
-    :rtype: None
-    """
-    repo = CollectionTrackerRepository(db_session)
-    today = date(2026, 8, 14)
-    # 窗口 [today-5, today-2] = [8-9, 8-12]，全部 success
-    cursor = today - timedelta(days=5)
-    while cursor <= today - timedelta(days=2):
-        await repo.mark_collected(cursor, count=1, last_seq=1, status=CollectionTracker.STATUS_SUCCESS)
-        cursor += timedelta(days=1)
-
-    missing = await repo.get_missing_dates(today)
-
-    assert missing == []

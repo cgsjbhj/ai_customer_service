@@ -16,6 +16,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import DELETE_ILLEGAL_XML_CHARS
 from app.models.chat_record import ChatRecordDay
 from app.repositories.chat_record import ChatRecordRepository
 
@@ -38,6 +39,18 @@ _COLUMN_WIDTHS = [8, 24, 14, 18, 12, 50, 20]
 
 # 发送人类型枚举（与 chat_analysis_pairing.SENDER_TYPE_* 对齐）
 _SENDER_TYPE_LABELS = {1: "机器人", 2: "员工", 3: "客户"}
+
+
+def _sanitize_excel(value: str) -> str:
+    """
+    删除字符串中的非法 XML 控制字符（保留制表符、换行符、回车符），避免 openpyxl 写 xlsx 时抛 IllegalCharacterError。
+
+    :param value: 待写入 Excel 单元格的字符串
+    :type value: str
+    :return: 剔除非法控制字符后的字符串
+    :rtype: str
+    """
+    return value.translate(DELETE_ILLEGAL_XML_CHARS)
 
 
 def _format_msgtime(ms: object) -> str:
@@ -126,17 +139,17 @@ def build_chat_record_xlsx(rows: List[ChatRecordDay]) -> bytes:
         collect_date = record.collect_date.isoformat()
         for message in record.messages_json or []:
             seq += 1
-            sheet.append(
-                [
-                    seq,
-                    room_name,
-                    collect_date,
-                    _format_sender_name(message),
-                    _format_sender_type(message.get("sender_type")),
-                    _format_content(message),
-                    _format_msgtime(message.get("msgtime")),
-                ]
-            )
+            row = [
+                seq,
+                room_name,
+                collect_date,
+                _format_sender_name(message),
+                _format_sender_type(message.get("sender_type")),
+                _format_content(message),
+                _format_msgtime(message.get("msgtime")),
+            ]
+            # 写入前统一剔除字符串中的非法 XML 控制字符（如 \x0b 垂直制表符），避免 openpyxl 抛 IllegalCharacterError
+            sheet.append([_sanitize_excel(v) if isinstance(v, str) else v for v in row])
 
     # 列宽
     for idx, width in enumerate(_COLUMN_WIDTHS, 1):

@@ -7,7 +7,7 @@
 # @Desc: 群聊记录 Repository — 封装 ChatRecordDay 和 CollectionTracker 的数据访问
 #        scheduler 独立进程使用 AsyncSessionLocal 直接建 session，不经过 get_db
 
-from datetime import date, timedelta
+from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete as sa_delete
@@ -273,37 +273,6 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
         max_seq = result.scalar()
         return max_seq if max_seq is not None else 0
 
-    async def get_missing_dates(self, today: date) -> List[date]:
-        """
-        查询 (today-5) 到 (today-2) 之间尚未完整采集的日期
-
-        判定标准为 status == success（完整采完）；partial（当天仅采到部分）
-        及任何非 success 记录均视为缺失，纳入补拉目标。
-
-        :param today: 今天的日期
-        :type today: date
-        :return: 缺失的日期列表
-        :rtype: List[date]
-        """
-        start = today - timedelta(days=5)
-        end = today - timedelta(days=2)
-
-        stmt = select(CollectionTracker.collect_date).where(
-            CollectionTracker.collect_date.between(start, end),
-            CollectionTracker.status == CollectionTracker.STATUS_SUCCESS,
-        )
-        result = await self.db.execute(stmt)
-        collected = {row[0] for row in result.all()}
-
-        missing: List[date] = []
-        cursor = start
-        while cursor <= end:
-            if cursor not in collected:
-                missing.append(cursor)
-            cursor += timedelta(days=1)
-
-        return missing
-
     async def mark_collected(
         self,
         collect_date: date,
@@ -360,23 +329,3 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
         record = result.scalar_one_or_none()
         logger.debug(f"get_by_date: collect_date={collect_date}, exists={record is not None}")
         return record
-
-    async def get_seq_before_date(self, before_date: date) -> int:
-        """
-        查询 before_date 之前最近的成功采集记录的 last_seq，用于回填空缺日期时的起始 seq。
-
-        若 before_date 之前无任何成功采集记录，返回 0（从头拉取）。
-
-        :param before_date: 目标日期（不含该日）
-        :type before_date: date
-        :return: 最近的成功采集记录的 last_seq；无记录返回 0
-        :rtype: int
-        """
-        stmt = select(func.max(CollectionTracker.last_seq)).where(
-            CollectionTracker.collect_date < before_date,
-            CollectionTracker.status == "success",
-            CollectionTracker.is_deleted == 0,
-        )
-        result = await self.db.execute(stmt)
-        max_seq = result.scalar()
-        return max_seq if max_seq is not None else 0

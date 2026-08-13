@@ -13,12 +13,14 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.models.collection_tracker import CollectionTracker
 from app.repositories.chat_record import (
     ChatRecordRepository,
     CollectionTrackerRepository,
 )
 from app.services.chat_image_service import ChatImageMeta, register_file_record
 from utils.logger_setup import logger
+from utils.time_utils import today_cst
 
 
 class ChatPersister:
@@ -44,11 +46,13 @@ class ChatPersister:
         messages_by_date: Dict[date, List[Dict[str, Any]]],
         last_seq: int,
         image_metas: Optional[Dict[str, ChatImageMeta]] = None,
+        today: Optional[date] = None,
     ) -> Dict[date, int]:
         """
         持久化 fetcher 采集到的消息
 
-        按日期分组 → 按 roomid 重新分组 → upsert → 标记采集完成
+        按日期分组 → 按 roomid 重新分组 → upsert → 标记采集进度。
+        当天（collect_date == today）标记 partial（仅采到凌晨段），非当天标记 success。
 
         :param messages_by_date: fetcher 输出: date → [msg, ...]
         :type messages_by_date: Dict[date, List[Dict[str, Any]]]
@@ -56,9 +60,13 @@ class ChatPersister:
         :type last_seq: int
         :param image_metas: msgid → ChatImageMeta，事务外已下载上传的图片元数据；为 None 或空则跳过 image 登记
         :type image_metas: Optional[Dict[str, ChatImageMeta]]
+        :param today: 启动当天日期，用于判定 collect_date 是否为当天（标 partial）；None 时取 date.today()
+        :type today: Optional[date]
         :return: date → 该日写入的消息总数
         :rtype: Dict[date, int]
         """
+        if today is None:
+            today = today_cst()
         date_counts: Dict[date, int] = {}
 
         # 按需开短 session：消息 upsert + tracker 标记 + image 登记统一为一个事务提交，
@@ -95,24 +103,28 @@ class ChatPersister:
                             msg["file_record_id"] = registered["file_record_id"]
                             msg["image_url"] = registered["image_url"]
 
-                    await chat_repo.upsert(
+                    _, delta = await chat_repo.upsert(
                         collect_date=collect_date,
                         roomid=roomid,
                         room_name=room_name,
                         messages=room_msgs,
                     )
-                    day_total += len(room_msgs)
+                    # 累加净增量（去重后），而非原始批大小，避免 msgid 重叠时 tracker 计数虚高
+                    day_total += delta
 
-                # 标记该日采集完成
+                # 标记采集进度：当天 partial（仅采到部分），其余 success（完整）
+                status = CollectionTracker.STATUS_PARTIAL if collect_date == today else CollectionTracker.STATUS_SUCCESS
                 await tracker_repo.mark_collected(
                     collect_date=collect_date,
                     count=day_total,
                     last_seq=last_seq,
+                    status=status,
                 )
 
                 date_counts[collect_date] = day_total
                 logger.info(
-                    f"持久化完成: date={collect_date}, groups={len(grouped_by_room)}, total_msgs={day_total}"
+                    f"持久化完成: date={collect_date}, status={status}, "
+                    f"groups={len(grouped_by_room)}, total_msgs={day_total}"
                 )
 
             await s.commit()

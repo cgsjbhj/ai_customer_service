@@ -397,3 +397,37 @@ class TestEnsureKnownRooms:
         assert "wr_cached" in fetcher._known_roomids
         assert fetcher._room_detail_cache["wr_cached"] is False
         api.get_group_detail.assert_not_called()
+
+
+class TestGroupByDateTimezone:
+    """_group_by_date — 东八区归日覆盖（不依赖服务器本地时区）"""
+
+    def test_cst_dawn_message_belong_to_cst_date(self) -> None:
+        """
+        东八区凌晨 00:30 的消息归入当天（东八区日期），即使服务器/容器跑在 UTC。
+        msgtime = 2026-08-12 00:30:00 CST = 2026-08-11 16:30:00 UTC
+        若按 UTC 归日会错判为 08-11，固定东八区后正确归入 08-12。
+        """
+        fetcher = _make_fetcher()
+        # 2026-08-12 00:30:00 CST 对应的毫秒时间戳
+        msgtime_cst_dawn = 1786465800000
+        msg = _make_msg(from_user=_TARGET_USERID, msgtime=msgtime_cst_dawn)
+
+        result = fetcher._group_by_date([msg], sender_map=None)
+
+        assert date(2026, 8, 12) in result
+        assert date(2026, 8, 11) not in result
+
+    def test_utc_dawn_message_crosses_date_only_by_cst(self) -> None:
+        """
+        服务器 UTC 下，UTC 16:00（= CST 次日 00:00）的消息按东八区归入次日。
+        msgtime = 2026-08-11 16:00:00 UTC = 2026-08-12 00:00:00 CST → 归 08-12。
+        """
+        fetcher = _make_fetcher()
+        # 2026-08-11 16:00:00 UTC 的毫秒时间戳
+        msgtime_utc_evening = 1786464000000
+        msg = _make_msg(from_user=_TARGET_USERID, msgtime=msgtime_utc_evening)
+
+        result = fetcher._group_by_date([msg], sender_map=None)
+
+        assert date(2026, 8, 12) in result

@@ -10,7 +10,7 @@
 
 import asyncio
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -20,6 +20,7 @@ from scheduler.chat_sync.decryptor import MessageDecryptor
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from scheduler.chat_sync.wework_api import WeworkAPI
 from utils.logger_setup import logger
+from utils.time_utils import CST
 
 # 限频控制
 _BATCH_INTERVAL_SEC = 0.5  # 500ms
@@ -466,9 +467,10 @@ class ChatFetcher:
             roomid = msg.get("roomid", "")
 
             # 按 msgtime 转日历日期（企微返回的 msgtime 是毫秒级时间戳）
+            # 固定东八区归日，避免容器 UTC 时区导致日期偏移（东八区凌晨消息错归前一天）
             msgtime = msg.get("msgtime", 0)
             try:
-                msg_date = date.fromtimestamp(msgtime / 1000)
+                msg_date = datetime.fromtimestamp(msgtime / 1000, tz=CST).date()
             except (OSError, ValueError):
                 discard["parse_fail"] += 1
                 logger.debug(f"丢弃消息: roomid={roomid}, msgtime={msg.get('msgtime', 0)} 解析失败")

@@ -34,6 +34,7 @@ from scheduler.chat_sync.wework_api import WeworkAPI
 from scheduler.registry import task
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
+from utils.time_utils import today_cst
 
 # ── 配置 ──────────────────────────────────────────
 
@@ -162,7 +163,7 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
         # ── 2. 查询 last_seq 和缺失日期（短 session，用完即还） ──
         # 注意：企微 SDK 的 GetChatData 只支持向前拉取，不支持往低 seq 回退游标。
         # 因此始终用全局 max(last_seq) 作为起始 seq，缺失日期的消息无法通过 seq 回退恢复。
-        today = date.today()
+        today = today_cst()
         async with session_factory() as s:
             tracker_repo = CollectionTrackerRepository(s)
             last_seq = await tracker_repo.get_last_seq()
@@ -191,6 +192,7 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
                 messages_by_date=messages_by_date,
                 last_seq=latest_seq,
                 image_metas=image_metas,
+                today=today,
             )
 
             logger.info(f"采集完成: {len(date_counts)} 个日期, 共 {sum(date_counts.values())} 条消息")
@@ -285,12 +287,19 @@ async def _build_target_dates_async(today: date, tracker_repo: CollectionTracker
     """
     构建需要采集的目标日期列表（异步版本）
 
+    包含启动当天 today（捕获跨日边界的凌晨段消息）、前一天、以及补拉窗口内的缺失日期，
+    三者去重后降序排序。
+
     :param today: 今天的日期
     :param tracker_repo: 采集进度 repository
-    :return: 目标日期列表（升序）
-    :rtype: list[date]
+    :return: 目标日期列表（降序）
+    :rtype: List[date]
     """
     targets: List[date] = []
+
+    # 启动当天：捕获跨日边界的凌晨段消息（避免被 _group_by_date 的 not_in_target 丢弃）
+    targets.append(today)
+    logger.debug(f"_build_target_dates: today={today}")
 
     # 前一天
     yesterday = today - timedelta(days=1)

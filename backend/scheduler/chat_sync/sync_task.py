@@ -15,8 +15,8 @@
 
 import os
 from dataclasses import dataclass
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date
+from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -34,6 +34,7 @@ from scheduler.chat_sync.wework_api import WeworkAPI
 from scheduler.registry import task
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
+from utils.time_utils import today_cst
 
 # ── 配置 ──────────────────────────────────────────
 
@@ -94,8 +95,8 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
     流程：
     1. 加载配置、初始化依赖
     2. 查询 last_seq 和缺失日期
-    3. 拉取+解密+过滤+分组
-    4. 持久化
+    3. 逐批拉取+解密+过滤+分组，每批立即持久化（async generator 逐批消费）
+    4. 全量外部群成员同步
 
     DB session 由任务体按片段自管（AsyncSessionLocal 开短 session，用时借、不用即还）；
     SDK/RSA/api 生命周期由任务体管理。needs_db=False，ctx.db 不使用。
@@ -159,43 +160,40 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
 
         persister = ChatPersister(session_factory)
 
-        # ── 2. 查询 last_seq 和缺失日期（短 session，用完即还） ──
+        # ── 2. 查询 last_seq（短 session，用完即还） ──
         # 注意：企微 SDK 的 GetChatData 只支持向前拉取，不支持往低 seq 回退游标。
-        # 因此始终用全局 max(last_seq) 作为起始 seq，缺失日期的消息无法通过 seq 回退恢复。
-        today = date.today()
+        # 因此始终用全局 max(last_seq) 作为起始 seq，拉取到的全部新消息按 msgtime 自然分天入库，
+        # 不做目标日期过滤（避免跨日边界凌晨消息被丢弃而 seq 已推进导致永久丢失）。
+        today = today_cst()
         async with session_factory() as s:
             tracker_repo = CollectionTrackerRepository(s)
             last_seq = await tracker_repo.get_last_seq()
-            target_dates = await _build_target_dates_async(today, tracker_repo)
 
         logger.info(f"当前 last_seq={last_seq}")
 
-        if not target_dates:
-            logger.info("没有需要采集的日期")
-            return
-
-        logger.info(f"目标日期: {[d.isoformat() for d in target_dates]}")
-
-        # ── 3. 拉取 + 处理 ──
-        messages_by_date, latest_seq = await fetcher.fetch_day(
-            last_seq=last_seq,
-            collect_targets=target_dates,
-        )
-
-        # ── 4. 持久化 ──
-        if messages_by_date:
-            # 阶段A: 事务外解析 image 消息元数据 (DB 预检跨批去重 + 批内去重, 杜绝孤儿 COS 对象)
-            image_metas = await _resolve_image_metas(session_factory, sdk, messages_by_date)
+        # ── 3. 逐批拉取 + 解密 + 分组 + 持久化 ──
+        collected_dates: Set[date] = set()
+        total_msgs = 0
+        async for batch_msgs, batch_seq in fetcher.fetch_day(last_seq=last_seq):
+            # 阶段A: 事务外解析本批 image 消息元数据 (DB 预检跨批去重 + 批内去重, 杜绝孤儿 COS 对象)
+            image_metas = await _resolve_image_metas(session_factory, sdk, batch_msgs)
 
             date_counts = await persister.persist_by_date(
-                messages_by_date=messages_by_date,
-                last_seq=latest_seq,
+                messages_by_date=batch_msgs,
+                last_seq=batch_seq,
                 image_metas=image_metas,
+                today=today,
             )
 
-            logger.info(f"采集完成: {len(date_counts)} 个日期, 共 {sum(date_counts.values())} 条消息")
+            collected_dates.update(date_counts.keys())
+            batch_total = sum(date_counts.values())
+            total_msgs += batch_total
+            logger.info(f"本批采集完成: {len(date_counts)} 个日期, {batch_total} 条消息")
 
-        # ── 5. 全量外部群成员同步 ──
+        if total_msgs > 0:
+            logger.info(f"采集完成: 累计 {len(collected_dates)} 个日期, {total_msgs} 条消息")
+
+        # ── 4. 全量外部群成员同步 ──
         try:
             await fetcher.sync_all_known_members()
         except Exception:
@@ -279,31 +277,3 @@ def _verify_config() -> bool:
         logger.error("缺少配置: WEWORK_RSA_PRIVATE_KEY_PATH")
         return False
     return True
-
-
-async def _build_target_dates_async(today: date, tracker_repo: CollectionTrackerRepository) -> List[date]:
-    """
-    构建需要采集的目标日期列表（异步版本）
-
-    :param today: 今天的日期
-    :param tracker_repo: 采集进度 repository
-    :return: 目标日期列表（升序）
-    :rtype: list[date]
-    """
-    targets: List[date] = []
-
-    # 前一天
-    yesterday = today - timedelta(days=1)
-    targets.append(yesterday)
-    logger.debug(f"_build_target_dates: yesterday={yesterday}")
-
-    # 补拉窗口
-    missing_dates = await tracker_repo.get_missing_dates(today)
-    logger.debug(f"_build_target_dates: missing_dates={missing_dates}")
-    for d in missing_dates:
-        if d not in targets:
-            targets.append(d)
-
-    targets.sort(reverse=True)
-    logger.debug(f"_build_target_dates: final targets={targets}")
-    return targets

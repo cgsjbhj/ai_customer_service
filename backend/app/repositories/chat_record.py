@@ -140,12 +140,16 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         roomid: str,
         room_name: Optional[str],
         messages: List[Dict[str, Any]],
-    ) -> ChatRecordDay:
+    ) -> Tuple[ChatRecordDay, int]:
         """
         按 (collect_date, roomid) 维度 upsert
 
-        若已存在该日该群记录，更新 messages_json 和 message_count
-        若不存在，新增一行
+        若已存在该日该群记录，按 msgid 去重合并新消息到已有 messages_json（后到覆盖先到），
+        按消息时间升序排序后整体回写，message_count 更新为合并后数量；
+        若不存在，新增一行。
+
+        同一日期同群被多次采集时（如启动当天采到凌晨段、次日采到白天段），
+        多次 upsert SHALL 累加而非覆盖，保证最终 messages_json 包含完整一天。
 
         :param collect_date: 采集日期
         :type collect_date: date
@@ -155,18 +159,21 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         :type room_name: Optional[str]
         :param messages: 消息数组
         :type messages: List[Dict[str, Any]]
-        :return: 更新后的 ChatRecordDay 实例
-        :rtype: ChatRecordDay
+        :return: (更新后的 ChatRecordDay 实例, 本次净增消息数)
+            净增 = 合并后总数 - 合并前总数（去重后的真实增量，新建时 = 批大小）
+            用于 CollectionTracker.message_count 累加，避免传入原始批大小在 msgid 重叠时虚高
+        :rtype: Tuple[ChatRecordDay, int]
         """
         existing = await self.get_by_date_and_room(collect_date.isoformat(), roomid)
 
         if existing:
-            existing.messages_json = messages
-            existing.message_count = len(messages)
+            before_count = len(existing.messages_json or [])
+            existing.messages_json = self._merge_messages(existing.messages_json or [], messages)
+            existing.message_count = len(existing.messages_json)
             if room_name:
                 existing.room_name = room_name
             await self.db.flush()
-            return existing
+            return existing, existing.message_count - before_count
 
         record = ChatRecordDay(
             collect_date=collect_date,
@@ -177,7 +184,39 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         )
         self.db.add(record)
         await self.db.flush()
-        return record
+        return record, len(messages)
+
+    @staticmethod
+    def _merge_messages(
+        existing: List[Dict[str, Any]],
+        incoming: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """
+        按 msgid 去重合并两组消息，并按 msgtime 升序排序
+
+        合并策略：以 msgid 为键（缺失 msgid 的消息视其 msgid 为空串，逐条保留不去重），
+        先放已有消息，再用新消息覆盖同 msgid 项（后到优先）。合并后按 msgtime 升序排序，
+        msgtime 相同时保留合并后的相对顺序（Python sort 稳定）。
+
+        :param existing: 已落库的消息列表
+        :type existing: List[Dict[str, Any]]
+        :param incoming: 本次新采的消息列表
+        :type incoming: List[Dict[str, Any]]
+        :return: 合并去重 + 时间排序后的消息列表
+        :rtype: List[Dict[str, Any]]
+        """
+        merged_by_msgid: Dict[str, Dict[str, Any]] = {}
+        # msgid 缺失的消息无法按键去重，单独按出现顺序保留
+        no_msgid: List[Dict[str, Any]] = []
+        for msg in list(existing) + list(incoming):
+            msgid = msg.get("msgid", "")
+            if msgid:
+                merged_by_msgid[msgid] = msg
+            else:
+                no_msgid.append(msg)
+        merged = list(merged_by_msgid.values()) + no_msgid
+        merged.sort(key=lambda m: m.get("msgtime", 0))
+        return merged
 
     async def list_expired_before(self, threshold: date) -> List[ChatRecordDay]:
         """
@@ -234,63 +273,41 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
         max_seq = result.scalar()
         return max_seq if max_seq is not None else 0
 
-    async def get_missing_dates(self, today: date) -> List[date]:
-        """
-        查询 (today-5) 到 (today-2) 之间尚未采集的日期
-
-        :param today: 今天的日期
-        :type today: date
-        :return: 缺失的日期列表
-        :rtype: List[date]
-        """
-        from datetime import timedelta
-
-        start = today - timedelta(days=5)
-        end = today - timedelta(days=2)
-
-        stmt = select(CollectionTracker.collect_date).where(
-            CollectionTracker.collect_date.between(start, end),
-        )
-        result = await self.db.execute(stmt)
-        collected = {row[0] for row in result.all()}
-
-        missing: List[date] = []
-        cursor = start
-        while cursor <= end:
-            if cursor not in collected:
-                missing.append(cursor)
-            cursor += timedelta(days=1)
-
-        return missing
-
     async def mark_collected(
         self,
         collect_date: date,
         count: int,
         last_seq: int,
+        status: str = CollectionTracker.STATUS_SUCCESS,
     ) -> None:
         """
-        标记某天为已采集
+        标记某天的采集进度
+
+        对已存在的 tracker 记录：message_count 累加本次 count、last_seq 取较大值、
+        status 更新为入参。对新建记录：按入参赋值。累加语义支持同一日期被多次采集
+        （启动当天采到凌晨段、次日采到白天段）时不丢失前次计数。
 
         :param collect_date: 已采集的日期
         :type collect_date: date
-        :param count: 该日总消息数
+        :param count: 本次采集的消息数（已存在记录时累加）
         :type count: int
-        :param last_seq: 该日最大 seq
+        :param last_seq: 本次采集的最大 seq（已存在记录时取较大值）
         :type last_seq: int
+        :param status: 采集状态，success（完整）或 partial（当天部分），默认 success
+        :type status: str
         :return: None
         :rtype: None
         """
         existing = await self.get_by_date(collect_date)
 
         if existing:
-            existing.status = "success"
-            existing.message_count = count
-            existing.last_seq = last_seq
+            existing.status = status
+            existing.message_count = existing.message_count + count
+            existing.last_seq = max(existing.last_seq, last_seq)
         else:
             tracker = CollectionTracker(
                 collect_date=collect_date,
-                status="success",
+                status=status,
                 message_count=count,
                 last_seq=last_seq,
             )
@@ -312,23 +329,3 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
         record = result.scalar_one_or_none()
         logger.debug(f"get_by_date: collect_date={collect_date}, exists={record is not None}")
         return record
-
-    async def get_seq_before_date(self, before_date: date) -> int:
-        """
-        查询 before_date 之前最近的成功采集记录的 last_seq，用于回填空缺日期时的起始 seq。
-
-        若 before_date 之前无任何成功采集记录，返回 0（从头拉取）。
-
-        :param before_date: 目标日期（不含该日）
-        :type before_date: date
-        :return: 最近的成功采集记录的 last_seq；无记录返回 0
-        :rtype: int
-        """
-        stmt = select(func.max(CollectionTracker.last_seq)).where(
-            CollectionTracker.collect_date < before_date,
-            CollectionTracker.status == "success",
-            CollectionTracker.is_deleted == 0,
-        )
-        result = await self.db.execute(stmt)
-        max_seq = result.scalar()
-        return max_seq if max_seq is not None else 0

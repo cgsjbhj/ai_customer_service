@@ -10,8 +10,8 @@
 
 import asyncio
 from collections import defaultdict
-from datetime import date
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from datetime import date, datetime
+from typing import Any, AsyncGenerator, Dict, List, Optional, Set, Tuple, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,6 +20,7 @@ from scheduler.chat_sync.decryptor import MessageDecryptor
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from scheduler.chat_sync.wework_api import WeworkAPI
 from utils.logger_setup import logger
+from utils.time_utils import CST
 
 # 限频控制
 _BATCH_INTERVAL_SEC = 0.5  # 500ms
@@ -84,22 +85,28 @@ class ChatFetcher:
     async def fetch_day(
         self,
         last_seq: int,
-        collect_targets: Optional[List[date]] = None,
-    ) -> Tuple[Dict[date, List[Dict[str, Any]]], int]:
+    ) -> AsyncGenerator[Tuple[Dict[date, List[Dict[str, Any]]], int], None]:
         """
-        采集入口：按 seq 拉取全部新消息，按日期+群过滤后分组返回
+        采集入口：按 seq 增量拉取新消息，逐批解密 + 过滤 + 分组后 yield
+
+        每批 SDK 拉取（约 500 条）解密后立即做群验证 + 发送者解析 + 按日期分组，
+        随即 yield (batch_messages_by_date, current_seq)，供调用方逐批持久化，
+        不在内存中积累全部消息。群/发送者缓存（_room_detail_cache 等实例属性）跨批复用。
+
+        SDK 基于 last_seq 增量拉取，拉到的消息天然只属于「上次游标之后」的新消息，
+        其归属日历日期由 msgtime（东八区）自然决定，不做任何目标日期过滤——
+        跨日边界的凌晨消息也会按 msgtime 归当天并全部入库。
 
         :param last_seq: 起始 seq（0 表示全量拉取，仅首次）
-        :param collect_targets: 目标日期列表（如前一天）；若为 None 则由消息本身的 msgtime 自决定
-        :return: (messages_by_date, latest_seq) — date → 格式化消息列表, 本次拉取的最大 seq
-        :rtype: Tuple[Dict[date, List[Dict[str, Any]]], int]
+        :yield: (batch_messages_by_date, current_seq) — 本批 date → 格式化消息列表, 当前累计最大 seq
+        :rtype: AsyncGenerator[Tuple[Dict[date, List[Dict[str, Any]]], int], None]
         """
-        logger.info(f"开始采集: last_seq={last_seq}, target_dates={collect_targets}")
+        logger.info(f"开始采集: last_seq={last_seq}")
 
-        all_decrypted: List[Dict[str, Any]] = []
         seq = last_seq
         has_more = True
         batch_no = 0
+        total_decrypted = 0
 
         while has_more:
             batch_no += 1
@@ -112,11 +119,12 @@ class ChatFetcher:
             new_seq = seq
 
             # 解密本批数据
+            batch_decrypted: List[Dict[str, Any]] = []
             for item in raw_data:
                 msg = self._decryptor.decrypt_raw_item(item)
                 if msg is None:
                     continue
-                all_decrypted.append(msg)
+                batch_decrypted.append(msg)
 
                 item_seq = item.get("seq", 0)
                 if isinstance(item_seq, int) and item_seq > new_seq:
@@ -133,25 +141,28 @@ class ChatFetcher:
             else:
                 has_more = False
 
+            # 本批有解密成功的消息才做群验证 + 发送者解析 + 分组，有结果则 yield
+            if batch_decrypted:
+                total_decrypted += len(batch_decrypted)
+
+                # 构建已知群集合
+                await self._ensure_known_rooms(batch_decrypted)
+
+                # 发送者查表补录（解析 from_user → (name, user_type) 映射）
+                sender_map = await self._resolve_senders(batch_decrypted)
+
+                # 按日期分组（按 msgtime 自然分天，不做目标日期过滤）
+                batch_result = self._group_by_date(batch_decrypted, sender_map)
+                if batch_result:
+                    yield batch_result, seq
+
             if has_more and self._batch_interval > 0:
                 await asyncio.sleep(self._batch_interval)
 
-        if not all_decrypted:
+        if total_decrypted == 0:
             logger.info("无新消息")
-            return {}, seq
-
-        logger.info(f"解密完成: {len(all_decrypted)} 条消息")
-
-        # 构建已知群集合
-        await self._ensure_known_rooms(all_decrypted)
-
-        # 发送者查表补录（解析 from_user → (name, user_type) 映射）
-        sender_map = await self._resolve_senders(all_decrypted)
-
-        # 按日期分组过滤
-        result = self._group_by_date(all_decrypted, sender_map, collect_targets)
-
-        return result, seq
+        else:
+            logger.info(f"采集结束: 共解密 {total_decrypted} 条消息")
 
     # ── 拉取 ──────────────────────────────────────────
 
@@ -435,12 +446,12 @@ class ChatFetcher:
         self,
         msgs: List[Dict[str, Any]],
         sender_map: Optional[Dict[str, Tuple[str, int]]] = None,
-        collect_targets: Optional[List[date]] = None,
     ) -> Dict[date, List[Dict[str, Any]]]:
         """
-        将消息按日期分组，并过滤：
-        - 所有群聊（roomid 非空，单聊由 _format 必填校验排除）
-        - 若指定日期，仅保留目标日期的消息
+        将消息按日期分组，保留所有群聊（roomid 非空，单聊由 _format 必填校验排除）。
+
+        不做目标日期过滤：SDK 增量拉取到的消息按 msgtime（东八区）自然分天全部入库，
+        跨日边界的凌晨消息也归当天，避免「目标日期过滤丢弃 + seq 已推进」导致的丢消息。
 
         同时根据 sender_map 改写消息体：
         - `from` = 用户名称（映射命中时），userid 原值（未命中时）
@@ -451,32 +462,25 @@ class ChatFetcher:
         :type msgs: List[Dict[str, Any]]
         :param sender_map: wx_user_id → (name, user_type) 映射
         :type sender_map: Optional[Dict[str, Tuple[str, int]]]
-        :param collect_targets: 目标日期列表
-        :type collect_targets: Optional[List[date]]
         :return: date → 格式化消息列表
         :rtype: Dict[date, List[Dict[str, Any]]]
         """
         grouped: Dict[date, List[Dict[str, Any]]] = defaultdict(list)
         discard = {
             "parse_fail": 0,
-            "not_in_target": 0,
         }
 
         for msg in msgs:
             roomid = msg.get("roomid", "")
 
             # 按 msgtime 转日历日期（企微返回的 msgtime 是毫秒级时间戳）
+            # 固定东八区归日，避免容器 UTC 时区导致日期偏移（东八区凌晨消息错归前一天）
             msgtime = msg.get("msgtime", 0)
             try:
-                msg_date = date.fromtimestamp(msgtime / 1000)
+                msg_date = datetime.fromtimestamp(msgtime / 1000, tz=CST).date()
             except (OSError, ValueError):
                 discard["parse_fail"] += 1
                 logger.debug(f"丢弃消息: roomid={roomid}, msgtime={msg.get('msgtime', 0)} 解析失败")
-                continue
-
-            if collect_targets and msg_date not in collect_targets:
-                discard["not_in_target"] += 1
-                logger.debug(f"丢弃消息: roomid={roomid}, msg_date={msg_date} 不在目标日期中")
                 continue
 
             formatted = MessageDecryptor._format(msg)

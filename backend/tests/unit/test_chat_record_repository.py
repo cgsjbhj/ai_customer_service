@@ -4,15 +4,16 @@
 # @File: test_chat_record_repository.py
 # @Author: 金松
 # @Date: 2026/8/10
-# @Desc: ChatRecordRepository.list_all_by_date 单测 — 全量查询、roomid 排序、跨日期隔离
+# @Desc: 单测 — 全量查询/排序/跨日期隔离/upsert msgid 去重合并/mark_collected 增量累计
 
 from datetime import date
-from typing import List
+from typing import Any, Dict, List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_record import ChatRecordDay
-from app.repositories.chat_record import ChatRecordRepository
+from app.models.collection_tracker import CollectionTracker
+from app.repositories.chat_record import ChatRecordRepository, CollectionTrackerRepository
 
 
 async def _add_day(
@@ -100,3 +101,170 @@ async def test_list_all_by_date_different_dates_isolated(
     rows = await ChatRecordRepository(db_session).list_all_by_date("2026-08-01")
 
     assert {row.roomid for row in rows} == {"wr_1", "wr_2"}
+
+
+def _msg(msgid: str, msgtime: int) -> Dict[str, Any]:
+    """
+    构造单条消息字典。
+
+    :param msgid: 消息 ID
+    :param msgtime: 消息时间戳（毫秒）
+    :return: 消息字典
+    :rtype: Dict[str, Any]
+    """
+    return {"msgid": msgid, "msgtime": msgtime, "msgtype": "text", "content": f"c-{msgid}"}
+
+
+# ── upsert 合并 ──────────────────────────────────────
+
+
+async def test_upsert_new_record_inserts_as_is(db_session: AsyncSession) -> None:
+    """
+    新群聊首次写入：新建行，messages_json 为该批全部消息，净增量 = 批大小。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = ChatRecordRepository(db_session)
+    msgs = [_msg("m1", 1000), _msg("m2", 2000)]
+
+    record, delta = await repo.upsert(date(2026, 8, 12), "wr_a", "群A", msgs)
+
+    assert record.message_count == 2
+    assert [m["msgid"] for m in record.messages_json] == ["m1", "m2"]
+    assert delta == 2
+
+
+async def test_upsert_merges_all_new_msgids(db_session: AsyncSession) -> None:
+    """
+    已有记录 + 全部新 msgid：合并为两端之和（凌晨段 + 白天段），净增量 = 新 msgid 数。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = ChatRecordRepository(db_session)
+    await repo.upsert(date(2026, 8, 12), "wr_a", "群A", [_msg("m1", 100), _msg("m2", 200)])
+
+    record, delta = await repo.upsert(date(2026, 8, 12), "wr_a", None, [_msg("m3", 300), _msg("m4", 400)])
+
+    assert record.message_count == 4
+    assert {m["msgid"] for m in record.messages_json} == {"m1", "m2", "m3", "m4"}
+    assert [m["msgid"] for m in record.messages_json] == ["m1", "m2", "m3", "m4"]
+    assert delta == 2  # 净增 2 条（m3, m4 全新）
+
+
+async def test_upsert_dedupes_by_msgid_newer_wins(db_session: AsyncSession) -> None:
+    """
+    已有记录 + 部分重复 msgid：去重，后到内容覆盖先到，净增量 = 仅新 msgid 数（非批大小）。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = ChatRecordRepository(db_session)
+    await repo.upsert(date(2026, 8, 12), "wr_a", "群A", [_msg("m1", 100), _msg("m2", 200)])
+
+    # m1 重复但 content 不同（模拟后到覆盖）
+    record, delta = await repo.upsert(date(2026, 8, 12), "wr_a", None, [_msg("m1", 100), _msg("m3", 300)])
+
+    assert record.message_count == 3  # m1, m2, m3
+    m1 = next(m for m in record.messages_json if m["msgid"] == "m1")
+    assert m1["content"] == "c-m1"  # 后到版本
+    assert delta == 1  # 净增仅 m3，m1 重叠不增计数
+
+
+async def test_upsert_empty_messages_keeps_existing(db_session: AsyncSession) -> None:
+    """
+    空消息列表合并已有记录：保留已有，不误清空，净增 0。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = ChatRecordRepository(db_session)
+    await repo.upsert(date(2026, 8, 12), "wr_a", "群A", [_msg("m1", 100), _msg("m2", 200)])
+
+    record, delta = await repo.upsert(date(2026, 8, 12), "wr_a", None, [])
+
+    assert record.message_count == 2
+    assert {m["msgid"] for m in record.messages_json} == {"m1", "m2"}
+    assert delta == 0
+
+
+async def test_upsert_merges_out_of_order_by_msgtime(db_session: AsyncSession) -> None:
+    """
+    已有段时间靠后、新段时间靠前：合并后按 msgtime 升序，与写入顺序无关。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = ChatRecordRepository(db_session)
+    # 已有：白天段（msgtime 大）
+    await repo.upsert(date(2026, 8, 12), "wr_a", "群A", [_msg("day1", 5000), _msg("day2", 6000)])
+
+    # 新：凌晨段（msgtime 小，本应在白天段之前）
+    record, _ = await repo.upsert(date(2026, 8, 12), "wr_a", None, [_msg("dawn1", 100), _msg("dawn2", 200)])
+
+    assert [m["msgid"] for m in record.messages_json] == ["dawn1", "dawn2", "day1", "day2"]
+
+
+# ── mark_collected 增量累计 ───────────────────────────
+
+
+async def test_mark_collected_creates_with_default_success(db_session: AsyncSession) -> None:
+    """
+    新建 tracker 默认 status=success，message_count 与 last_seq 直赋。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = CollectionTrackerRepository(db_session)
+
+    await repo.mark_collected(date(2026, 8, 12), count=30, last_seq=1500)
+    record = await repo.get_by_date(date(2026, 8, 12))
+
+    assert record.status == CollectionTracker.STATUS_SUCCESS
+    assert record.message_count == 30
+    assert record.last_seq == 1500
+
+
+async def test_mark_collected_accumulates_count_and_max_seq(db_session: AsyncSession) -> None:
+    """
+    已存在记录：message_count 累加、last_seq 取 max、status 更新为入参。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = CollectionTrackerRepository(db_session)
+    await repo.mark_collected(date(2026, 8, 12), count=30, last_seq=1500, status=CollectionTracker.STATUS_PARTIAL)
+
+    # 次日重采：count 累加、seq 取 max、status 翻转 success
+    await repo.mark_collected(date(2026, 8, 12), count=80, last_seq=2000, status=CollectionTracker.STATUS_SUCCESS)
+    record = await repo.get_by_date(date(2026, 8, 12))
+
+    assert record.status == CollectionTracker.STATUS_SUCCESS
+    assert record.message_count == 110  # 30 + 80
+    assert record.last_seq == 2000  # max(1500, 2000)
+
+
+async def test_mark_collected_seq_takes_max_when_new_lower(db_session: AsyncSession) -> None:
+    """
+    新批次 last_seq 比已有小（seq 回退场景）：取较大值不回退。
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    repo = CollectionTrackerRepository(db_session)
+    await repo.mark_collected(date(2026, 8, 12), count=10, last_seq=3000)
+
+    await repo.mark_collected(date(2026, 8, 12), count=5, last_seq=1000)
+    record = await repo.get_by_date(date(2026, 8, 12))
+
+    assert record.last_seq == 3000
+    assert record.message_count == 15

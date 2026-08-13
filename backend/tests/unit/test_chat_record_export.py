@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 import pytest
 from openpyxl import load_workbook
 
-from app.services.chat_record_export import build_chat_record_xlsx, export_chat_records
+from app.services.chat_record_export import _sanitize_excel, build_chat_record_xlsx, export_chat_records
 
 _HEADERS = (
     "序号",
@@ -284,6 +284,46 @@ def test_build_chat_record_xlsx_msgtime_format() -> None:
     )
     assert rows[1][6] == "2024-08-06 00:00:00"  # 1722873600000 ms = 2024-08-06 00:00:00 CST
     assert rows[2][6] in ("", None)  # 空 msgtime 留空串（openpyxl 空单元格读回为 None）
+
+
+def test_build_chat_record_xlsx_strips_illegal_xml_control_chars() -> None:
+    """
+    消息内容/发送人名含非法 XML 控制字符（垂直制表符 \\x0b、换页符 \\x0c、NUL \\x00 等）时被剔除，
+    导出不抛 IllegalCharacterError；合法控制字符 \\t \\n 保留。
+    :return: None
+    :rtype: None
+    """
+    rows = _rows_of(
+        [
+            _row(
+                "wr_ctrl",
+                [
+                    {
+                        "msgid": "m1",
+                        "from_user": "u",
+                        "from_user_name": "甲\x0b乙",
+                        "msgtype": "text",
+                        "content": "摘要：\x0b1、\t制表\n换行\x0c\x1f",
+                    },
+                ],
+            )
+        ]
+    )
+    # \x0b 被剔除后发送人名只剩「甲乙」
+    assert rows[1][3] == "甲乙"
+    # \x0b \x0c \x1f 被剔除；\t \n 保留（\r 见 _sanitize_excel 单测，xlsx 往返会规范化 \r 为 \n）
+    assert rows[1][5] == "摘要：1、\t制表\n换行"
+
+
+def test_sanitize_excel_keeps_legal_control_chars() -> None:
+    """
+    _sanitize_excel 剔除全部非法控制字符、保留 \\t \\n \\r。
+    :return: None
+    :rtype: None
+    """
+    # 含 \t \n \r 与全部非法控制字符（0x00-0x08 / 0x0b / 0x0c / 0x0e-0x1f）
+    illegal = "".join(chr(c) for c in range(0x20) if c not in (0x09, 0x0A, 0x0D))
+    assert _sanitize_excel("a\tb\nc\rd" + illegal) == "a\tb\nc\rd"
 
 
 async def test_export_chat_records_defaults_to_yesterday(

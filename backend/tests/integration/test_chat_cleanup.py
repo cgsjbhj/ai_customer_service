@@ -113,12 +113,13 @@ async def _create_chat_record(
     messages: List[Dict[str, Any]],
 ) -> ChatRecordDay:
     """预置一条 chat_record_days 行"""
-    return await ChatRecordRepository(db_session).upsert(
+    record, _ = await ChatRecordRepository(db_session).upsert(
         collect_date=collect_date,
         roomid=roomid,
         room_name=None,
         messages=messages,
     )
+    return record
 
 
 async def _run_cleanup(db_session: AsyncSession) -> MagicMock:

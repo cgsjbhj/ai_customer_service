@@ -39,3 +39,9 @@ class ErrorCode(IntEnum):
 # 分页默认值
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 100
+
+
+# Excel 导出字符串清洗 — XML 1.0 仅允许 \t(0x09) \n(0x0A) \r(0x0D) 三个控制字符，
+# 其余控制字符（如 \x0b 垂直制表符）会让 openpyxl 写 xlsx 时抛 IllegalCharacterError。
+# 模块加载时用 str.maketrans 建一次删除表，openpyxl 写入前经 str.translate 剔除这些非法码点。
+DELETE_ILLEGAL_XML_CHARS = str.maketrans({code: None for code in range(0x20) if code not in (0x09, 0x0A, 0x0D)})

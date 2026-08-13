@@ -188,3 +188,126 @@
 - **WHEN** 本 requirement 落地
 - **THEN** 仅扩展 `ChatMessageItem` schema 字段与 `list_messages` 的构造逻辑
 - **AND** 不新增 REST 端点，不产生 alembic 迁移文件
+
+### Requirement: 采集不做目标日期过滤
+
+`daily_chat_sync` 采集链路 SHALL NOT 构建或维护「目标日期列表」。SDK 基于全局单调递增的 `last_seq` 游标增量拉取，拉到的消息天然只属于「上次游标之后」的新消息；其归属日历日期由 `msgtime`（东八区）自然决定。拉取到的**所有群聊消息**（解密后 `roomid` 非空、msgtype 在允许集合内）SHALL 全部入库，SHALL NOT 因不属于某预设日期集合而被 `not_in_target` 丢弃。跨日边界（启动当天凌晨）消息按 msgtime 归当天全部落库。
+
+`get_missing_dates`、`get_seq_before_date`、`_build_target_dates_async` SHALL 被删除（无有效调用）。
+
+#### Scenario: SDK 增量拉取的所有群聊消息全部入库
+
+- **GIVEN** 任务从 `last_seq` 增量拉取，拉到跨多日（昨天、今天凌晨）的群聊消息
+- **WHEN** 消息经解密、格式化、按 msgtime 归日后分组
+- **THEN** 所有群聊消息全部按各自 `msgtime` 归日入库，无任何消息因「不在目标日期」被丢弃
+- **AND** 单聊消息（roomid 为空）仍被排除（由格式化必填校验）
+
+#### Scenario: 跨日边界凌晨消息全部落库
+
+- **GIVEN** 任务于 2026-08-13 01:00 启动，`last_seq` 已越过 2026-08-12 末尾、进入 2026-08-13 时段
+- **WHEN** 拉取到 `msgtime` 落在 2026-08-13 00:00~01:00 的群聊消息
+- **THEN** 该消息归入 `collect_date=2026-08-13` 并落库
+- **AND** 不被任何日期过滤丢弃
+
+#### Scenario: 不再构建目标日期列表
+
+- **WHEN** 采集任务初始化阶段执行
+- **THEN** 不查询、不构建目标日期列表，不调用 `get_missing_dates`、`get_seq_before_date`
+- **AND** `_build_target_dates_async` 函数及上述 repository 方法被删除
+
+### Requirement: 群聊消息分批入库
+
+`daily_chat_sync` 采集链路 SHALL 在每批 SDK 拉取+解密+格式化完成后（每批约 500 条原始消息），立即将该批消息按 `(collect_date, roomid)` 分组持久化到 `chat_record_days`，而非在内存中积累全部消息后一次性写入。每批持久化 SHALL 使用独立的 DB 事务（短 session，用时借、不用即还）。
+
+分批写入 SHALL 与全量一次性写入保持相同的最终结果：所有被采集的消息最终写入对应 (date, roomid) 记录中，消息顺序与字段结构不变。逐批写入依赖 `upsert` 合并语义（按 `msgid` 去重）与 `mark_collected` 增量累计语义，SHALL NOT 因分批而重复或丢失消息。
+
+#### Scenario: 一批消息拉取后立即入库
+
+- **GIVEN** 采集任务正在拉取多批 SDK 消息
+- **WHEN** 完成一批 SDK 拉取+解密+格式化，产出该批按日期+群分组的消息
+- **THEN** 系统立即将该批消息写入 `chat_record_days`（独立 DB 事务）
+- **AND** 不等待其余批次全部拉取完成才落库
+
+#### Scenario: 多批次写入后最终结果一致
+
+- **GIVEN** 一个群聊在某日有 1200 条消息，分 3 个 SDK 批次拉取（每批约 500 条）
+- **WHEN** 采集任务完成全部 3 批拉取并逐批入库
+- **THEN** 该日该群的 `chat_record_days.messages_json` 包含全部 1200 条消息
+- **AND** `message_count` 为 1200
+- **AND** 消息按 msgtime 升序排列（与全量写入一致）
+
+#### Scenario: 中间批次失败不影响已入库批次
+
+- **GIVEN** 第 1 批已成功写入并 commit，第 2 批处理时 DB 连接断开
+- **WHEN** 采集任务异常终止
+- **THEN** 第 1 批的消息已持久化保留在 `chat_record_days` 中
+- **AND** 下次采集任务重跑时，第 1 批消息不因重复采集而产生重复记录（`upsert` 按 msgid 去重合并）
+
+#### Scenario: 无新消息时不产生任何批次
+
+- **GIVEN** 起始 seq 之后无任何新消息
+- **WHEN** 采集任务执行 `fetch_day`
+- **THEN** 不 yield 任何批次，不触发任何 `persist_by_date` 调用
+- **AND** 采集任务正常结束（不报错）
+
+### Requirement: 同日期同群聊消息合并写入
+
+`ChatRecordRepository.upsert` SHALL 在目标 `(collect_date, roomid)` 已有记录时，将新消息**按 `msgid` 去重合并**到已有 `messages_json` 数组（后到的同 `msgid` 消息覆盖先到的），并将 `message_count` 更新为合并后的实际消息数。SHALL NOT 用新消息数组全量替换已有 `messages_json`。
+
+#### Scenario: 已有记录时合并新增消息
+
+- **GIVEN** `chat_record_days` 中 `(collect_date=2026-08-12, roomid=wr_A)` 已有 100 条消息
+- **WHEN** 同一日期同一群聊的新一批 50 条消息（`msgid` 均不与已有重复）被 upsert
+- **THEN** 该记录 `messages_json` 更新为 150 条（100 已有 + 50 新增）
+- **AND** `message_count` 更新为 150
+
+#### Scenario: 同 msgid 消息去重
+
+- **GIVEN** `chat_record_days` 中已有消息包含 `msgid=msg_001`
+- **WHEN** 新一批消息中也包含 `msgid=msg_001`
+- **THEN** `messages_json` 中仅保留一条 `msgid=msg_001`，内容为新一批的版本
+- **AND** `message_count` 不因该重复消息增加
+
+#### Scenario: 新群聊首次写入行为不变
+
+- **GIVEN** `chat_record_days` 中不存在 `(collect_date, roomid)` 的记录
+- **WHEN** 一批消息被 upsert 到该 (date, roomid)
+- **THEN** 系统新建一行，`messages_json` 为该批全部消息，`message_count` 为该批消息数
+
+### Requirement: 采集进度 partial/success 状态机
+
+`CollectionTracker.status` SHALL 支持 `partial`（当天仅采到部分）与 `success`（完整采完）两种取值。启动当天采集完成时 SHALL 标记为 `partial`；该日期在次日作为"前一天"被重采后 SHALL 翻转为 `success`。`get_missing_dates` SHALL 将补拉窗口内 `status != success` 的日期视为缺失并纳入补拉。`mark_collected` 对已存在的 tracker 记录 SHALL 累加 `message_count`（累加本次净增消息数，非原始批大小）、`last_seq` 取较大值，而非覆盖，以支持同一天多次采集。
+
+#### Scenario: 启动当天采集成 partial
+
+- **GIVEN** 任务于 2026-08-12 01:00 启动，采到 2026-08-12 凌晨消息
+- **WHEN** 该日期持久化完成
+- **THEN** `collection_tracker` 中 `collect_date=2026-08-12` 的记录 `status=partial`
+
+#### Scenario: 次日重采翻转 success
+
+- **GIVEN** `collection_tracker` 中 `collect_date=2026-08-12` 记录 `status=partial`
+- **WHEN** 2026-08-13 01:00 任务将 2026-08-12 作为"前一天"重采并持久化
+- **THEN** 该记录 `status` 翻转为 `success`，`messages_json` 合并为完整一天（凌晨段 + 白天段）
+
+#### Scenario: partial 日期视为缺失纳入补拉
+
+- **GIVEN** 2026-08-13 任务失败，`collect_date=2026-08-12` 记录停留在 `status=partial`
+- **WHEN** 2026-08-14 任务构建补拉窗口（D-5 至 D-2，含 2026-08-12）并查询缺失日期
+- **THEN** 2026-08-12 因 `status != success` 被判定为缺失，纳入目标日期补拉
+
+#### Scenario: message_count 累加净增量、last_seq 取较大值
+
+- **GIVEN** `collection_tracker` 已有 `(collect_date=2026-08-12, status=partial, message_count=30, last_seq=1500)` 的记录
+- **WHEN** 同日期第二批消息（80 条，msgid 均不与已有重复，最大 seq=2000）采集完成并 `mark_collected`
+- **THEN** 记录更新为 `message_count=110`（累加净增量 80）、`last_seq=2000`（取较大值）
+
+### Requirement: 消息时间按东八区归日
+
+采集链路将消息 `msgtime`（毫秒时间戳）转换为日历日期以决定其归属 `collect_date` 时，SHALL 使用东八区（UTC+8）时区，SHALL NOT 依赖服务器/容器的本地时区。启动当天 `today` 的取值 SHALL 同样使用东八区基准，与 `collect_date` 时区一致。
+
+#### Scenario: UTC 服务器下东八区凌晨消息归日正确
+
+- **GIVEN** 服务器/容器运行在 UTC 时区
+- **WHEN** 一条 `msgtime` 对应东八区 2026-08-12 00:30 的群聊消息被处理
+- **THEN** 该消息被归入 `collect_date=2026-08-12`，而非 2026-08-11

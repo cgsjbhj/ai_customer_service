@@ -4,7 +4,7 @@
 # @File: test_chat_analysis_report_api.py
 # @Author: 万思磊
 # @Date: 2026/8/3
-# @Desc: 聊天分析员工时效端点集成测试
+# @Desc: 聊天分析报告端点集成测试（双轨员工时效 + 模块状态）
 
 from datetime import date, datetime, timezone
 
@@ -14,11 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.chat_analysis_report import ChatAnalysisReport
 
 
-async def test_staff_timeliness_returns_coverage_and_filters_department(
+async def test_staff_timeliness_returns_dual_track_and_filters_mode(
     auth_client: AsyncClient, db_session: AsyncSession
 ) -> None:
     """
-    员工时效端点应返回覆盖摘要、特殊分组，并仅过滤部门分组。
+    员工时效端点返回独占/共享双轨 + 未匹配；mode=shared 时清空独占轨。
     :param auth_client: 已认证客户端
     :type auth_client: AsyncClient
     :param db_session: 测试数据库会话
@@ -36,72 +36,91 @@ async def test_staff_timeliness_returns_coverage_and_filters_department(
             scan_window_start=datetime(2026, 8, 1, tzinfo=timezone.utc),
             scan_window_end=datetime(2026, 8, 2, tzinfo=timezone.utc),
             staff_snapshot_json={
-                "coverage": {
-                    "total_event_count": 5,
-                    "assigned_staff_event_count": 2,
-                    "unmatched_staff_event_count": 1,
-                    "bot_event_count": 1,
-                    "unanswered_event_count": 1,
+                "exclusive": {
+                    "coverage": {
+                        "total_event_count": 3,
+                        "answered_count": 2,
+                        "miss_count": 1,
+                        "bot_event_count": 0,
+                        "unmatched_staff_event_count": 0,
+                    },
+                    "departments": [
+                        {
+                            "department_id": 1,
+                            "department_name": "客服部",
+                            "staffs": [
+                                {
+                                    "staff_id": 11,
+                                    "staff_name": "张三",
+                                    "replied_room_count": 2,
+                                    "message_count": 20,
+                                    "avg_reply_seconds": 120.0,
+                                    "timeout_count": 0,
+                                    "timeout_rate": 0.0,
+                                    "miss_count": 1,
+                                }
+                            ],
+                        }
+                    ],
+                    "unassigned_department_staffs": [],
                 },
-                "departments": [
-                    {
-                        "department_id": 1,
-                        "department_name": "客服部",
-                        "staffs": [
-                            {
-                                "staff_id": 11,
-                                "staff_name": "张三",
-                                "buckets": {"under_1": 1},
-                            }
-                        ],
+                "shared": {
+                    "coverage": {
+                        "total_event_count": 2,
+                        "individual_contrib_count": 1,
+                        "team_miss_count": 1,
+                        "bot_event_count": 0,
+                        "unmatched_staff_event_count": 0,
                     },
-                    {
-                        "department_id": 2,
-                        "department_name": "售后部",
-                        "staffs": [
-                            {
-                                "staff_id": 12,
-                                "staff_name": "李四",
-                                "buckets": {"5_15": 1},
-                            }
-                        ],
+                    "team": {
+                        "first_response_p50_seconds": 60.0,
+                        "first_response_p90_seconds": 60.0,
+                        "team_miss_count": 1,
+                        "team_miss_rate": 0.5,
                     },
-                ],
-                "unassigned_department_staffs": [{"staff_id": 13, "staff_name": "王五", "buckets": {"1_5": 1}}],
+                    "individual_contrib": [
+                        {
+                            "staff_id": 12,
+                            "staff_name": "李四",
+                            "first_response_count": 1,
+                            "replied_room_count": 1,
+                            "message_count": 5,
+                        }
+                    ],
+                },
                 "unmatched_responders": [
-                    {
-                        "staff_id": None,
-                        "staff_name": None,
-                        "responder_wx_user_id": "former-staff",
-                        "buckets": {"1_5": 1},
-                    }
+                    {"responder_wx_user_id": "former", "replied_room_count": 1, "reply_count": 1, "message_count": 0}
                 ],
             },
         )
     )
     await db_session.commit()
 
-    response = await auth_client.post(
+    resp = await auth_client.post(
         "/chat-analysis/staff-timeliness",
-        json={
-            "report_date": report_date.isoformat(),
-            "time_slot": "day",
-            "department_id": 1,
-        },
+        json={"report_date": report_date.isoformat(), "time_slot": "day"},
     )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["exclusive"]["coverage"]["total_event_count"] == 3
+    assert data["exclusive"]["departments"][0]["staffs"][0]["replied_room_count"] == 2
+    assert data["shared"]["team"]["team_miss_rate"] == 0.5
+    assert data["unmatched_responders"][0]["responder_wx_user_id"] == "former"
 
-    assert response.status_code == 200
-    data = response.json()["data"]
-    assert data["coverage"]["total_event_count"] == 5
-    assert data["coverage"]["unmatched_staff_event_count"] == 1
-    assert [department["department_id"] for department in data["departments"]] == [1]
-    assert data["unassigned_department_staffs"][0]["staff_name"] == "王五"
-    assert data["unmatched_responders"][0]["responder_wx_user_id"] == "former-staff"
+    # mode=shared → 清空独占轨
+    resp2 = await auth_client.post(
+        "/chat-analysis/staff-timeliness",
+        json={"report_date": report_date.isoformat(), "time_slot": "day", "mode": "shared"},
+    )
+    data2 = resp2.json()["data"]
+    assert data2["shared"]["team"]["team_miss_rate"] == 0.5
+    assert data2["exclusive"]["departments"] == []
+    assert data2["exclusive"]["coverage"]["total_event_count"] == 0
 
 
-async def test_staff_timeliness_supports_legacy_snapshot(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+async def test_module_status_flags(auth_client: AsyncClient, db_session: AsyncSession) -> None:
     """
-    旧报告快照缺少覆盖字段时，端点应返回零值默认摘要。
+    module-status 按各模块 JSON 非空返回布尔标记。
     :param auth_client: 已认证客户端
     :type auth_client: AsyncClient
     :param db_session: 测试数据库会话
@@ -115,29 +134,70 @@ async def test_staff_timeliness_supports_legacy_snapshot(auth_client: AsyncClien
             report_date=report_date,
             time_slot="day",
             status="succeeded",
-            source_fingerprint="b" * 64,
+            source_fingerprint="c" * 64,
             scan_window_start=datetime(2026, 8, 2, tzinfo=timezone.utc),
             scan_window_end=datetime(2026, 8, 3, tzinfo=timezone.utc),
-            staff_snapshot_json={"departments": []},
+            overview_json={"timeout_count": 1, "unanswered_count": 0, "avg_reply_seconds": 100.0},
+            behavior_analysis_json={"x": 1},
+            staff_snapshot_json={
+                "exclusive": {"departments": [{"department_id": 1, "staffs": []}]},
+                "shared": {},
+                "unmatched_responders": [],
+            },
+            demand_analysis_json=None,
+            risk_analysis_json={},
         )
     )
     await db_session.commit()
 
-    response = await auth_client.post(
-        "/chat-analysis/staff-timeliness",
+    resp = await auth_client.post(
+        "/chat-analysis/module-status",
         json={"report_date": report_date.isoformat(), "time_slot": "day"},
     )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["overview"] is True
+    assert data["behavior"] is True
+    assert data["staff_timeliness"] is True
+    assert data["demand"] is False
+    assert data["risk"] is False
+    assert data["timeout"] is True
 
-    assert response.status_code == 200
-    assert response.json()["data"] == {
-        "coverage": {
-            "total_event_count": 0,
-            "assigned_staff_event_count": 0,
-            "unmatched_staff_event_count": 0,
-            "bot_event_count": 0,
-            "unanswered_event_count": 0,
-        },
-        "departments": [],
-        "unassigned_department_staffs": [],
-        "unmatched_responders": [],
-    }
+
+async def test_module_status_and_overview_night_slot(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """
+    night（凌晨）时段报告可正常查询 module-status 与 overview。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    report_date = date(2026, 8, 3)
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=report_date,
+            time_slot="night",
+            status="succeeded",
+            source_fingerprint="d" * 64,
+            scan_window_start=datetime(2026, 8, 3, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 8, 4, tzinfo=timezone.utc),
+            overview_json={"timeout_count": 0, "unanswered_count": 1, "avg_reply_seconds": 45.0},
+        )
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post(
+        "/chat-analysis/module-status",
+        json={"report_date": report_date.isoformat(), "time_slot": "night"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["overview"] is True
+
+    resp = await auth_client.post(
+        "/chat-analysis/overview",
+        json={"report_date": report_date.isoformat(), "time_slot": "night"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["avg_reply_seconds"] == 45.0

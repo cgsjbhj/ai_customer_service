@@ -46,6 +46,11 @@ class Staff(Base):
     employee_no: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, comment="工号（可选）")
     joined_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True, comment="入职日期（可选）")
     remark: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="备注（可选）")
+    shift: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="班次展示标签 day/evening/both（仅展示，不参与配对判定）",
+    )
 
     def __repr__(self) -> str:
         return f"<Staff(id={self.id}, wx_user_id={self.wx_user_id}, name={self.name})>"

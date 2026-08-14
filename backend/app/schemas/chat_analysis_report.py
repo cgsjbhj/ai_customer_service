@@ -4,9 +4,9 @@
 # @File: chat_analysis_report.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告查询 API 的请求/响应契约
+# @Desc: 聊天分析报告查询 API 的请求/响应契约（双轨员工时效 + 纯时长超时 + 模块状态）
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import Field
 
@@ -17,78 +17,143 @@ class ReportDateRequest(CSTBaseModel):
     """按日期+时段查询报告的请求。"""
 
     report_date: str = Field(..., description="报告日期 ISO 字符串")
-    time_slot: str = Field(default="day", description="时段 day/evening")
+    time_slot: str = Field(default="day", description="时段 day/evening/night")
 
 
 class OverviewRequest(ReportDateRequest):
     """一览图请求。"""
 
 
-class StaffTimelinessRequest(ReportDateRequest):
-    """员工时效请求。"""
-
-    department_id: Optional[int] = Field(default=None, description="按部门过滤")
+class ModuleStatusRequest(ReportDateRequest):
+    """模块状态信号请求（供前端按需加载决策）。"""
 
 
-class StaffTimelinessBuckets(CSTBaseModel):
-    """员工时效固定分桶。"""
-
-    under_1: int = 0
-    one_to_five: int = Field(default=0, alias="1_5")
-    five_to_fifteen: int = Field(default=0, alias="5_15")
-    fifteen_to_thirty: int = Field(default=0, alias="15_30")
-    over_30: int = 0
-    unanswered: int = 0
-
-
+# ── 员工时效：独占轨 ─────────────────────────────────
 class StaffTimelinessItem(CSTBaseModel):
-    """员工或未匹配回复人的时效分桶。"""
+    """独占轨员工个人时效（回复量=去重群数；发送消息量=时段全量消息）。"""
 
     staff_id: Optional[int] = None
     staff_name: Optional[str] = None
     responder_wx_user_id: Optional[str] = None
-    buckets: Dict[str, int]
-    reply_count: int = 0
+    department_id: Optional[int] = None
+    replied_room_count: int = 0
     message_count: int = 0
+    avg_reply_seconds: float = 0
+    median_reply_seconds: Optional[float] = None
+    p90_reply_seconds: Optional[float] = None
+    timeout_count: int = 0
+    timeout_rate: float = 0.0
+    miss_count: int = 0
 
 
 class DepartmentTimelinessGroup(CSTBaseModel):
-    """已分配部门的员工时效分组。"""
+    """独占轨按部门分组。"""
 
     department_id: int
     department_name: str
     staffs: List[StaffTimelinessItem]
 
 
-class StaffTimelinessCoverage(CSTBaseModel):
-    """员工时效统计覆盖摘要。"""
+class ExclusiveCoverage(CSTBaseModel):
+    """独占轨覆盖摘要。"""
 
-    total_event_count: int
-    assigned_staff_event_count: int
-    unmatched_staff_event_count: int
-    bot_event_count: int
-    unanswered_event_count: int
+    total_event_count: int = 0
+    answered_count: int = 0
+    miss_count: int = 0
+    bot_event_count: int = 0
+    unmatched_staff_event_count: int = 0
+
+
+class ExclusiveTrack(CSTBaseModel):
+    """独占轨（单人单群，个人归责）。"""
+
+    coverage: ExclusiveCoverage = ExclusiveCoverage()
+    departments: List[DepartmentTimelinessGroup] = []
+    unassigned_department_staffs: List[StaffTimelinessItem] = []
+
+
+# ── 员工时效：共享轨 ─────────────────────────────────
+class SharedIndividualContrib(CSTBaseModel):
+    """共享轨个人首响贡献。"""
+
+    staff_id: Optional[int] = None
+    staff_name: Optional[str] = None
+    responder_wx_user_id: Optional[str] = None
+    replied_room_count: int = 0
+    first_response_count: int = 0
+    message_count: int = 0
+    avg_reply_seconds: float = 0
+    median_reply_seconds: Optional[float] = None
+    p90_reply_seconds: Optional[float] = None
+    timeout_count: int = 0
+    timeout_rate: float = 0.0
+
+
+class SharedTeam(CSTBaseModel):
+    """共享轨团队级 KPI。"""
+
+    first_response_p50_seconds: float = 0
+    first_response_p90_seconds: float = 0
+    team_miss_count: int = 0
+    team_miss_rate: float = 0.0
+
+
+class SharedCoverage(CSTBaseModel):
+    """共享轨覆盖摘要。"""
+
+    total_event_count: int = 0
+    individual_contrib_count: int = 0
+    team_miss_count: int = 0
+    bot_event_count: int = 0
+    unmatched_staff_event_count: int = 0
+
+
+class SharedTrack(CSTBaseModel):
+    """共享轨（多人多群，首响归属 + 团队漏接）。"""
+
+    coverage: SharedCoverage = SharedCoverage()
+    team: SharedTeam = SharedTeam()
+    individual_contrib: List[SharedIndividualContrib] = []
+
+
+class UnmatchedResponder(CSTBaseModel):
+    """未绑定群的人工回复人（待维护绑定/员工主数据）。"""
+
+    responder_wx_user_id: str
+    replied_room_count: int = 0
+    reply_count: int = 0
+    message_count: int = 0
+
+
+class StaffTimelinessRequest(ReportDateRequest):
+    """员工时效请求（支持按负责模式过滤）。"""
+
+    mode: Optional[str] = Field(
+        default=None,
+        pattern="^(exclusive|shared|all)$",
+        description="exclusive/shared/all，默认 all",
+    )
 
 
 class StaffTimelinessResponse(CSTBaseModel):
-    """员工时效完整响应。"""
+    """员工时效完整响应（独占 / 共享双轨 + 未匹配回复人）。"""
 
-    coverage: StaffTimelinessCoverage
-    departments: List[DepartmentTimelinessGroup]
-    unassigned_department_staffs: List[StaffTimelinessItem]
-    unmatched_responders: List[StaffTimelinessItem]
+    exclusive: ExclusiveTrack
+    shared: SharedTrack
+    unmatched_responders: List[UnmatchedResponder]
 
 
+# ── 客户咨询量 ────────────────────────────────────────
 class CustomerVolumeRequest(ReportDateRequest):
     """客户咨询量请求。"""
 
     top_n: Optional[int] = Field(default=None, ge=1, le=100, description="TOP N")
 
 
+# ── 超时会话清单 ──────────────────────────────────────
 class TimeoutConversationsRequest(ReportDateRequest):
-    """超时会话清单请求。"""
+    """超时会话清单请求（纯时长口径：is_timeout 或 未回复）。"""
 
-    bucket_filter: Optional[List[str]] = Field(default=None, description="桶过滤，默认 15_30/over_30/unanswered")
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
 
@@ -112,7 +177,8 @@ class TimeoutConversationItem(CSTBaseModel):
     staff_id: Optional[int] = None
     staff_name: Optional[str] = None
     department_id: Optional[int] = None
-    bucket: str
+    responsibility_mode: Optional[str] = None
+    is_timeout: Optional[bool] = None
 
 
 class TimeoutConversationsResponse(CSTBaseModel):
@@ -127,11 +193,26 @@ class TimeoutConversationsResponse(CSTBaseModel):
 class TimeoutConversationExportRequest(ReportDateRequest):
     """超时会话 Excel 导出请求。"""
 
-    bucket_filter: Optional[List[str]] = Field(default=None, description="桶过滤，默认 15_30/over_30/unanswered")
-
 
 class TimeoutConversationExportResponse(CSTBaseModel):
     """超时会话 Excel 导出响应（xlsx 字节 base64 编码，前端解码为 Blob 下载）。"""
 
     filename: str
     content_base64: str
+
+
+# ── 模块状态信号 ──────────────────────────────────────
+class ModuleStatusResponse(CSTBaseModel):
+    """各报告模块是否有非空数据（供前端按需加载）。"""
+
+    overview: bool = False
+    behavior: bool = False
+    staff_timeliness: bool = False
+    customer_volume: bool = False
+    demand: bool = False
+    sentiment: bool = False
+    service_quality: bool = False
+    product_issues: bool = False
+    risk: bool = False
+    segmentation: bool = False
+    timeout: bool = False

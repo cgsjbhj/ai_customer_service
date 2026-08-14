@@ -8,6 +8,7 @@
 #        新增模型必须在此导入, 否则迁移会漏表
 
 from app.models.base import Base
+from app.models.binding_group import BindingGroup, BindingGroupMember, BindingGroupRoom
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.models.chat_record import ChatRecordDay
 from app.models.collection_tracker import CollectionTracker
@@ -25,6 +26,9 @@ from app.models.wecom_user import WecomExternalUser
 
 __all__ = [
     "Base",
+    "BindingGroup",
+    "BindingGroupMember",
+    "BindingGroupRoom",
     "ChatAnalysisReplyEvent",
     "ChatAnalysisReport",
     "ChatRecordDay",

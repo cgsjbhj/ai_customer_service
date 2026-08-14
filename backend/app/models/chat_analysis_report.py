@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -58,7 +59,7 @@ class ChatAnalysisReport(Base):
         String(16),
         nullable=False,
         default="day",
-        comment="时段 day(09:00-18:30) / evening(18:30-21:00)",
+        comment="时段 day(09:00-18:30) / evening(18:30-24:00) / night(00:00-09:00)",
     )
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False, index=True, comment="报告状态")
     source_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, comment="源消息 SHA-256 指纹")
@@ -136,7 +137,7 @@ class ChatAnalysisReplyEvent(Base):
     __tablename__ = "chat_analysis_reply_events"
 
     report_date: Mapped[date] = mapped_column(Date, nullable=False, index=True, comment="报告日期")
-    time_slot: Mapped[str] = mapped_column(String(16), nullable=False, default="day", comment="时段 day/evening")
+    time_slot: Mapped[str] = mapped_column(String(16), nullable=False, default="day", comment="时段 day/evening/night")
     roomid: Mapped[str] = mapped_column(String(255), nullable=False, comment="群 ID")
     room_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="群名快照")
     customer_wx_user_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="客户企微 userid")
@@ -171,6 +172,30 @@ class ChatAnalysisReplyEvent(Base):
         comment="部门 ID（冗余）",
     )
     bucket: Mapped[str] = mapped_column(String(16), nullable=False, index=True, comment="分桶")
+    responsibility_mode: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        index=True,
+        comment="负责模式快照 exclusive/shared",
+    )
+    assignment_time_slot: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="命中值班时段快照 day/evening/night/all",
+    )
+    is_timeout: Mapped[Optional[bool]] = mapped_column(
+        Boolean,
+        nullable=True,
+        index=True,
+        comment="是否超时（基于单一阈值；新评价唯一口径）",
+    )
+    assigned_staff_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("staffs.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="指派负责人员工 ID 快照（独占群单人时回填，未回复归个人用）",
+    )
 
     def __repr__(self) -> str:
         return f"<ChatAnalysisReplyEvent(id={self.id}, report_date={self.report_date}, bucket={self.bucket})>"

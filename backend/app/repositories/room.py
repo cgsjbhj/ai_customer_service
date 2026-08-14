@@ -8,7 +8,7 @@
 
 from typing import Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,14 +48,31 @@ class RoomRepository(BaseRepository[Room]):
         elif has_owner is False:
             conditions.append(Room.owner_staff_id.is_(None))
         total = (await self.db.execute(select(func.count()).select_from(Room).where(*conditions))).scalar() or 0
+        # 有群名（非 NULL/非空白）的排在前面，其次按群名升序，无群名的按 ID 兜底
+        has_name = func.btrim(func.coalesce(Room.room_name, "")) != ""
         result = await self.db.execute(
             select(Room)
             .where(*conditions)
-            .order_by(Room.room_name.asc().nulls_last(), Room.id.asc())
+            .order_by(has_name.desc(), Room.room_name.asc().nulls_last(), Room.id.asc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
         return list(result.scalars().all()), total
+
+    async def list_all(self) -> List[Room]:
+        """
+        查询全部有效群（有群名的在前，其次按群名升序；供导出/批量绑定/全量选项使用）。
+
+        :return: 全部有效群列表
+        :rtype: List[Room]
+        """
+        has_name = func.btrim(func.coalesce(Room.room_name, "")) != ""
+        result = await self.db.execute(
+            select(Room)
+            .where(Room.is_deleted == 0)
+            .order_by(has_name.desc(), Room.room_name.asc().nulls_last(), Room.id.asc())
+        )
+        return list(result.scalars().all())
 
     async def set_owner(
         self,
@@ -79,6 +96,8 @@ class RoomRepository(BaseRepository[Room]):
         从 chat_record_days 同步群列表（roomid + room_name），已存在则跳过。
         返回新插入条数。
         """
+        # from_select 不触发 Python default, 仅认 server_default; 为兼容 create_all 测试 schema(无 server_default)
+        # 及保证语义明确, is_active/is_deleted 用 literal 显式给值; id/created_at/updated_at 仍由 DB 序列/server_default 填充
         stmt = (
             pg_insert(Room)
             .from_select(
@@ -86,6 +105,8 @@ class RoomRepository(BaseRepository[Room]):
                 select(
                     ChatRecordDay.roomid,
                     func.max(ChatRecordDay.room_name),
+                    literal(True),
+                    literal(0),
                 )
                 .where(ChatRecordDay.is_deleted == 0)
                 .group_by(ChatRecordDay.roomid),
@@ -95,6 +116,27 @@ class RoomRepository(BaseRepository[Room]):
         )
         result = await self.db.execute(stmt)
         return len(result.all())
+
+    async def ensure_registered(self, roomid: str, room_name: Optional[str]) -> None:
+        """
+        单条 upsert 群主数据：roomid 不存在则新增，已存在则刷新 room_name。
+
+        :param roomid: 企微群聊 ID
+        :type roomid: str
+        :param room_name: 群名（可为 None）
+        :type room_name: Optional[str]
+        :return: None
+        :rtype: None
+        """
+        if room_name:
+            stmt = (
+                pg_insert(Room)
+                .values(roomid=roomid, room_name=room_name)
+                .on_conflict_do_update(index_elements=["roomid"], set_={"room_name": room_name})
+            )
+        else:
+            stmt = pg_insert(Room).values(roomid=roomid).on_conflict_do_nothing(index_elements=["roomid"])
+        await self.db.execute(stmt)
 
     async def map_roomid_to_owner_userid(self, roomids: List[str]) -> Dict[str, str]:
         """

@@ -4,7 +4,7 @@
 # @File: test_chat_analysis_report_repository.py
 # @Author: 万思磊
 # @Date: 2026/8/3
-# @Desc: 聊天分析员工时效覆盖聚合测试
+# @Desc: 聊天分析报告仓储测试 — 时长口径 overview / 超时过滤 / 事件拉取
 
 from datetime import date
 from typing import Optional
@@ -21,20 +21,28 @@ async def _add_event(
     db_session: AsyncSession,
     report_date: date,
     question_msgid: str,
-    bucket: str,
+    *,
+    bucket: str = "under_1",
     responder_type: Optional[int] = None,
     staff: Optional[Staff] = None,
     responder_wx_user_id: Optional[str] = None,
+    roomid: str = "room-1",
+    reply_msgid: Optional[str] = None,
+    reply_duration_seconds: Optional[int] = None,
+    is_timeout: Optional[bool] = None,
+    responsibility_mode: Optional[str] = None,
+    assigned_staff_id: Optional[int] = None,
 ) -> None:
     """
     添加一条时效事件。
+
     :param db_session: 测试数据库会话
     :type db_session: AsyncSession
     :param report_date: 报告日期
     :type report_date: date
     :param question_msgid: 问题消息 ID
     :type question_msgid: str
-    :param bucket: 时效分桶
+    :param bucket: 遗留分桶（默认 under_1）
     :type bucket: str
     :param responder_type: 回复人类型
     :type responder_type: Optional[int]
@@ -42,6 +50,18 @@ async def _add_event(
     :type staff: Optional[Staff]
     :param responder_wx_user_id: 未匹配人工回复人企微 ID
     :type responder_wx_user_id: Optional[str]
+    :param roomid: 群 ID
+    :type roomid: str
+    :param reply_msgid: 回复消息 ID（None 表示未回复）
+    :type reply_msgid: Optional[str]
+    :param reply_duration_seconds: 回复等待时长（秒）
+    :type reply_duration_seconds: Optional[int]
+    :param is_timeout: 是否超时
+    :type is_timeout: Optional[bool]
+    :param responsibility_mode: 负责模式快照
+    :type responsibility_mode: Optional[str]
+    :param assigned_staff_id: 指派负责人
+    :type assigned_staff_id: Optional[int]
     :return: None
     :rtype: None
     """
@@ -49,7 +69,7 @@ async def _add_event(
         ChatAnalysisReplyEvent(
             report_date=report_date,
             time_slot="day",
-            roomid="room-1",
+            roomid=roomid,
             customer_wx_user_id=f"customer-{question_msgid}",
             question_msgid=question_msgid,
             question_msgtime=1_700_000_000_000,
@@ -59,99 +79,105 @@ async def _add_event(
             responder_wx_user_id=responder_wx_user_id,
             department_id=staff.department_id if staff else None,
             bucket=bucket,
+            reply_msgid=reply_msgid,
+            reply_duration_seconds=reply_duration_seconds,
+            is_timeout=is_timeout,
+            responsibility_mode=responsibility_mode,
+            assigned_staff_id=assigned_staff_id,
         )
     )
 
 
-async def test_aggregate_staff_timeliness_reconciles_every_event(
-    db_session: AsyncSession,
-) -> None:
-    """
-    已归属、无部门、未匹配人工、机器人及未回复事件均应进入覆盖摘要。
-    :param db_session: 测试数据库会话
-    :type db_session: AsyncSession
-    :return: None
-    :rtype: None
-    """
+async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
+    """overview 为纯时长口径：平均等待/超时数/超时率/未回复数，不再有 buckets。"""
     report_date = date(2026, 8, 1)
     department = Department(name="客服部", code="service")
     db_session.add(department)
     await db_session.flush()
-    assigned_staff = Staff(wx_user_id="staff-1", name="张三", department_id=department.id)
-    unassigned_staff = Staff(wx_user_id="staff-2", name="李四", department_id=None)
-    db_session.add_all([assigned_staff, unassigned_staff])
+    staff = Staff(wx_user_id="staff-1", name="张三", department_id=department.id)
+    db_session.add(staff)
     await db_session.flush()
 
-    await _add_event(db_session, report_date, "q-assigned", "under_1", 2, assigned_staff)
-    await _add_event(db_session, report_date, "q-unassigned", "5_15", 2, unassigned_staff)
     await _add_event(
         db_session,
         report_date,
-        "q-unmatched",
-        "1_5",
-        2,
-        responder_wx_user_id="former-staff",
+        "q1",
+        responder_type=2,
+        staff=staff,
+        reply_msgid="m1",
+        reply_duration_seconds=60,
+        is_timeout=False,
+        responsibility_mode="exclusive",
     )
-    await _add_event(db_session, report_date, "q-bot", "under_1", 1)
-    await _add_event(db_session, report_date, "q-unanswered", "unanswered")
+    await _add_event(
+        db_session,
+        report_date,
+        "q2",
+        responder_type=2,
+        staff=staff,
+        reply_msgid="m2",
+        reply_duration_seconds=1000,
+        is_timeout=True,
+        responsibility_mode="exclusive",
+    )
+    await _add_event(db_session, report_date, "q3", bucket="unanswered")  # reply_msgid 默认 None → 未回复
+    await _add_event(
+        db_session, report_date, "q4", responder_type=1, reply_msgid="m4", reply_duration_seconds=30, is_timeout=False
+    )
     await db_session.flush()
 
-    result = await ChatAnalysisReportRepository(db_session).aggregate_staff_timeliness(report_date, "day")
+    ov = await ChatAnalysisReportRepository(db_session).aggregate_overview(report_date, "day")
 
-    assert result["coverage"] == {
-        "total_event_count": 5,
-        "assigned_staff_event_count": 2,
-        "unmatched_staff_event_count": 1,
-        "bot_event_count": 1,
-        "unanswered_event_count": 1,
-    }
-    assert (
-        result["coverage"]["assigned_staff_event_count"]
-        + result["coverage"]["unmatched_staff_event_count"]
-        + result["coverage"]["bot_event_count"]
-        + result["coverage"]["unanswered_event_count"]
-        == result["coverage"]["total_event_count"]
+    assert ov["total_turns"] == 4
+    assert ov["answered_count"] == 3
+    assert ov["avg_reply_seconds"] == 363.3  # (60+1000+30)/3
+    assert ov["timeout_count"] == 1
+    assert ov["timeout_rate"] == round(1 / 3, 4)
+    assert ov["unanswered_count"] == 1
+    assert ov["customer_count"] == 4
+    assert ov["staff_count"] == 1
+    assert "buckets" not in ov
+
+
+async def test_list_timeout_conversations_filters_by_is_timeout_or_unanswered(
+    db_session: AsyncSession,
+) -> None:
+    """超时清单只返回 is_timeout=True 或未回复；按时长倒序、未回复置后。"""
+    report_date = date(2026, 8, 2)
+    await _add_event(
+        db_session,
+        report_date,
+        "t1",
+        reply_msgid="m1",
+        reply_duration_seconds=60,
+        is_timeout=False,
+        responsibility_mode="exclusive",
     )
-    assert result["staffs"] == [
-        {
-            "staff_id": assigned_staff.id,
-            "staff_name": "张三",
-            "department_id": department.id,
-            "buckets": {
-                "under_1": 1,
-                "1_5": 0,
-                "5_15": 0,
-                "15_30": 0,
-                "over_30": 0,
-                "unanswered": 0,
-            },
-        },
-        {
-            "staff_id": unassigned_staff.id,
-            "staff_name": "李四",
-            "department_id": None,
-            "buckets": {
-                "under_1": 0,
-                "1_5": 0,
-                "5_15": 1,
-                "15_30": 0,
-                "over_30": 0,
-                "unanswered": 0,
-            },
-        },
-    ]
-    assert result["unmatched_responders"] == [
-        {
-            "staff_id": None,
-            "staff_name": None,
-            "responder_wx_user_id": "former-staff",
-            "buckets": {
-                "under_1": 0,
-                "1_5": 1,
-                "5_15": 0,
-                "15_30": 0,
-                "over_30": 0,
-                "unanswered": 0,
-            },
-        }
-    ]
+    await _add_event(
+        db_session,
+        report_date,
+        "t2",
+        reply_msgid="m2",
+        reply_duration_seconds=1000,
+        is_timeout=True,
+        responsibility_mode="exclusive",
+    )
+    await _add_event(db_session, report_date, "t3", bucket="unanswered")
+    await db_session.flush()
+
+    events, total = await ChatAnalysisReportRepository(db_session).list_timeout_conversations(report_date, "day", 1, 20)
+
+    assert total == 2
+    assert [e.question_msgid for e in events] == ["t2", "t3"]  # t2 超时(1000s) 在前，t3 未回复置后
+
+
+async def test_list_slot_events_returns_all(db_session: AsyncSession) -> None:
+    """list_slot_events 返回该时段全部事件（供归责策略）。"""
+    report_date = date(2026, 8, 3)
+    await _add_event(db_session, report_date, "s1", responsibility_mode="exclusive")
+    await _add_event(db_session, report_date, "s2", responsibility_mode="shared")
+    await db_session.flush()
+
+    events = await ChatAnalysisReportRepository(db_session).list_slot_events(report_date, "day")
+    assert len(events) == 2
+    assert {e.responsibility_mode for e in events} == {"exclusive", "shared"}

@@ -41,3 +41,25 @@ export function bindRoomOwner(data: RoomBindOwnerRequest): Promise<RoomPublic> {
 export function syncRooms(): Promise<{ inserted: number }> {
   return request.post('/rooms/sync', {}) as unknown as Promise<{ inserted: number }>
 }
+
+export interface RoomExportData {
+  filename: string
+  content_base64: string
+}
+
+export function exportRooms(): Promise<RoomExportData> {
+  return request.post('/rooms/export', {}) as unknown as Promise<RoomExportData>
+}
+
+export interface RoomImportResult {
+  total_rows: number
+  renamed: number
+  bound: number
+  cleared: number
+  unknown_roomids: string[]
+  unknown_staff_ids: string[]
+}
+
+export function importRoomBindings(content_base64: string): Promise<RoomImportResult> {
+  return request.post('/rooms/import', { content_base64 }) as unknown as Promise<RoomImportResult>
+}

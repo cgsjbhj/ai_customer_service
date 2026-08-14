@@ -7,7 +7,7 @@
 # @Desc: 群主数据 Pydantic 契约
 
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from pydantic import ConfigDict, Field
 
@@ -20,7 +20,8 @@ class RoomListRequest(CSTBaseModel):
     keyword: Optional[str] = Field(default=None, description="关键字（群名/群 ID）")
     has_owner: Optional[bool] = Field(default=None, description="按是否已绑负责人过滤")
     page: int = Field(default=1, ge=1)
-    page_size: int = Field(default=20, ge=1, le=100)
+    # le=1000: 绑定组页下拉需一次拉全量选项 (前端 page_size=500), 100 太紧导致 422
+    page_size: int = Field(default=20, ge=1, le=1000)
 
 
 class RoomBindOwnerRequest(CSTBaseModel):
@@ -52,3 +53,27 @@ class RoomListResponse(CSTBaseModel):
     page: int
     page_size: int
     total: int
+
+
+class RoomImportRequest(CSTBaseModel):
+    """群绑定批量导入请求（xlsx 字节 base64）。"""
+
+    content_base64: str = Field(..., description="导入文件 xlsx 字节 base64")
+
+
+class RoomImportResponse(CSTBaseModel):
+    """群绑定批量导入结果。"""
+
+    total_rows: int
+    renamed: int = 0
+    bound: int
+    cleared: int
+    unknown_roomids: List[str] = []
+    unknown_staff_ids: List[str] = []
+
+
+class RoomExportResponse(CSTBaseModel):
+    """群绑定导出响应（xlsx 字节 base64）。"""
+
+    filename: str
+    content_base64: str

@@ -19,17 +19,9 @@ from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
 
 CST = timezone(timedelta(hours=8))
 
-_BUCKET_LABELS = {
-    "under_1": "<1分钟",
-    "1_5": "1-5分钟",
-    "5_15": "5-15分钟",
-    "15_30": "15-30分钟",
-    "over_30": ">30分钟",
-    "unanswered": "未回复",
-}
 _HEADER_FILL = PatternFill(start_color="FF2D8CF0", end_color="FF2D8CF0", fill_type="solid")
 _HEADER_FONT = Font(color="FFFFFFFF", bold=True)
-_HEADERS = ["群名", "客户", "问题", "提问时间", "回复人", "等待时长", "分桶"]
+_HEADERS = ["群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时"]
 
 
 def _format_msgtime(ms: Optional[int]) -> str:
@@ -58,6 +50,13 @@ def _format_responder(event: Any) -> str:
     return getattr(event, "staff_name", None) or "-"
 
 
+def _format_is_timeout(event: Any) -> str:
+    """是否超时：未回复/是/否（纯时长单一口径）。"""
+    if getattr(event, "reply_duration_seconds", None) is None:
+        return "未回复"
+    return "是" if getattr(event, "is_timeout", False) else "否"
+
+
 def build_timeout_xlsx(events: List[Any]) -> bytes:
     """
     把超时会话事件列表渲染为 xlsx 字节（首行表头，列与前端表格一致，文本格式化）。
@@ -84,7 +83,7 @@ def build_timeout_xlsx(events: List[Any]) -> bytes:
                 _format_msgtime(e.question_msgtime),
                 _format_responder(e),
                 _format_duration(e.reply_duration_seconds),
-                _BUCKET_LABELS.get(e.bucket, e.bucket or "-"),
+                _format_is_timeout(e),
             ]
         )
     # 列宽
@@ -100,21 +99,19 @@ async def export_timeout_conversations(
     db: AsyncSession,
     report_date_str: str,
     time_slot: str,
-    bucket_filter: Optional[List[str]] = None,
 ) -> Tuple[str, str]:
     """
-    导出某日某时段全部超时会话为 xlsx，返回 (filename, content_base64)。
+    导出某日某时段全部超时（is_timeout）或未回复会话为 xlsx，返回 (filename, content_base64)。
 
     :param report_date_str: 报告日期 ISO 字符串
-    :param time_slot: day / evening
-    :param bucket_filter: 分桶过滤；None 时默认 15_30/over_30/unanswered
+    :param time_slot: day / evening / night
     :return: (文件名, xlsx 字节 base64)
     :rtype: Tuple[str, str]
     """
     from datetime import date as date_cls
 
     target = date_cls.fromisoformat(report_date_str)
-    events = await ChatAnalysisReportRepository(db).list_all_timeout_conversations(target, time_slot, bucket_filter)
+    events = await ChatAnalysisReportRepository(db).list_all_timeout_conversations(target, time_slot)
     xlsx_bytes = build_timeout_xlsx(events)
     filename = f"timeout_conversations_{report_date_str}_{time_slot}.xlsx"
     content_base64 = base64.b64encode(xlsx_bytes).decode("ascii")

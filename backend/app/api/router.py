@@ -9,6 +9,7 @@
 from fastapi import APIRouter
 
 from app.api.endpoints import (
+    binding_groups,
     chat_analysis_report,
     chat_record,
     departments,
@@ -26,6 +27,7 @@ from app.api.endpoints import (
 # 注意: auth.router 不在本聚合中, 由 urls.py 单独挂载以绕过全局认证
 #       conversations.router 不在本聚合中, 由 urls.py 单独挂载以支持 webhook 匿名模式
 router = APIRouter()
+router.include_router(binding_groups.router)
 router.include_router(chat_analysis_report.router)
 router.include_router(chat_record.router)
 router.include_router(departments.router)

@@ -27,6 +27,8 @@ from app.services.chat_analysis_report import (
     ChatAnalysisReportService,
     MAX_TRANSCRIPT_CHARS,
     CST,
+    SLOT_LABELS,
+    TIME_SLOTS,
 )
 from utils.logger_setup import logger
 
@@ -100,9 +102,7 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
     service.repository.get_by_date_and_slot = AsyncMock(return_value=None)
     service.repository.replace_events = AsyncMock()
     service.repository.aggregate_overview = AsyncMock(return_value={})
-    service.repository.aggregate_staff_timeliness = AsyncMock(
-        return_value={"coverage": {}, "staffs": [], "unmatched_responders": []}
-    )
+    service.repository.list_slot_events = AsyncMock(return_value=[])
     service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
     service._build_events = AsyncMock(return_value=([], {"excluded_msgids": ["ending"], "excluded_count": 1}))
     service._map_department_names = AsyncMock(return_value={})
@@ -857,58 +857,48 @@ async def test_backfill_source_names_uses_repo_lookups(
     assert items[1].customer_name is None
 
 
-# ─ 特殊分组多负责人配对口径 ────────────────────────────────────────
+# ─ 绑定组配对口径（数据驱动）────────────────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_map_roomid_to_bound_responders_special_group_union(
+async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """值班群（特殊前缀）→ 已绑定 ∪ 特殊负责人；普通群 → 仅已绑定。"""
+    """配对口径由绑定组仓储数据驱动；room_name 不再影响口径，特殊分组配置不再生效。"""
+    from app.repositories.binding_group import ResponderResolution
     from app.services import room_service as rs
 
-    monkeypatch.setattr(
-        rs.settings,
-        "CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES",
-        ["【央厨】", "【新架构】", "【轻巧】"],
-    )
-    monkeypatch.setattr(
-        rs.settings,
-        "CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS",
-        ["zhibanjingli", "linyanchan", "tanzhengrong", "TianYi", "zouye"],
-    )
+    captured: dict = {}
 
-    repo = MagicMock()
-    repo.map_roomid_to_owner_userid = AsyncMock(return_value={"r_normal": "wx_a", "r_special_bound": "wx_b"})
-    monkeypatch.setattr(rs.RoomRepository, "__init__", lambda self, db: None)
-    monkeypatch.setattr(rs.RoomRepository, "map_roomid_to_owner_userid", repo.map_roomid_to_owner_userid)
+    async def fake_resolve(self: object, roomids: list, time_slot: str) -> dict:
+        captured["roomids"] = list(roomids)
+        captured["time_slot"] = time_slot
+        return {
+            "r_exclusive": ResponderResolution(
+                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+            ),
+            "r_shared": ResponderResolution(
+                responder_wx_user_ids={"wx_b", "wx_c"}, mode="shared", responder_staff_ids={2, 3}
+            ),
+        }
+
+    monkeypatch.setattr(rs.BindingGroupRepository, "resolve_responders", fake_resolve)
 
     pairs = [
-        ("r_normal", "普通群"),
-        ("r_special_bound", "【央厨】VIP值班群"),
-        ("r_special_unbound", "【新架构】测试群"),
-        ("r_no_owner", "无绑定普通群"),
+        ("r_exclusive", "普通群"),
+        ("r_shared", "【央厨】值班群"),
+        ("r_unbound", "无绑定群"),
     ]
-    result = await rs.map_roomid_to_bound_responders(AsyncMock(), pairs)
+    result = await rs.map_roomid_to_bound_responders(AsyncMock(), pairs, "day")
 
-    assert result["r_normal"] == {"wx_a"}
-    assert result["r_special_bound"] == {
-        "wx_b",
-        "zhibanjingli",
-        "linyanchan",
-        "tanzhengrong",
-        "TianYi",
-        "zouye",
-    }
-    assert result["r_special_unbound"] == {
-        "zhibanjingli",
-        "linyanchan",
-        "tanzhengrong",
-        "TianYi",
-        "zouye",
-    }
-    # 无绑定普通群不出现在结果中
-    assert "r_no_owner" not in result
+    # 透传 roomids（保序）与 time_slot；room_name 不再参与口径
+    assert captured["roomids"] == ["r_exclusive", "r_shared", "r_unbound"]
+    assert captured["time_slot"] == "day"
+    assert result["r_exclusive"].responder_wx_user_ids == {"wx_a"}
+    assert result["r_exclusive"].mode == "exclusive"
+    assert result["r_shared"].mode == "shared"
+    # 未命中的群不在结果中
+    assert "r_unbound" not in result
 
 
 # ─ 超时会话 Excel 导出 ────────────────────────────────────────────
@@ -935,6 +925,7 @@ def test_build_timeout_xlsx_roundtrip() -> None:
             staff_name="李四",
             reply_duration_seconds=975,
             bucket="over_30",
+            is_timeout=True,
         ),
         SimpleNamespace(
             room_name=None,
@@ -947,6 +938,7 @@ def test_build_timeout_xlsx_roundtrip() -> None:
             staff_name=None,
             reply_duration_seconds=None,
             bucket="unanswered",
+            is_timeout=None,
         ),
     ]
     xlsx_bytes = build_timeout_xlsx(events)
@@ -955,13 +947,13 @@ def test_build_timeout_xlsx_roundtrip() -> None:
     wb = load_workbook(BytesIO(decoded))
     sheet = wb.active
     rows = list(sheet.iter_rows(values_only=True))
-    assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "分桶")
+    assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时")
     assert rows[1][0] == "VIP群"
     assert rows[1][2] == "什么时候发货 换行"  # 换行被压扁
     assert rows[1][3] == "08-06 00:00:00"
     assert rows[1][4] == "李四"
     assert rows[1][5] == "16分15秒"
-    assert rows[1][6] == ">30分钟"
+    assert rows[1][6] == "是"
     # 机器人 + 未回复
     assert rows[2][0] == "r2"
     assert rows[2][3] == "-"
@@ -1058,43 +1050,70 @@ def test_slot_window_ms_evening_to_midnight() -> None:
     assert end_ms > start_ms
 
 
-@pytest.mark.asyncio
-async def test_aggregate_staff_timeliness_reply_count_sums_buckets(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """aggregate_staff_timeliness 返回的每条记录 reply_count = 5 个已回复分桶之和（不含 unanswered）。"""
-    from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
+def test_slot_window_ms_night_same_day() -> None:
+    """凌晨时段 00:00-09:00 归当天报告：窗口不跨日，左闭右开。"""
+    service = ChatAnalysisReportService(AsyncMock())
+    start_ms, end_ms = service._slot_window_ms(date(2026, 8, 5), "night")
+    from datetime import datetime as _dt
 
-    # 构造伪 rows：一个员工 + 一个未匹配回复人，各覆盖多分桶
-    fake_rows = [
-        # staff_id, staff_name, dept_id, responder_wx_user_id, bucket, count
-        (10, "张三", 1, "wx_a", "under_1", 3),
-        (10, "张三", 1, "wx_a", "1_5", 5),
-        (10, "张三", 1, "wx_a", "5_15", 2),
-        (10, "张三", 1, "wx_a", "15_30", 1),
-        (10, "张三", 1, "wx_a", "over_30", 0),
-        (10, "张三", 1, "wx_a", "unanswered", 0),
-        (None, None, None, "wx_x", "1_5", 4),
-        (None, None, None, "wx_x", "over_30", 1),
+    start = _dt.fromtimestamp(start_ms / 1000, tz=CST)
+    end = _dt.fromtimestamp(end_ms / 1000, tz=CST)
+    assert start.strftime("%m-%d %H:%M") == "08-05 00:00"
+    assert end.strftime("%m-%d %H:%M") == "08-05 09:00"
+    assert end_ms > start_ms
+
+
+def test_time_slots_and_labels_include_night() -> None:
+    """时段常量与标签同步包含 night。"""
+    assert TIME_SLOTS["night"] == (0, 0, 9, 0)
+    assert SLOT_LABELS["night"] == "凌晨(00:00-09:00)"
+
+
+def test_dedup_bursts_drops_large_run_keeps_small() -> None:
+    """连续重复 >= 阈值整段丢弃；小重复保留首条；threshold<=1 不去重。"""
+    service = ChatAnalysisReportService(AsyncMock())
+
+    def msg(sender: int, user: str, content: str, t: int) -> Dict[str, Any]:
+        return {
+            "msgid": f"m{t}",
+            "sender_type": sender,
+            "from_user": user,
+            "content": content,
+            "msgtime": t,
+            "index": 0,
+        }
+
+    messages = [
+        msg(3, "c1", "你好", 1),
+        msg(3, "c1", "你好", 2),
+        msg(3, "c1", "你好", 3),  # burst 3 < 5 → 保留首条
+        msg(2, "s1", "spam", 4),
+        msg(2, "s1", "spam", 5),
+        msg(2, "s1", "spam", 6),
+        msg(2, "s1", "spam", 7),
+        msg(2, "s1", "spam", 8),  # burst 5 >= 5 → 整段丢弃
+        msg(3, "c2", "bye", 9),  # 保留
     ]
-    # 覆盖摘要 5 列：total / assigned / unmatched / bot / unanswered
-    fake_coverage = (100, 50, 10, 5, 35)
+    out = service._dedup_bursts(messages, 5)
+    assert [m["content"] for m in out] == ["你好", "bye"]
 
-    db = AsyncMock()
-    db.execute = AsyncMock(
-        side_effect=[
-            SimpleNamespace(one=lambda: fake_coverage, all=lambda: []),
-            SimpleNamespace(one=lambda: None, all=lambda: fake_rows),
-        ]
-    )
+    # threshold <= 1 → 不去重
+    assert service._dedup_bursts(messages, 1) == messages
 
-    repo = ChatAnalysisReportRepository(db)
-    result = await repo.aggregate_staff_timeliness(date(2026, 8, 1), "day")
 
-    staffs = result["staffs"]
-    assert len(staffs) == 1
-    assert staffs[0]["reply_count"] == 11  # 3+5+2+1+0
-    assert staffs[0]["buckets"]["unanswered"] == 0
-    unmatched = result["unmatched_responders"]
-    assert len(unmatched) == 1
-    assert unmatched[0]["reply_count"] == 5  # 4+1
+def test_drop_notice_messages_filters_maiqing_marker() -> None:
+    """字面包含【麦擎咨询】整条丢弃；括号内带空格的变体/无括号提及不过滤。"""
+    service = ChatAnalysisReportService(AsyncMock())
+
+    def msg(mid: str, content: str) -> Dict[str, Any]:
+        return {"msgid": mid, "sender_type": 3, "from_user": "c", "content": content, "msgtime": 0, "index": 0}
+
+    messages = [
+        msg("1", "【麦擎咨询】广告"),
+        msg("2", "【 麦擎咨询 】带空格"),  # 括号内带空格 → 不命中字面标识
+        msg("3", "【麦擎咨询】\n换行广告"),  # 字面包含 → 命中
+        msg("4", "正常咨询"),
+        msg("5", "提到麦擎咨询但无括号"),
+    ]
+    out = service._drop_notice_messages(messages)
+    assert [m["msgid"] for m in out] == ["2", "4", "5"]

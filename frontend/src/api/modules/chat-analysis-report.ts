@@ -1,50 +1,94 @@
 import request from '@/api/request'
 
 // ── 通用 ──────────────────────────────────────────────
-export interface BucketCounts {
-  under_1: number
-  '1_5': number
-  '5_15': number
-  '15_30': number
-  over_30: number
-  unanswered: number
-}
-
 export interface OverviewKpi {
   total_turns: number
   avg_reply_seconds: number
+  answered_count: number
+  timeout_count: number
+  timeout_rate: number
   unanswered_count: number
   customer_count: number
   staff_count: number
-  buckets: BucketCounts
 }
 
-// ── 员工时效 ──────────────────────────────────────────
+// ── 员工时效：独占轨 ──────────────────────────────────
 export interface StaffTimelinessItem {
   staff_id: number | null
   staff_name: string | null
   responder_wx_user_id?: string | null
-  buckets: BucketCounts
-  reply_count?: number
-  message_count?: number
+  department_id?: number | null
+  replied_room_count: number
+  message_count: number
+  avg_reply_seconds: number
+  median_reply_seconds: number | null
+  p90_reply_seconds: number | null
+  timeout_count: number
+  timeout_rate: number
+  miss_count: number
 }
 export interface DepartmentTimelinessGroup {
   department_id: number
   department_name: string
   staffs: StaffTimelinessItem[]
 }
-export interface StaffTimelinessCoverage {
+export interface ExclusiveCoverage {
   total_event_count: number
-  assigned_staff_event_count: number
-  unmatched_staff_event_count: number
+  answered_count: number
+  miss_count: number
   bot_event_count: number
-  unanswered_event_count: number
+  unmatched_staff_event_count: number
 }
-export interface StaffTimelinessData {
-  coverage: StaffTimelinessCoverage
+export interface ExclusiveTrack {
+  coverage: ExclusiveCoverage
   departments: DepartmentTimelinessGroup[]
   unassigned_department_staffs: StaffTimelinessItem[]
-  unmatched_responders: StaffTimelinessItem[]
+}
+
+// ── 员工时效：共享轨 ──────────────────────────────────
+export interface SharedIndividualContrib {
+  staff_id: number | null
+  staff_name: string | null
+  responder_wx_user_id?: string | null
+  replied_room_count: number
+  first_response_count: number
+  message_count: number
+  avg_reply_seconds: number
+  median_reply_seconds: number | null
+  p90_reply_seconds: number | null
+  timeout_count: number
+  timeout_rate: number
+}
+export interface SharedTeam {
+  first_response_p50_seconds: number
+  first_response_p90_seconds: number
+  team_miss_count: number
+  team_miss_rate: number
+}
+export interface SharedCoverage {
+  total_event_count: number
+  individual_contrib_count: number
+  team_miss_count: number
+  bot_event_count: number
+  unmatched_staff_event_count: number
+}
+export interface SharedTrack {
+  coverage: SharedCoverage
+  team: SharedTeam
+  individual_contrib: SharedIndividualContrib[]
+}
+
+// ── 员工时效：未匹配回复人 ────────────────────────────
+export interface UnmatchedResponder {
+  responder_wx_user_id: string
+  replied_room_count: number
+  reply_count: number
+  message_count: number
+}
+export interface StaffTimelinessData {
+  exclusive: ExclusiveTrack
+  shared: SharedTrack
+  unmatched_responders: UnmatchedResponder[]
 }
 
 // ── 客户咨询量 ────────────────────────────────────────
@@ -185,7 +229,8 @@ export interface TimeoutConversationItem {
   staff_id: number | null
   staff_name: string | null
   department_id: number | null
-  bucket: string
+  responsibility_mode: string | null
+  is_timeout: boolean | null
 }
 export interface TimeoutConversationsResponse {
   items: TimeoutConversationItem[]
@@ -194,11 +239,27 @@ export interface TimeoutConversationsResponse {
   total: number
 }
 
+// ── 模块状态信号 ──────────────────────────────────────
+export interface ModuleStatusData {
+  overview: boolean
+  behavior: boolean
+  staff_timeliness: boolean
+  customer_volume: boolean
+  demand: boolean
+  sentiment: boolean
+  service_quality: boolean
+  product_issues: boolean
+  risk: boolean
+  segmentation: boolean
+  timeout: boolean
+}
+
 // ── 时段选项 ──────────────────────────────────────────
-export type TimeSlot = 'day' | 'evening'
+export type TimeSlot = 'day' | 'evening' | 'night'
 export const SLOT_OPTIONS: { label: string; value: TimeSlot }[] = [
   { label: '白天 (09:00-18:30)', value: 'day' },
   { label: '晚间 (18:30-24:00)', value: 'evening' },
+  { label: '凌晨 (00:00-09:00)', value: 'night' },
 ]
 
 export interface ReportDateSlot {
@@ -210,6 +271,9 @@ export interface ReportDateSlot {
 export function listReportDateSlots(): Promise<ReportDateSlot[]> {
   return request.post('/chat-analysis/dates', {}) as unknown as Promise<ReportDateSlot[]>
 }
+export function getModuleStatus(report_date: string, time_slot: TimeSlot): Promise<ModuleStatusData> {
+  return request.post('/chat-analysis/module-status', { report_date, time_slot }) as unknown as Promise<ModuleStatusData>
+}
 export function getOverview(report_date: string, time_slot: TimeSlot): Promise<OverviewKpi> {
   return request.post('/chat-analysis/overview', { report_date, time_slot }) as unknown as Promise<OverviewKpi>
 }
@@ -217,10 +281,10 @@ export function getBehavior(report_date: string, time_slot: TimeSlot): Promise<B
   return request.post('/chat-analysis/behavior', { report_date, time_slot }) as unknown as Promise<BehaviorData>
 }
 export function getStaffTimeliness(
-  report_date: string, time_slot: TimeSlot, department_id?: number | null
+  report_date: string, time_slot: TimeSlot, mode?: 'exclusive' | 'shared' | 'all'
 ): Promise<StaffTimelinessData> {
   return request.post('/chat-analysis/staff-timeliness', {
-    report_date, time_slot, department_id: department_id ?? undefined,
+    report_date, time_slot, mode: mode ?? undefined,
   }) as unknown as Promise<StaffTimelinessData>
 }
 export function getCustomerVolume(report_date: string, time_slot: TimeSlot, top_n?: number): Promise<CustomerVolumeData> {
@@ -256,7 +320,6 @@ export function getReportMarkdown(report_date: string, time_slot: TimeSlot): Pro
 export function getTimeoutConversations(requestData: {
   report_date: string
   time_slot: TimeSlot
-  bucket_filter?: string[]
   page?: number
   page_size?: number
 }): Promise<TimeoutConversationsResponse> {
@@ -270,7 +333,6 @@ export interface TimeoutConversationExportData {
 export function exportTimeoutConversations(requestData: {
   report_date: string
   time_slot: TimeSlot
-  bucket_filter?: string[]
 }): Promise<TimeoutConversationExportData> {
   return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
 }

@@ -44,6 +44,12 @@ class Conversation(Base):
         index=True,
         comment="使用的 Agent 标识",
     )
+    client: Mapped[str] = mapped_column(
+        String(64),
+        default="",
+        nullable=False,
+        comment="平台级来源标识 (如 yjy_wework), 区别于 send_source 发送通道",
+    )
     title: Mapped[str] = mapped_column(
         String(255),
         default="新对话",

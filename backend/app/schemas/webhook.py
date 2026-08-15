@@ -25,6 +25,7 @@ class WebhookRequest(CSTBaseModel):
     pic: str = ""
     messageId: str = ""
     senderName: str = ""
+    senderId: str = ""
 
 
 class WebhookTaskPayload(CSTBaseModel):
@@ -42,5 +43,6 @@ class WebhookTaskPayload(CSTBaseModel):
     pic: str = ""
     message_id: str = ""
     is_group_chat: bool = False
+    client: str = ""
     history: list = []
     webhook_extra: Dict[str, Any] = {}

@@ -27,6 +27,7 @@ import {
   updateKnowledge,
 } from '@/api/modules/knowledge'
 import type { KnowledgeItem, KnowledgeListResponse } from '@/api/modules/knowledge'
+import PageLayout from '@/components/common/PageLayout.vue'
 
 // ── 状态 ──────────────────────────────────────────────
 const items = ref<KnowledgeItem[]>([])
@@ -309,84 +310,92 @@ onMounted(() => {
 
 <template>
   <div class="knowledge-view">
-    <!-- 搜索区域 -->
-    <n-card title="知识库" :bordered="false" class="search-card">
-      <n-grid :cols="24" :x-gap="12" :y-gap="12">
-        <n-gi :span="6">
-          <n-input
-            v-model:value="searchForm.keyword"
-            placeholder="原始文本搜索"
-            clearable
-            @keyup.enter="onSearch"
-          />
-        </n-gi>
-        <n-gi :span="4">
-          <n-input
-            v-model:value="searchForm.uploader"
-            placeholder="上传人"
-            clearable
-            @keyup.enter="onSearch"
-          />
-        </n-gi>
-        <n-gi :span="4">
-          <n-input
-            v-model:value="searchForm.business_module"
-            placeholder="业务模块名"
-            clearable
-            @keyup.enter="onSearch"
-          />
-        </n-gi>
-        <n-gi :span="3">
-          <n-select
-            v-model:value="searchForm.status"
-            placeholder="状态"
-            clearable
-            :options="[
-              { label: '启用', value: 1 },
-              { label: '禁用', value: 0 },
-            ]"
-          />
-        </n-gi>
-        <n-gi :span="2">
-          <n-select
-            :value="pageSize"
-            placeholder="每页条数"
-            :options="pageSizeOptions.map((n) => ({ label: `${n}条`, value: n }))"
-            @update:value="onPageSizeChange"
-          />
-        </n-gi>
-        <n-gi :span="5" style="display: flex; gap: 8px; align-items: flex-start">
-          <n-button type="primary" @click="onSearch">搜索</n-button>
-          <n-button @click="openImport">导入知识</n-button>
-        </n-gi>
-      </n-grid>
-    </n-card>
+    <PageLayout>
+      <template #header>
+        <n-card title="知识库" :bordered="false" class="search-card">
+          <n-grid :cols="24" :x-gap="12" :y-gap="12">
+            <n-gi :span="6">
+              <n-input
+                v-model:value="searchForm.keyword"
+                placeholder="原始文本搜索"
+                clearable
+                @keyup.enter="onSearch"
+              />
+            </n-gi>
+            <n-gi :span="4">
+              <n-input
+                v-model:value="searchForm.uploader"
+                placeholder="上传人"
+                clearable
+                @keyup.enter="onSearch"
+              />
+            </n-gi>
+            <n-gi :span="4">
+              <n-input
+                v-model:value="searchForm.business_module"
+                placeholder="业务模块名"
+                clearable
+                @keyup.enter="onSearch"
+              />
+            </n-gi>
+            <n-gi :span="3">
+              <n-select
+                v-model:value="searchForm.status"
+                placeholder="状态"
+                clearable
+                :options="[
+                  { label: '启用', value: 1 },
+                  { label: '禁用', value: 0 },
+                ]"
+              />
+            </n-gi>
+            <n-gi :span="2">
+              <n-select
+                :value="pageSize"
+                placeholder="每页条数"
+                :options="pageSizeOptions.map((n) => ({ label: `${n}条`, value: n }))"
+                @update:value="onPageSizeChange"
+              />
+            </n-gi>
+            <n-gi :span="5" style="display: flex; gap: 8px; align-items: flex-start">
+              <n-button type="primary" @click="onSearch">搜索</n-button>
+              <n-button @click="openImport">导入知识</n-button>
+            </n-gi>
+          </n-grid>
+        </n-card>
+      </template>
 
-    <!-- 表格 -->
-    <n-card :bordered="false" class="table-card">
-      <n-data-table
-        :columns="columns"
-        :data="items"
-        :loading="loading"
+      <n-card
         :bordered="false"
-        :single-line="false"
-        :max-height="600"
-        size="small"
-        class="knowledge-table"
-      />
+        class="table-card"
+        content-style="flex: 1; min-height: 0; display: flex; flex-direction: column;"
+      >
+        <n-data-table
+          :columns="columns"
+          :data="items"
+          :loading="loading"
+          :bordered="false"
+          :single-line="false"
+          :flex-height="true"
+          style="flex: 1; min-height: 0"
+          size="small"
+          class="knowledge-table"
+        />
+      </n-card>
 
-      <!-- 游标分页 -->
-      <div class="pagination-bar">
-        <n-space align="center">
-          <n-text depth="3">
-            共 {{ items.length }} 条
-            <template v-if="hasNextPage">, 还有更多</template>
-          </n-text>
-          <n-button size="small" :disabled="!hasPrevPage" @click="onPrevPage">上一页</n-button>
-          <n-button size="small" :disabled="!hasNextPage" @click="onNextPage">下一页</n-button>
-        </n-space>
-      </div>
-    </n-card>
+      <template #footer>
+        <div class="pagination-bar">
+          <n-space align="center">
+            <n-text depth="3">
+              共 {{ items.length }} 条
+              <template v-if="hasNextPage">, 还有更多</template>
+            </n-text>
+            <n-button size="small" :disabled="!hasPrevPage" @click="onPrevPage">上一页</n-button>
+            <n-button size="small" :disabled="!hasNextPage" @click="onNextPage">下一页</n-button>
+          </n-space>
+        </div>
+      </template>
+    </PageLayout>
 
     <!-- 导入对话框 -->
     <n-modal v-model:show="importVisible" title="导入知识" preset="card" style="width: 520px">
@@ -464,16 +473,13 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.knowledge-view {
-  padding: 16px;
-}
-
 .search-card {
   margin-bottom: 16px;
 }
 
 .table-card {
-  padding: 0;
+  flex: 1;
+  min-height: 0;
 }
 
 .pagination-bar {

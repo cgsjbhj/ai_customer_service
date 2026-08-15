@@ -26,13 +26,6 @@ class ListConversationsRequest(CSTBaseModel):
     agent_id: Optional[str] = None
 
 
-class CreateConversationRequest(CSTBaseModel):
-    """创建会话请求"""
-
-    session_id: str
-    agent_id: Optional[str] = None
-
-
 class ListMessagesRequest(CSTBaseModel):
     """消息历史请求"""
 
@@ -65,6 +58,7 @@ class SendMessageRequest(CSTBaseModel):
     pic: Optional[str] = None
     messageId: Optional[str] = None
     senderName: Optional[str] = None
+    senderId: Optional[str] = None
 
 
 class DeleteConversationRequest(CSTBaseModel):

@@ -81,14 +81,15 @@ class TestWriteConversation:
         mock_result.scalar_one_or_none.return_value = None
         mock_db.execute.return_value = mock_result
 
-        await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复")
+        await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", 12345)
 
         assert mock_db.add.called
         assert mock_db.commit.called
-        # 验证 user_id=0 哨兵值
+        # 验证落库 client 与 user_id (=senderId 原值)
         args, _ = mock_db.add.call_args
         conv = args[0]
-        assert conv.user_id == 0
+        assert conv.user_id == 12345
+        assert conv.client == "yjy_wework"
 
     @pytest.mark.asyncio
     async def test_existing_conversation_updated(self) -> None:
@@ -101,7 +102,7 @@ class TestWriteConversation:
         mock_result.scalar_one_or_none.return_value = mock_conv
         mock_db.execute.return_value = mock_result
 
-        await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复")
+        await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", 12345)
 
         assert len(mock_conv.messages_json) == 1
         assert mock_db.commit.called

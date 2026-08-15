@@ -43,11 +43,6 @@ export interface ListConversationsRequest {
   agent_id?: string
 }
 
-export interface CreateConversationRequest {
-  session_id: string
-  agent_id?: string
-}
-
 export interface ListMessagesRequest {
   session_id: string
   agent_id?: string
@@ -71,10 +66,6 @@ export function getConversations(data: ListConversationsRequest = {}): Promise<C
     limit: data.limit ?? 10,
     agent_id: data.agent_id,
   }) as unknown as Promise<Conversation[]>
-}
-
-export function createConversation(data: CreateConversationRequest): Promise<Conversation> {
-  return request.post('/conversations/create', data) as unknown as Promise<Conversation>
 }
 
 /** 获取消息历史 (返回 MessagePair 数组) */

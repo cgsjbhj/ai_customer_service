@@ -2,7 +2,6 @@
 
 ## Purpose
 外部系统经 `POST /conversations/messages/send` 发起的异步对话回答，通过消费者补全后的 webhook 回调 URL 获取结果（替代被移除的 `/conversations/messages/poll` 轮询读取未读缓存机制）。
-
 ## Requirements
 ### Requirement: send_message 接受 callback_url
 `POST /conversations/messages/send` 请求体 SHALL 接受可选 `callback_url` 字段。该字段 SHALL 随任务载荷（protobuf `TaskMessage`）传递给消费者。当请求处于 webhook 模式（含 `robotKey`）时，callback_url 字段忽略——回复通过适配器回发而非 HTTP 回调。
@@ -49,6 +48,39 @@
 #### Scenario: Webhook 模式不写 PG（端点层）
 - **WHEN** Webhook 模式接收消息
 - **THEN** 端点层不创建 Conversation 记录，由消费者完成 PG 写入
+
+### Requirement: webhook 模式发布任务前剥离 @机器人名
+
+当 `send_message` 处于 webhook 模式（含 `robotKey`）且消息为群聊时，系统 SHALL 在发布任务到 `webhook_task_stream` 之前，按当前 robotKey 对应的机器人名剥离消息内容开头的 `@机器人名` 前缀。
+
+#### Scenario: 群聊带 @ 消息剥离后发布
+
+- **WHEN** webhook 模式收到群聊消息，内容为 `@客服小助手 你好`，robotKey 对应机器人名为 `客服小助手`
+- **THEN** 系统以剥离后的内容 `你好` 发布任务到 `webhook_task_stream`
+
+#### Scenario: 单聊消息不剥离
+
+- **WHEN** webhook 模式收到单聊消息，内容为 `@客服小助手 你好`
+- **THEN** 系统以原内容发布任务，不做剥离
+
+#### Scenario: 剥离后为空则不发任务
+
+- **WHEN** webhook 模式收到群聊消息，内容仅 `@客服小助手`（剥离后为空）
+- **THEN** 系统不发布任务，返回成功响应（与图片合并第一阶段短路语义一致）
+
+### Requirement: webhook 任务携带 client 来源标记并落库
+
+当 `send_message` 处于 webhook 模式（含 `robotKey`）时，系统 SHALL 在发布任务时携带当前 robotKey 对应的 `client` 来源标记，消费者落库时将 `client` 写入会话的 `client` 列。
+
+#### Scenario: webhook 会话落库带 client
+
+- **WHEN** webhook 模式收到消息，robotKey 对应 `client` 为 `yjy_wework`，且该会话首次落库
+- **THEN** 消费者创建的会话 `client` 列为 `yjy_wework`
+
+#### Scenario: 未配置 client 时默认空
+
+- **WHEN** robotKey 未配置 `client`
+- **THEN** 落库会话的 `client` 列为空字符串
 
 ## Removed
 

@@ -53,6 +53,7 @@ class WebhookAgentConsumer(BaseConsumer):
         conversation_id = task.get("conversation_id", "")
         content = task.get("content", "")
         user_id = task.get("user_id", 0)
+        client = task.get("client", "")
         msg_type = task.get("msg_type", 1)
         pic = task.get("pic", "")
         is_group_chat = task.get("is_group_chat", False)
@@ -84,7 +85,7 @@ class WebhookAgentConsumer(BaseConsumer):
 
         # PG 写入
         async with AsyncSessionLocal() as db:
-            await _write_conversation(db, session_id, agent_id, content, reply)
+            await _write_conversation(db, session_id, agent_id, content, reply, client, user_id)
 
 
 async def _write_conversation(
@@ -93,12 +94,14 @@ async def _write_conversation(
     agent_id: str,
     content: str,
     reply: str,
+    client: str,
+    user_id: int,
 ) -> None:
     """
     写入 Conversation 表: 新建或追加
 
-    Webhook 外部用户统一写 user_id=0 作为哨兵值，标记非系统注册用户。
-    外部用户身份通过 sender_name → wecom_external_users 表关联查询。
+    落库时写入来源标识 client 与外部用户 user_id (=senderId 原值)。
+    外部用户身份通过 senderId 关联, 不再硬编码 user_id=0。
     """
     result = await db.execute(
         select(Conversation).where(
@@ -110,8 +113,9 @@ async def _write_conversation(
     if conv is None:
         conv = Conversation(
             session_id=session_id,
-            user_id=0,
+            user_id=user_id,
             agent_id=agent_id,
+            client=client,
             title=content[:10] or "新对话",
             messages_json=[],
         )

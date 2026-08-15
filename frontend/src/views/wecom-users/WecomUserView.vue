@@ -18,6 +18,7 @@ import type { DataTableColumns } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
 import { deleteWecomUser, listWecomUsers, updateWecomUser } from '@/api/modules/wecom-user'
 import type { WecomUserItem } from '@/api/modules/wecom-user'
+import PageLayout from '@/components/common/PageLayout.vue'
 
 // ── 状态 ──────────────────────────────────────────────
 const items = ref<WecomUserItem[]>([])
@@ -209,44 +210,51 @@ onMounted(() => {
 
 <template>
   <div class="wecom-user-view">
-    <!-- 搜索区域 -->
-    <n-card title="外部用户" :bordered="false" class="search-card">
-      <n-space align="center" :size="12">
-        <n-select
-          v-model:value="searchForm.user_type"
-          :options="userTypeOptions"
-          placeholder="用户类型"
-          clearable
-          style="width: 160px"
-          @update:value="onSearch"
-        />
-        <n-input
-          v-model:value="searchForm.name"
-          placeholder="用户名称"
-          clearable
-          style="width: 200px"
-          @keyup.enter="onSearch"
-        />
-        <n-button type="primary" @click="onSearch">搜索</n-button>
-      </n-space>
-    </n-card>
+    <PageLayout>
+      <template #header>
+        <n-card title="外部用户" :bordered="false" class="search-card">
+          <n-space align="center" :size="12">
+            <n-select
+              v-model:value="searchForm.user_type"
+              :options="userTypeOptions"
+              placeholder="用户类型"
+              clearable
+              style="width: 160px"
+              @update:value="onSearch"
+            />
+            <n-input
+              v-model:value="searchForm.name"
+              placeholder="用户名称"
+              clearable
+              style="width: 200px"
+              @keyup.enter="onSearch"
+            />
+            <n-button type="primary" @click="onSearch">搜索</n-button>
+          </n-space>
+        </n-card>
+      </template>
 
-    <!-- 表格 -->
-    <n-card :bordered="false" class="table-card">
-      <n-data-table
-        remote
-        :columns="columns"
-        :data="items"
-        :loading="loading"
-        :pagination="pagination"
+      <n-card
         :bordered="false"
-        :single-line="false"
-        :max-height="600"
-        size="small"
-        @update:page="onPageChange"
-        @update:page-size="onPageSizeChange"
-      />
-    </n-card>
+        class="table-card"
+        content-style="flex: 1; min-height: 0; display: flex; flex-direction: column;"
+      >
+        <n-data-table
+          remote
+          :columns="columns"
+          :data="items"
+          :loading="loading"
+          :pagination="pagination"
+          :bordered="false"
+          :single-line="false"
+          :flex-height="true"
+          style="flex: 1; min-height: 0"
+          size="small"
+          @update:page="onPageChange"
+          @update:page-size="onPageSizeChange"
+        />
+      </n-card>
+    </PageLayout>
 
     <!-- 编辑对话框 -->
     <n-modal
@@ -287,15 +295,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.wecom-user-view {
-  padding: 16px;
-}
-
 .search-card {
   margin-bottom: 16px;
 }
 
 .table-card {
-  padding: 0;
+  flex: 1;
+  min-height: 0;
 }
 </style>

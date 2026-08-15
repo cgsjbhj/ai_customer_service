@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import AGENT_META, AGENT_REGISTRY, get_agent_graph
+from app.agents import AGENT_META, AGENT_REGISTRY
 from app.api.deps import get_current_user, get_current_user_optional, get_db
 from app.core.config import settings
 from app.core.constants import ErrorCode
@@ -25,12 +25,20 @@ from app.schemas.common import ApiResponse, success
 from app.schemas.conversation import (
     AgentPublic,
     ConversationPublic,
-    CreateConversationRequest,
     DeleteConversationRequest,
     ListConversationsRequest,
     ListMessagesRequest,
     MessagePair,
     SendMessageRequest,
+)
+from app.schemas.webhook import WebhookRequest
+from app.services.webhook_pipeline import (
+    ImageMergeStage,
+    MentionStripStage,
+    PublishStage,
+    StageResult,
+    WebhookContext,
+    WebhookPipeline,
 )
 from app.services.webhook_service import WebhookService
 from utils.logger_setup import logger
@@ -119,27 +127,6 @@ async def list_conversations(
     result = await db.execute(query)
     convs: List[Conversation] = list(result.scalars().all())
     return success([_conv_to_public(c) for c in convs])
-
-
-@router.post("/conversations/create", response_model=ApiResponse[ConversationPublic])
-async def create_conversation(
-    req: CreateConversationRequest,
-    current: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> ApiResponse[ConversationPublic]:
-    """创建新会话"""
-    conv = Conversation(
-        session_id=req.session_id,
-        user_id=current.id,
-        agent_id=req.agent_id or "",
-        title="新对话",
-        messages_json=[],
-    )
-    db.add(conv)
-    await db.commit()
-    await db.refresh(conv)
-    logger.info(f"创建会话: session_id={req.session_id}, agent_id={req.agent_id}")
-    return success(_conv_to_public(conv))
 
 
 @router.post("/conversations/messages/list", response_model=ApiResponse[List[MessagePair]])
@@ -259,7 +246,7 @@ async def _send_message_webhook(
     db: AsyncSession,
 ) -> ApiResponse[MessagePair]:
     """
-    Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 用户匹配 → 图片合并 → 发布任务
+    Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
     """
     whitelist = settings.WEBHOOK_IP_WHITELIST
     if whitelist and request.client and request.client.host not in whitelist:
@@ -267,7 +254,7 @@ async def _send_message_webhook(
 
     config_entry = webhook_config.resolve(req.robotKey)
     if config_entry is None:
-        logger.warning("webhook robotKey 未定义: robotKey={}".format(req.robotKey))
+        logger.warning(f"webhook robotKey 未定义: robotKey={req.robotKey}")
         raise AppException(ErrorCode.INVALID_REQUEST, "未定义的接入源", status_code=400)
 
     agent_id = config_entry.get("agent_id")
@@ -275,11 +262,8 @@ async def _send_message_webhook(
     if not (agent_id and send_source):
         raise AppException(ErrorCode.INVALID_REQUEST, "未定义的接入源", status_code=400)
 
-    svc = WebhookService(db)
-    _session_id = await svc.resolve_session(req.conversationId)
-    user_info = await svc.match_user(req.senderName)
-
-    from app.schemas.webhook import WebhookRequest
+    svc = WebhookService()
+    session_id = await svc.resolve_session(req.conversationId)
 
     webhook_req = WebhookRequest(
         robotKey=req.robotKey,
@@ -291,14 +275,29 @@ async def _send_message_webhook(
         pic=req.pic or "",
         messageId=req.messageId or "",
         senderName=req.senderName or "",
+        senderId=req.senderId or "",
     )
-    merged = await svc.handle_image_merge(webhook_req)
-    if merged is None:
+
+    ctx = WebhookContext(
+        config_entry=config_entry,
+        agent_id=agent_id,
+        send_source=send_source,
+        robot_key=req.robotKey,
+        session_id=session_id,
+        user_id=_parse_sender_id(req.senderId),
+        sender_name=req.senderName or "",
+        request=webhook_req,
+    )
+
+    pipeline = WebhookPipeline([ImageMergeStage(), MentionStripStage(), PublishStage()])
+    result = await pipeline.run(ctx)
+
+    if result is StageResult.CONTINUE:
         return success(
             MessagePair(
                 question_seq_id=0,
-                question="",
-                question_at=0,
+                question=ctx.request.content,
+                question_at=_now_ms(),
                 answer_seq_id=0,
                 answer="",
                 answer_at=0,
@@ -306,17 +305,42 @@ async def _send_message_webhook(
             )
         )
 
-    await svc.publish_task(_session_id, agent_id, req.robotKey, send_source, merged, user_info["user_id"])
-    return success(
-        MessagePair(
-            question_seq_id=0,
-            question=merged.content,
-            question_at=_now_ms(),
-            answer_seq_id=0,
-            answer="",
-            answer_at=0,
-            duration_ms=0,
-        )
+    return success(_empty_pair())
+
+
+def _parse_sender_id(sender_id: Optional[str]) -> int:
+    """
+    senderId 字符串转 int (Decision 14): 空/非数字兜底 0 并记 warning
+
+    :param sender_id: 外部系统 senderId (可为空)
+    :type sender_id: Optional[str]
+    :return: int 形式的 senderId, 异常时返回 0
+    :rtype: int
+    """
+    if not sender_id:
+        return 0
+    try:
+        return int(sender_id)
+    except ValueError:
+        logger.warning(f"webhook senderId 非数字, 兜底 0: senderId={sender_id}")
+        return 0
+
+
+def _empty_pair() -> MessagePair:
+    """
+    构造占位空消息对 (短路/挂起时的占位响应)
+
+    :return: 空消息对
+    :rtype: MessagePair
+    """
+    return MessagePair(
+        question_seq_id=0,
+        question="",
+        question_at=0,
+        answer_seq_id=0,
+        answer="",
+        answer_at=0,
+        duration_ms=0,
     )
 
 
@@ -354,44 +378,3 @@ async def _get_user_conv(db: AsyncSession, session_id: str, user_id: int) -> Opt
         )
     )
     return result.scalar_one_or_none()
-
-
-async def _call_agent(
-    agent_id: str,
-    session_id: str,
-    user_id: int,
-    history_pairs: List[Dict],
-) -> str:
-    """调用 Agent 生成回复, 从 history_pairs 构建 LangChain 消息列表"""
-    try:
-        from langchain_core.messages import AIMessage, HumanMessage
-
-        lc_messages = []
-        for pair in history_pairs:
-            lc_messages.append(HumanMessage(content=pair.get("question", "")))
-            lc_messages.append(AIMessage(content=pair.get("answer", "")))
-
-        graph = get_agent_graph(agent_id)
-        result = await graph.ainvoke(
-            {
-                "messages": lc_messages,
-                "session_id": session_id,
-                "agent_id": agent_id,
-                "user_id": user_id,
-            }
-        )
-
-        final_messages = result.get("messages", [])
-        if final_messages:
-            last = final_messages[-1] if not isinstance(final_messages, list) else final_messages[-1]
-            if hasattr(last, "content"):
-                return last.content
-
-        return "抱歉，我暂时无法回复这个问题。"
-
-    except ValueError as exc:
-        logger.error("Agent 调用失败: {}", exc)
-        return f"系统错误: {exc}"
-    except Exception as exc:
-        logger.error("Agent 调用异常: {}", exc, exc_info=True)
-        return "系统繁忙，请稍后再试。"

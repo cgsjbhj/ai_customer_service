@@ -23,6 +23,7 @@ import {
 } from '@/api/modules/chat-record'
 import type { ChatMessageItem, ChatRecordGroupItem } from '@/api/modules/chat-record'
 import GPagination from '@/components/common/Pagination.vue'
+import PageLayout from '@/components/common/PageLayout.vue'
 
 const message = useMessage()
 const route = useRoute()
@@ -304,90 +305,105 @@ onMounted(async () => {
 </script>
 
 <template>
-  <NCard title="群聊记录" :bordered="false">
-    <NSpace vertical :size="16">
-      <!-- 日期选择 -->
-      <NSpace align="center">
-        <NText depth="3">日期筛选：</NText>
-        <NDatePicker
-          v-model:value="selectedDate"
-          type="date"
-          :default-value="Date.now() - 86400000"
-          :is-date-disabled="isDateDisabled"
-          :clearable="true"
-          placeholder="选择有数据的日期"
-          @update:value="onDateChange"
-          style="width: 240px"
-        />
-        <NButton
-          type="primary"
-          ghost
-          :loading="exporting"
-          :disabled="!selectedDate || exporting"
-          @click="handleExport"
-        >
-          导出
-        </NButton>
-      </NSpace>
-
-      <!-- 群聊列表 -->
-      <NCard title="群聊列表" :loading="groupsLoading" size="small">
-        <template #header-extra>
-          <NText depth="3">共 {{ groupsTotal }} 条记录</NText>
-        </template>
-
-        <NDataTable
-          v-if="groups.length > 0"
-          :columns="groupColumns"
-          :data="groups"
-          :bordered="false"
-          :single-line="false"
-          size="small"
-        />
-        <NEmpty v-else description="暂无群聊记录" />
-
-        <GPagination
-          v-if="groupsTotal > 0"
-          v-model:page="groupsCurrentPage"
-          v-model:pageSize="groupsPageSize"
-          :total="groupsTotal"
-          @update:page="onGroupsPageChange"
-          @update:page-size="onGroupsPageSizeChange"
-        />
+  <PageLayout>
+    <template #header>
+      <NCard title="群聊记录" :bordered="false">
+        <NSpace align="center">
+          <NText depth="3">日期筛选：</NText>
+          <NDatePicker
+            v-model:value="selectedDate"
+            type="date"
+            :default-value="Date.now() - 86400000"
+            :is-date-disabled="isDateDisabled"
+            :clearable="true"
+            placeholder="选择有数据的日期"
+            @update:value="onDateChange"
+            style="width: 240px"
+          />
+          <NButton
+            type="primary"
+            ghost
+            :loading="exporting"
+            :disabled="!selectedDate || exporting"
+            @click="handleExport"
+          >
+            导出
+          </NButton>
+        </NSpace>
       </NCard>
-    </NSpace>
+    </template>
 
-    <!-- 消息弹窗 -->
-    <NModal
-      v-model:show="showModal"
-      title="消息记录"
-      :loading="modalLoading"
-      preset="card"
-      style="width: 800px"
-      :bordered="false"
-      :segmented="false"
-      @close="closeModal"
+    <NCard
+      title="群聊列表"
+      :loading="groupsLoading"
+      size="small"
+      class="table-card"
+      content-style="flex: 1; min-height: 0; display: flex; flex-direction: column;"
     >
-      <template #header>
-        <NText strong>{{ modalRoomName }}</NText>
+      <template #header-extra>
+        <NText depth="3">共 {{ groupsTotal }} 条记录</NText>
       </template>
 
-      <!-- NImageGroup 包裹表格：使 render 函数内 NImage 的预览被同群接管，可连续翻阅 -->
-      <NImageGroup>
-        <NDataTable
-          v-if="modalMessages.length > 0"
-          :columns="messageColumns"
-          :data="modalMessages"
-          :bordered="true"
-          :single-line="false"
-          size="small"
-          :max-height="600"
-          striped
-        />
-        <NEmpty v-else description="暂无消息" />
-      </NImageGroup>
-    </NModal>
-  </NCard>
+      <NDataTable
+        v-if="groups.length > 0"
+        :columns="groupColumns"
+        :data="groups"
+        :bordered="false"
+        :single-line="false"
+        :flex-height="true"
+        style="flex: 1; min-height: 0"
+        size="small"
+      />
+      <NEmpty v-else description="暂无群聊记录" />
+    </NCard>
+
+    <template #footer>
+      <GPagination
+        v-if="groupsTotal > 0"
+        v-model:page="groupsCurrentPage"
+        v-model:pageSize="groupsPageSize"
+        :total="groupsTotal"
+        @update:page="onGroupsPageChange"
+        @update:page-size="onGroupsPageSizeChange"
+      />
+    </template>
+  </PageLayout>
+
+  <!-- 消息弹窗 -->
+  <NModal
+    v-model:show="showModal"
+    title="消息记录"
+    :loading="modalLoading"
+    preset="card"
+    style="width: 800px"
+    :bordered="false"
+    :segmented="false"
+    @close="closeModal"
+  >
+    <template #header>
+      <NText strong>{{ modalRoomName }}</NText>
+    </template>
+
+    <!-- NImageGroup 包裹表格：使 render 函数内 NImage 的预览被同群接管，可连续翻阅 -->
+    <NImageGroup>
+      <NDataTable
+        v-if="modalMessages.length > 0"
+        :columns="messageColumns"
+        :data="modalMessages"
+        :bordered="true"
+        :single-line="false"
+        size="small"
+        :max-height="600"
+        striped
+      />
+      <NEmpty v-else description="暂无消息" />
+    </NImageGroup>
+  </NModal>
 </template>
 
-<style scoped></style>
+<style scoped>
+.table-card {
+  flex: 1;
+  min-height: 0;
+}
+</style>

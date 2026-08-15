@@ -70,26 +70,6 @@ class TestListAgents:
 # ── Conversations ───────────────────────────────────────
 
 
-class TestCreateConversation:
-    """POST /conversations/create — 创建会话"""
-
-    async def test_create_success(self, auth_client: AsyncClient) -> None:
-        """验证创建会话成功"""
-        resp = await auth_client.post(
-            "/conversations/create",
-            json={
-                "session_id": "test-create-session-001",
-                "agent_id": "customer_service",
-            },
-        )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["code"] == 0
-        assert body["data"]["session_id"] == "test-create-session-001"
-        assert body["data"]["title"] == "新对话"
-        assert body["data"]["message_count"] == 0
-
-
 class TestListConversations:
     """POST /conversations/list — 会话列表"""
 
@@ -103,11 +83,12 @@ class TestListConversations:
 
     async def test_list_with_conversations(self, auth_client: AsyncClient) -> None:
         """验证有会话时返回列表"""
-        # 先创建会话
+        # 先发一条消息自动建会话
         await auth_client.post(
-            "/conversations/create",
+            "/conversations/messages/send",
             json={
                 "session_id": "test-list-session-001",
+                "content": "造数",
             },
         )
         resp = await auth_client.post("/conversations/list", json={"limit": 10})
@@ -119,9 +100,10 @@ class TestListConversations:
     async def test_list_filter_by_agent(self, auth_client: AsyncClient) -> None:
         """验证按 agent_id 过滤"""
         await auth_client.post(
-            "/conversations/create",
+            "/conversations/messages/send",
             json={
                 "session_id": "list-filter-session",
+                "content": "造数",
                 "agent_id": "customer_service",
             },
         )
@@ -141,9 +123,10 @@ class TestListConversations:
         # 创建多个会话
         for i in range(3):
             await auth_client.post(
-                "/conversations/create",
+                "/conversations/messages/send",
                 json={
                     "session_id": f"list-cap-{i:03d}",
+                    "content": "造数",
                 },
             )
         resp = await auth_client.post("/conversations/list", json={"limit": 999})
@@ -158,11 +141,12 @@ class TestSendMessage:
 
     async def test_send_to_existing_conversation(self, auth_client: AsyncClient, db_session) -> None:
         """验证向已有会话发送消息成功"""
-        # 先创建会话
+        # 先发一条消息自动建会话
         create = await auth_client.post(
-            "/conversations/create",
+            "/conversations/messages/send",
             json={
                 "session_id": "send-existing-session",
+                "content": "造数",
             },
         )
         assert create.status_code == 200
@@ -277,9 +261,10 @@ class TestDeleteConversation:
     async def test_delete_success(self, auth_client: AsyncClient) -> None:
         """验证删除会话成功"""
         await auth_client.post(
-            "/conversations/create",
+            "/conversations/messages/send",
             json={
                 "session_id": "delete-session-001",
+                "content": "造数",
             },
         )
         resp = await auth_client.post(
@@ -309,9 +294,10 @@ class TestDeleteConversation:
     async def test_delete_then_list(self, auth_client: AsyncClient) -> None:
         """验证删除后列表不再包含"""
         await auth_client.post(
-            "/conversations/create",
+            "/conversations/messages/send",
             json={
                 "session_id": "delete-verify-session",
+                "content": "造数",
             },
         )
         await auth_client.post(

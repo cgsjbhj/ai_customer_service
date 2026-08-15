@@ -13,6 +13,9 @@ from app.api.deps import get_db
 from app.schemas.common import ApiResponse, success
 from app.schemas.room import (
     RoomBindOwnerRequest,
+    RoomExportResponse,
+    RoomImportRequest,
+    RoomImportResponse,
     RoomListRequest,
     RoomListResponse,
     RoomPublic,
@@ -48,3 +51,19 @@ async def sync_rooms(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
     """从聊天记录同步群列表到 rooms（已存在则跳过），返回新增条数。"""
     inserted = await room_service.sync_from_chat_records(db)
     return success(data={"inserted": inserted})
+
+
+@router.post("/rooms/export")
+async def export_rooms_endpoint(db: AsyncSession = Depends(get_db)) -> ApiResponse[RoomExportResponse]:
+    """导出全部有效群及负责人为 xlsx（base64 走统一响应）。"""
+    filename, content_base64 = await room_service.export_rooms(db)
+    return success(data=RoomExportResponse(filename=filename, content_base64=content_base64))
+
+
+@router.post("/rooms/import")
+async def import_rooms_endpoint(
+    req: RoomImportRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[RoomImportResponse]:
+    """导入 xlsx 批量绑定负责人（A=群ID，E=负责人企微ID，留空=清除绑定）。"""
+    result = await room_service.import_room_bindings(db, req.content_base64)
+    return success(data=RoomImportResponse(**result))

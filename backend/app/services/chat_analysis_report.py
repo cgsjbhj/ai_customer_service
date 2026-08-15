@@ -48,6 +48,7 @@ from app.agents.llm import get_llm
 from app.core.config import settings
 from app.core.llm_client import get_llm_client
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
+from app.repositories.binding_group import ResponderResolution
 from app.repositories.chat_analysis_report import (
     ChatAnalysisReportRepository,
     DEFAULT_TOP_N,
@@ -57,8 +58,16 @@ from app.repositories.department import DepartmentRepository
 from app.repositories.room import RoomRepository
 from app.repositories.staff import StaffRepository
 from app.repositories.wecom_user import WecomExternalUserRepository
+from app.services.attribution_strategy import (
+    AttributionEvent,
+    AttributionStrategyFactory,
+    MODE_EXCLUSIVE,
+    MODE_SHARED,
+)
 from app.services.chat_analysis_pairing import PairingEvent, ReplyPairingService
+from app.services.message_filters import drop_notice_messages, is_notice_message
 from app.services.room_service import map_roomid_to_bound_responders
+from app.services.timeout_specification import TimeoutSpecification
 
 # 企微推送暂未启用，保留 import 以便快速恢复（取消 process_date 内注释即可）
 from app.services.wecom_notify_service import send_report_markdown  # noqa: F401
@@ -119,14 +128,16 @@ def _build_non_retryable_output_errors() -> Tuple[type, ...]:
 _NON_RETRYABLE_OUTPUT_ERRORS: Tuple[type, ...] = _build_non_retryable_output_errors()
 CST = timezone(timedelta(hours=8))
 
-# 时段定义：day=09:00-18:30，evening=18:30-24:00（上海时区）
-TIME_SLOTS: Dict[str, Tuple[int, int]] = {
+# 时段定义：day=09:00-18:30，evening=18:30-24:00，night=00:00-09:00（上海时区，消息归当天报告）
+TIME_SLOTS: Dict[str, Tuple[int, int, int, int]] = {
     "day": (9, 0, 18, 30),
     "evening": (18, 30, 24, 0),
+    "night": (0, 0, 9, 0),
 }
 SLOT_LABELS: Dict[str, str] = {
     "day": "白天(09:00-18:30)",
     "evening": "晚间(18:30-24:00)",
+    "night": "凌晨(00:00-09:00)",
 }
 
 
@@ -178,6 +189,65 @@ class ChatAnalysisReportService:
                 }
             )
         return sorted(normalized, key=lambda item: (item["msgtime"], item["msgid"], item["index"]))
+
+    @staticmethod
+    def _dedup_bursts(messages: List[Dict[str, Any]], threshold: int) -> List[Dict[str, Any]]:
+        """
+        丢弃连续重复消息爆发：同一 (sender_type, from_user, content) 连续重复 ``threshold`` 条及以上则整段丢弃（噪声/刷屏）；否则仅保留首条。
+
+        :param messages: 已按时间稳定排序的消息列表
+        :type messages: List[Dict[str, Any]]
+        :param threshold: 连续重复爆发阈值（<=1 时不去重）
+        :type threshold: int
+        :return: 去重后的消息列表（保持原顺序）
+        :rtype: List[Dict[str, Any]]
+        """
+        if threshold <= 1 or not messages:
+            return list(messages)
+
+        def key(item: Dict[str, Any]) -> Tuple[int, str, str]:
+            return (
+                int(item.get("sender_type") or 0),
+                str(item.get("from_user") or ""),
+                str(item.get("content") or ""),
+            )
+
+        result: List[Dict[str, Any]] = []
+        i = 0
+        n = len(messages)
+        while i < n:
+            j = i + 1
+            while j < n and key(messages[j]) == key(messages[i]):
+                j += 1
+            if j - i < threshold:
+                result.append(messages[i])  # 小重复：保留首条
+            # >= threshold：整段丢弃
+            i = j
+        return result
+
+    @staticmethod
+    def _is_notice_message(content: Any) -> bool:
+        """
+        检测消息是否含【麦擎咨询】通知/广告标识（委托共享过滤器 message_filters）。
+
+        :param content: 消息文本
+        :type content: Any
+        :return: 命中标识返回 True
+        :rtype: bool
+        """
+        return is_notice_message(content)
+
+    @staticmethod
+    def _drop_notice_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        丢弃含【麦擎咨询】通知标识的消息（委托共享过滤器 message_filters）。
+
+        :param messages: 消息列表
+        :type messages: List[Dict[str, Any]]
+        :return: 过滤后的消息列表
+        :rtype: List[Dict[str, Any]]
+        """
+        return drop_notice_messages(messages)
 
     def source_fingerprint(self, groups: List[Tuple[str, List[Dict[str, Any]]]]) -> str:
         """基于 (roomid, messages) 列表计算稳定 SHA-256 指纹。"""
@@ -915,14 +985,14 @@ class ChatAnalysisReportService:
         exclude_msgids: Set[str],
         slot_start_ms: Optional[int] = None,
         slot_end_ms: Optional[int] = None,
-        bindings_map: Optional[Dict[str, Set[str]]] = None,
+        bindings_map: Optional[Dict[str, ResponderResolution]] = None,
     ) -> Tuple[List[ChatAnalysisReplyEvent], Dict[str, Any]]:
         """
-        对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤、绑定群只认有效回复人集合），拼装 ORM 事件。
+        对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤、绑定组口径只认有效回复人集合），拼装 ORM 事件。
 
         :param slot_start_ms: 时段下界（毫秒）
         :param slot_end_ms: 时段上界（毫秒）
-        :param bindings_map: roomid → 有效回复人 wx_user_id 集合（绑定群 + 特殊分组并集）
+        :param bindings_map: roomid → 解析结果(有效回复人集合 + 负责模式)
         :return: (事件列表, 意图分类摘要)
         """
         all_userids: List[str] = []
@@ -934,12 +1004,21 @@ class ChatAnalysisReportService:
         staff_map = await StaffRepository(self.db).map_active_by_wx_user_ids(all_userids)
         customer_map = await WecomExternalUserRepository(self.db).batch_get_by_wx_user_ids(all_userids)
 
+        timeout_spec = TimeoutSpecification(settings.CHAT_ANALYSIS_TIMEOUT_SECONDS)
         events: List[ChatAnalysisReplyEvent] = []
         for roomid, room_name, msgs in groups:
             # 过滤掉被意图分类标记为 acknowledgment/noise 的客户消息
             filtered = [m for m in msgs if m["msgid"] not in exclude_msgids]
-            # 绑定群/值班群：只认有效回复人集合内的回复
-            bound_set = bindings_map.get(roomid) if bindings_map else None
+            # 绑定组口径：只认有效回复人集合内的回复；resolution 携带负责模式用于打标
+            resolution = bindings_map.get(roomid) if bindings_map else None
+            bound_set = resolution.responder_wx_user_ids if resolution else None
+            responsibility_mode = resolution.mode if resolution else None
+            # 独占群且绑定恰 1 人：记录指派负责人，供未回复归个人
+            assigned_staff_id: Optional[int] = None
+            if resolution is not None and responsibility_mode == "exclusive":
+                sids = list(resolution.responder_staff_ids)
+                if len(sids) == 1:
+                    assigned_staff_id = sids[0]
             pair_events: List[PairingEvent] = self.pairing.pair(
                 filtered,
                 slot_start_ms=slot_start_ms,
@@ -975,6 +1054,10 @@ class ChatAnalysisReportService:
                         responder_wx_user_id=responder_wx_user_id,
                         department_id=department_id,
                         bucket=pe.bucket,
+                        responsibility_mode=responsibility_mode,
+                        assignment_time_slot=(time_slot if resolution is not None else None),
+                        is_timeout=timeout_spec.is_satisfied(pe.reply_duration_seconds),
+                        assigned_staff_id=assigned_staff_id,
                     )
                 )
         intent_summary = {
@@ -1011,7 +1094,7 @@ class ChatAnalysisReportService:
         """
         处理某日某时段的跨群聊天分析报告。
         :param report_date: 报告日期
-        :param time_slot: day / evening
+        :param time_slot: day / evening / night
         :param skip_llm: True 时跳过 LLM 分析
         :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
         :param markdown: True 时生成 Markdown 全文
@@ -1027,10 +1110,32 @@ class ChatAnalysisReportService:
         scan_end = datetime.fromtimestamp(slot_end_ms / 1000, tz=CST)
 
         records = await self._load_group_records(report_date)
+        burst_threshold = settings.CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD
         groups_raw: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+        dropped_burst_msgs = 0
+        dropped_notice_msgs = 0
         for rec in records:
-            msgs = self.normalize_messages(rec.messages_json or [])
-            groups_raw.append((rec.roomid, rec.room_name or "", msgs))
+            normalized = self.normalize_messages(rec.messages_json or [])
+            filtered_notices = self._drop_notice_messages(normalized)
+            dropped_notice_msgs += len(normalized) - len(filtered_notices)
+            deduped = self._dedup_bursts(filtered_notices, burst_threshold)
+            dropped_burst_msgs += len(filtered_notices) - len(deduped)
+            groups_raw.append((rec.roomid, rec.room_name or "", deduped))
+        if dropped_notice_msgs:
+            logger.info(
+                "聊天分析报告通知标识消息过滤: date={} slot={} dropped={} type=maiqing_consult_notice",
+                report_date,
+                time_slot,
+                dropped_notice_msgs,
+            )
+        if dropped_burst_msgs:
+            logger.info(
+                "聊天分析报告连续重复消息去重: date={} slot={} dropped={} threshold={}",
+                report_date,
+                time_slot,
+                dropped_burst_msgs,
+                burst_threshold,
+            )
         fingerprint = self.source_fingerprint([(roomid, msgs) for roomid, _, msgs in groups_raw])
 
         existing = await self.repository.get_by_date_and_slot(report_date, time_slot)
@@ -1100,7 +1205,7 @@ class ChatAnalysisReportService:
 
             # 0.1 加载配对口径（绑定群只考核负责人；特殊分组值班群按并集口径）
             bindings_map = await map_roomid_to_bound_responders(
-                self.db, [(r.roomid, r.room_name or "") for r in records]
+                self.db, [(r.roomid, r.room_name or "") for r in records], time_slot
             )
 
             # 1. 配对 → 事件落库（排除收尾话术 + slot 窗口 + 绑定过滤）
@@ -1191,32 +1296,31 @@ class ChatAnalysisReportService:
                         str(exc),
                     )
 
-            # 4. KPI / 员工时效 / 客户咨询量从事件表 SQL 聚合（按 time_slot 过滤）
+            # 4. KPI / 员工时效 / 客户咨询量（员工时效改为事件投影 + 归责策略双轨聚合）
             overview = await self.repository.aggregate_overview(report_date, time_slot)
-            staff_timeliness = await self.repository.aggregate_staff_timeliness(report_date, time_slot)
             customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
-
-            staffs = staff_timeliness["staffs"]
-            # 用已加载的 groups_raw 回填员工/未匹配回复人的 message_count（当前时段内 sender_type=2 消息数）
-            message_count_map = self._compute_staff_message_counts(groups_raw, slot_start_ms, slot_end_ms)
-            for staff in staffs:
-                wx_uid = staff.get("responder_wx_user_id")
-                staff["message_count"] = message_count_map.get(wx_uid, 0) if wx_uid else 0
-            for responder in staff_timeliness.get("unmatched_responders", []):
-                wx_uid = responder.get("responder_wx_user_id")
-                responder["message_count"] = message_count_map.get(wx_uid, 0) if wx_uid else 0
-            dept_ids = {staff["department_id"] for staff in staffs if staff["department_id"] is not None}
-            dept_name_map = await self._map_department_names(list(dept_ids))
-            departments, unassigned_department_staffs = self._group_staff_by_department(staffs, dept_name_map)
+            message_count_by_wx = self._compute_staff_message_counts(groups_raw, slot_start_ms, slot_end_ms)
+            slot_events = await self.repository.list_slot_events(report_date, time_slot)
+            attribution_events = [
+                AttributionEvent(
+                    staff_id=e.staff_id,
+                    staff_name=e.staff_name,
+                    department_id=e.department_id,
+                    responder_wx_user_id=e.responder_wx_user_id,
+                    roomid=e.roomid,
+                    responsibility_mode=e.responsibility_mode,
+                    reply_duration_seconds=e.reply_duration_seconds,
+                    is_timeout=e.is_timeout,
+                    responder_type=e.responder_type,
+                    assigned_staff_id=e.assigned_staff_id,
+                )
+                for e in slot_events
+            ]
+            staff_snapshot = await self._aggregate_staff_timeliness(attribution_events, message_count_by_wx)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
-            report.staff_snapshot_json = {
-                "coverage": staff_timeliness["coverage"],
-                "departments": departments,
-                "unassigned_department_staffs": unassigned_department_staffs,
-                "unmatched_responders": staff_timeliness["unmatched_responders"],
-            }
+            report.staff_snapshot_json = staff_snapshot
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
@@ -1369,6 +1473,71 @@ class ChatAnalysisReportService:
                 if uid:
                     counts[uid] += 1
         return dict(counts)
+
+    async def _aggregate_staff_timeliness(
+        self,
+        events: List[AttributionEvent],
+        message_count_by_wx: Dict[Optional[str], int],
+    ) -> Dict[str, Any]:
+        """
+        按负责模式双轨聚合员工时效（独占 / 共享 + 未匹配回复人）。
+
+        :param events: 时段全部事件（归责投影）
+        :type events: List[AttributionEvent]
+        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :type message_count_by_wx: Dict[Optional[str], int]
+        :return: {exclusive, shared, unmatched_responders}
+        :rtype: Dict[str, Any]
+        """
+        exclusive_events = [e for e in events if e.responsibility_mode == MODE_EXCLUSIVE]
+        shared_events = [e for e in events if e.responsibility_mode == MODE_SHARED]
+        none_events = [e for e in events if e.responsibility_mode is None]
+        dept_ids = {e.department_id for e in events if e.department_id is not None}
+        dept_name_map = await self._map_department_names(list(dept_ids))
+        exclusive_track = AttributionStrategyFactory.resolve(MODE_EXCLUSIVE).aggregate(
+            exclusive_events, message_count_by_wx, dept_name_map
+        )
+        shared_track = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(
+            shared_events, message_count_by_wx, dept_name_map
+        )
+        unmatched_responders = self._aggregate_unmatched(none_events, message_count_by_wx)
+        return {
+            "exclusive": exclusive_track,
+            "shared": shared_track,
+            "unmatched_responders": unmatched_responders,
+        }
+
+    @staticmethod
+    def _aggregate_unmatched(
+        none_events: List[AttributionEvent],
+        message_count_by_wx: Dict[Optional[str], int],
+    ) -> List[Dict[str, Any]]:
+        """未绑定群（mode=None）的人工回复按回复人聚合（去重群数 + 回合数 + 发送消息量）。
+
+        注意：此处仅收 staff_id 为 None 的未匹配回复人；未绑定群中已匹配员工的回复不进入任何轨道
+        （设计意图：仅绑定组覆盖的群参与员工时效考核），如需考核请先完成绑定。
+        """
+        by_wx: Dict[str, Dict[str, Any]] = {}
+        for e in none_events:
+            if e.staff_id is not None or e.responder_type != 2:
+                continue
+            if e.reply_duration_seconds is None or not e.responder_wx_user_id:
+                continue
+            entry = by_wx.setdefault(
+                e.responder_wx_user_id,
+                {"responder_wx_user_id": e.responder_wx_user_id, "replied_rooms": set(), "reply_count": 0},
+            )
+            entry["replied_rooms"].add(e.roomid)
+            entry["reply_count"] += 1
+        return [
+            {
+                "responder_wx_user_id": wx,
+                "replied_room_count": len(v["replied_rooms"]),
+                "reply_count": v["reply_count"],
+                "message_count": message_count_by_wx.get(wx, 0),
+            }
+            for wx, v in by_wx.items()
+        ]
 
     @staticmethod
     def _group_staff_by_department(

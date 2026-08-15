@@ -96,20 +96,10 @@ class Settings(BaseSettings):
         "谢谢",
         "哦",
     ]
-    # 特殊分组（值班群）识别：群名以任一前缀开头即为值班群，无固定负责人，由多人共同值守
-    CHAT_ANALYSIS_SPECIAL_GROUP_NAME_PREFIXES: List[str] = [
-        "【央厨】",
-        "【新架构】",
-        "【轻巧】",
-    ]
-    # 值班群共享负责人 wx_user_id 列表（与该群已绑定负责人取并集作为有效回复人集合）
-    CHAT_ANALYSIS_SPECIAL_GROUP_OWNER_USER_IDS: List[str] = [
-        "zhibanjingli",
-        "linyanchan",
-        "tanzhengrong",
-        "TianYi",
-        "zouye",
-    ]
+    # 聊天分析超时阈值（秒）：等待时长 >= 此值即判定超时（纯时间单一口径，默认 15 分钟）
+    CHAT_ANALYSIS_TIMEOUT_SECONDS: int = 900
+    # 聊天分析连续重复消息爆发阈值：同一 (sender_type, from_user, content) 连续重复 >= 此值则整段丢弃（不进入分析）
+    CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD: int = 5
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]

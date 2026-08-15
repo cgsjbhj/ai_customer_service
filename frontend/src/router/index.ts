@@ -80,6 +80,12 @@ const router = createRouter({
           component: () => import('@/views/rooms/RoomView.vue'),
         },
         {
+          path: 'binding-groups',
+          name: 'binding-groups',
+          meta: { title: '组绑定管理' },
+          component: () => import('@/views/binding-groups/BindingGroupsView.vue'),
+        },
+        {
           path: 'roles',
           name: 'roles',
           meta: { title: '角色权限' },

@@ -21,6 +21,8 @@ from app.repositories.chat_analysis_report import (
 )
 from app.schemas.chat_analysis_report import (
     CustomerVolumeRequest,
+    ModuleStatusRequest,
+    ModuleStatusResponse,
     OverviewRequest,
     ReportDateRequest,
     StaffTimelinessRequest,
@@ -35,6 +37,9 @@ from app.schemas.common import ApiResponse, success
 from app.services.chat_analysis_export import export_timeout_conversations
 
 router = APIRouter(tags=["chat-analysis"])
+
+_EMPTY_EXCLUSIVE: Dict[str, Any] = {"coverage": {}, "departments": [], "unassigned_department_staffs": []}
+_EMPTY_SHARED: Dict[str, Any] = {"coverage": {}, "team": {}, "individual_contrib": []}
 
 
 def _require_succeeded(report: Optional[Any], target_date: date, time_slot: str) -> Any:
@@ -57,9 +62,49 @@ async def list_report_dates(
     return success(data=[{"report_date": d.isoformat(), "time_slot": s} for d, s in pairs])
 
 
+@router.post("/chat-analysis/module-status")
+async def get_module_status(
+    req: ModuleStatusRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[ModuleStatusResponse]:
+    """各报告模块是否有非空数据（供前端按需加载决策）。"""
+    target = date.fromisoformat(req.report_date)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
+        target,
+        req.time_slot,
+    )
+    overview_json = report.overview_json or {}
+    snap = report.staff_snapshot_json or {}
+    has_timeout = (int(overview_json.get("timeout_count", 0)) + int(overview_json.get("unanswered_count", 0))) > 0
+    has_staff = (
+        bool(snap.get("exclusive", {}).get("departments"))
+        or bool(snap.get("shared", {}).get("individual_contrib"))
+        or bool(snap.get("unmatched_responders"))
+    )
+
+    def _ne(value: Optional[Dict[str, Any]]) -> bool:
+        return bool(value)
+
+    return success(
+        data=ModuleStatusResponse(
+            overview=_ne(report.overview_json),
+            behavior=_ne(report.behavior_analysis_json),
+            staff_timeliness=has_staff,
+            customer_volume=_ne(report.customer_volume_json),
+            demand=_ne(report.demand_analysis_json),
+            sentiment=_ne(report.sentiment_analysis_json),
+            service_quality=_ne(report.service_quality_json),
+            product_issues=_ne(report.product_issues_json),
+            risk=_ne(report.risk_analysis_json),
+            segmentation=_ne(report.customer_segmentation_json),
+            timeout=has_timeout,
+        )
+    )
+
+
 @router.post("/chat-analysis/overview")
 async def get_overview(req: OverviewRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """一览图 KPI。"""
+    """一览图 KPI（纯时长口径）。"""
     target = date.fromisoformat(req.report_date)
     report = _require_succeeded(
         await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
@@ -85,7 +130,7 @@ async def get_behavior(req: ReportDateRequest, db: AsyncSession = Depends(get_db
 async def get_staff_timeliness(
     req: StaffTimelinessRequest, db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[StaffTimelinessResponse]:
-    """员工时效分布及事件归属覆盖情况。"""
+    """员工时效分布（独占 / 共享双轨 + 未匹配回复人），支持 mode 过滤。"""
     target = date.fromisoformat(req.report_date)
     report = _require_succeeded(
         await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
@@ -93,28 +138,21 @@ async def get_staff_timeliness(
         req.time_slot,
     )
     snapshot = report.staff_snapshot_json or {}
-    data = {
-        "coverage": {
-            "total_event_count": 0,
-            "assigned_staff_event_count": 0,
-            "unmatched_staff_event_count": 0,
-            "bot_event_count": 0,
-            "unanswered_event_count": 0,
-        },
-        "departments": [],
-        "unassigned_department_staffs": [],
+    data: Dict[str, Any] = {
+        "exclusive": dict(_EMPTY_EXCLUSIVE),
+        "shared": dict(_EMPTY_SHARED),
         "unmatched_responders": [],
-        **snapshot,
     }
-    if req.department_id is not None and isinstance(data.get("departments"), list):
-        data = {
-            **data,
-            "departments": [
-                department
-                for department in data["departments"]
-                if isinstance(department, dict) and department.get("department_id") == req.department_id
-            ],
-        }
+    if isinstance(snapshot.get("exclusive"), dict):
+        data["exclusive"] = {**data["exclusive"], **snapshot["exclusive"]}
+    if isinstance(snapshot.get("shared"), dict):
+        data["shared"] = {**data["shared"], **snapshot["shared"]}
+    if isinstance(snapshot.get("unmatched_responders"), list):
+        data["unmatched_responders"] = snapshot["unmatched_responders"]
+    if req.mode == "exclusive":
+        data["shared"] = dict(_EMPTY_SHARED)
+    elif req.mode == "shared":
+        data["exclusive"] = dict(_EMPTY_EXCLUSIVE)
     return success(data=StaffTimelinessResponse.model_validate(data))
 
 
@@ -227,13 +265,11 @@ async def get_markdown(req: ReportDateRequest, db: AsyncSession = Depends(get_db
 async def get_timeout_conversations(
     req: TimeoutConversationsRequest, db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[TimeoutConversationsResponse]:
-    """超 15 分钟会话清单，支持分页与桶过滤。"""
+    """超时（is_timeout）或未回复会话清单，支持分页。"""
     target = date.fromisoformat(req.report_date)
     repo = ChatAnalysisReportRepository(db)
     _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
-    events, total = await repo.list_timeout_conversations(
-        target, req.time_slot, req.bucket_filter, req.page, req.page_size
-    )
+    events, total = await repo.list_timeout_conversations(target, req.time_slot, req.page, req.page_size)
     items = [
         TimeoutConversationItem(
             id=e.id,
@@ -252,7 +288,8 @@ async def get_timeout_conversations(
             staff_id=e.staff_id,
             staff_name=e.staff_name,
             department_id=e.department_id,
-            bucket=e.bucket,
+            responsibility_mode=e.responsibility_mode,
+            is_timeout=e.is_timeout,
         )
         for e in events
     ]
@@ -263,9 +300,9 @@ async def get_timeout_conversations(
 async def export_timeout_conversations_endpoint(
     req: TimeoutConversationExportRequest, db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[TimeoutConversationExportResponse]:
-    """超 15 分钟会话 Excel 导出（全量不分页，xlsx 字节 base64 走统一响应）。"""
+    """超时会话 Excel 导出（全量不分页，xlsx 字节 base64 走统一响应）。"""
     target = date.fromisoformat(req.report_date)
     repo = ChatAnalysisReportRepository(db)
     _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
-    filename, content_base64 = await export_timeout_conversations(db, req.report_date, req.time_slot, req.bucket_filter)
+    filename, content_base64 = await export_timeout_conversations(db, req.report_date, req.time_slot)
     return success(data=TimeoutConversationExportResponse(filename=filename, content_base64=content_base64))

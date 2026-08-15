@@ -46,7 +46,8 @@ class StaffListRequest(CSTBaseModel):
     department_id: Optional[int] = Field(default=None, description="按部门过滤")
     is_active: Optional[bool] = Field(default=None, description="按在职状态过滤")
     page: int = Field(default=1, ge=1, description="页码，从 1 开始")
-    page_size: int = Field(default=20, ge=1, le=100, description="每页条数")
+    # le=1000: 绑定组页下拉需一次拉全量选项 (前端 page_size=300), 100 太紧导致 422
+    page_size: int = Field(default=20, ge=1, le=1000, description="每页条数")
 
 
 class StaffPublic(CSTBaseModel):

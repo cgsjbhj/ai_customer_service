@@ -24,7 +24,9 @@ from app.agents.llm import get_llm
 from app.models.chat_record import ChatRecordDay
 from app.models.group_daily_chat_summary import GroupDailyChatSummary
 from app.repositories.group_daily_chat_summary import GroupDailyChatSummaryRepository
+from app.repositories.room import RoomRepository
 from app.schemas.group_daily_chat_summary import GroupDailyChatSummaryContent
+from app.services.message_filters import drop_notice_messages
 from utils.logger_setup import logger
 
 MAX_RETRY_COUNT = 3
@@ -158,7 +160,10 @@ class GroupDailyChatSummaryService:
         :return: succeeded、skipped 或 failed
         :rtype: str
         """
-        messages = self.normalize_messages(record.messages_json or [])
+        # 过滤通知/广告标识消息（与聊天分析报告同口径），不进入摘要分析
+        messages = drop_notice_messages(self.normalize_messages(record.messages_json or []))
+        # 确保群已注册到 rooms（不存在则新增），避免未预登记群漏入报告口径
+        await RoomRepository(self.db).ensure_registered(record.roomid, record.room_name)
         fingerprint = self.source_fingerprint(messages)
         summary = await self.repository.get_by_date_and_room(record.collect_date, record.roomid)
         if summary and summary.status == "succeeded" and summary.source_fingerprint == fingerprint:
@@ -235,6 +240,8 @@ class GroupDailyChatSummaryService:
 
     async def process_dates(self, collect_dates: List[date], roomid: Optional[str] = None) -> Dict[str, int]:
         """批量处理已完成采集日期，并隔离单条失败。"""
+        # 批量预同步群列表到 rooms（逐条 ensure_registered 的双保险）
+        await RoomRepository(self.db).sync_from_chat_records()
         records = await self.repository.list_completed_records(collect_dates, roomid)
         result = {"scanned": len(records), "succeeded": 0, "skipped": 0, "failed": 0}
         for record in records:

@@ -90,6 +90,11 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
 
     :param scheduler: AsyncIOScheduler 实例
     """
+    for removed_id in _REMOVED_TASK_IDS:
+        # TaskLookupError = store 中已无该 id（从未注册或已被清理），静默跳过
+        with contextlib.suppress(TaskLookupError):
+            scheduler.delete_task(removed_id)
+            logger.info("已清理停用任务的 Redis store 残留定义: id={}", removed_id)
     for spec in all_tasks():
         # 幂等：add_task 前先移除同 id 任务（pending 或 store），TaskLookupError 表示首次注册。
         with contextlib.suppress(TaskLookupError):
@@ -114,11 +119,19 @@ def register_tasks(scheduler: AsyncIOScheduler) -> None:
 # （会触发 jieba.initialize()，破坏 C-SDK 预加载顺序，详见 scheduler/main.py 注释）。
 _TASK_MODULES: Tuple[str, ...] = (
     "scheduler.chat_analysis.report_task",
-    "scheduler.chat_summary.summary_task",
+    # 每日群日聊天运营摘要（daily_chat_summary）已停用 2026-08-18：
+    # 恢复时把下行加回本清单，并从 _REMOVED_TASK_IDS 移除 "daily_chat_summary"。
+    # "scheduler.chat_summary.summary_task",
     # 每日聊天记录采集（daily_chat_sync）
     "scheduler.chat_sync.sync_task",
     # 文件兜底定时清理
     # "scheduler.file_cleanup.cleanup_task",
+)
+
+# 已停用任务 id 墓碑清单：register_tasks 注册前删除 Redis store 中的残留任务定义，
+# 防止停用任务在旧记录驱动下继续触发。恢复任务时务必同步移除对应 id。
+_REMOVED_TASK_IDS: Tuple[str, ...] = (
+    "daily_chat_summary",  # 每日群日聊天运营摘要（service/repository/测试代码保留，仅停用调度）
 )
 
 

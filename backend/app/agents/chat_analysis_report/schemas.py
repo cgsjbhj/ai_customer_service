@@ -171,6 +171,23 @@ class CustomerSegmentationResult(CSTBaseModel):
     items: List[CustomerSegment] = Field(default_factory=list)
 
 
+# ── 7. 六维合并批输出（3+3 两批，共用同一份 transcript 切块）─────────
+class CustomerViewBatchResult(CSTBaseModel):
+    """客户视角批：诉求 + 情绪 + 客户分层，单次调用合并输出。"""
+
+    demand: DemandAnalysisResult = Field(default_factory=DemandAnalysisResult)
+    sentiment: SentimentAnalysisResult = Field(default_factory=SentimentAnalysisResult)
+    segmentation: CustomerSegmentationResult = Field(default_factory=CustomerSegmentationResult)
+
+
+class IssueViewBatchResult(CSTBaseModel):
+    """问题视角批：服务效果 + 产品/活动问题 + 社群风险，单次调用合并输出。"""
+
+    service_quality: ServiceQualityResult = Field(default_factory=ServiceQualityResult)
+    product_issues: ProductIssuesResult = Field(default_factory=ProductIssuesResult)
+    risk: RiskAnalysisResult = Field(default_factory=RiskAnalysisResult)
+
+
 # ── 兼容旧引用（consolidation）─────────────────────────
 TopicCluster = DemandTopic
 TopQuestion = _EvidenceBase

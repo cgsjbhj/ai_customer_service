@@ -178,6 +178,9 @@ spec:
                 secretKeyRef:
                   name: gmcs-secret
                   key: LLM_API_KEY
+            # 聊天分析报告 LLM 总开关：false 时定时任务 skip_llm 运行（停大模型调用，保留代码能力）
+            - name: CHAT_ANALYSIS_LLM_ENABLED
+              value: "true"
             - name: LLM_BASE_URL
               valueFrom:
                 configMapKeyRef:

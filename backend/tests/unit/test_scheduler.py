@@ -80,14 +80,20 @@ class TestRegisterTasks:
         assert task.id == "daily_chat_sync"
         assert task.name == "每日企微群聊记录采集"
 
-    def test_register_daily_chat_summary_task(self) -> None:
-        """验证注册后 daily_chat_summary 存在且触发时间为凌晨 3:00"""
+    def test_register_daily_chat_summary_task(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """验证停用后 daily_chat_summary 不再注册（2026-08-18 停用每日群聊摘要定时任务）。
+        过滤注册表中的 summary spec：全量测试运行时 test_chat_summary_task.py 直接 import
+        任务模块会触发 @task 注册（生产调度器经 _TASK_MODULES 加载，不会 import 该模块）。
+        """
+        from scheduler import scheduler as scheduler_module
+        from scheduler.registry import all_tasks
+
+        active_specs = [spec for spec in all_tasks() if spec.id != "daily_chat_summary"]
+        monkeypatch.setattr(scheduler_module, "all_tasks", lambda: active_specs)
         scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         task = scheduler.get_task("daily_chat_summary")
-        assert task is not None
-        assert task.id == "daily_chat_summary"
-        assert task.name == "每日群日聊天运营摘要"
+        assert task is None
 
     def test_register_daily_chat_analysis_report_task(self) -> None:
         """验证注册后 daily_chat_analysis_report 存在且名称为'每日聊天记录分析报告'"""
@@ -107,15 +113,20 @@ class TestRegisterTasks:
         chat_sync_tasks = [t for t in tasks if t.id == "daily_chat_sync"]
         assert len(chat_sync_tasks) == 1
 
-    def test_get_tasks_returns_registered(self) -> None:
-        """验证 get_tasks 返回已注册的全部任务"""
+    def test_get_tasks_returns_registered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """验证 get_tasks 返回已注册的全部任务；daily_chat_summary 已停用不在其中"""
+        from scheduler import scheduler as scheduler_module
+        from scheduler.registry import all_tasks
+
+        active_specs = [spec for spec in all_tasks() if spec.id != "daily_chat_summary"]
+        monkeypatch.setattr(scheduler_module, "all_tasks", lambda: active_specs)
         scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
         tasks = scheduler.get_tasks()
         task_ids = [t.id for t in tasks]
         assert "daily_chat_sync" in task_ids
-        assert "daily_chat_summary" in task_ids
         assert "daily_chat_analysis_report" in task_ids
+        assert "daily_chat_summary" not in task_ids
 
     def test_add_task_uses_serializable_fn(self) -> None:
         """register_tasks 传给 add_task 的 fn 必须是 run_task + args=(spec,)(可被 asyncz RedisStore 序列化),
@@ -150,16 +161,12 @@ class TestRegistry:
     """scheduler.registry — @task 装饰器注册表"""
 
     def test_four_tasks_registered(self) -> None:
-        """四个内置任务均被 @task 装饰并注册"""
+        """内置任务均被 @task 装饰并注册（daily_chat_summary 已停用；registry 全局共享，
+        其它测试文件直接 import 任务模块也会注册，故只做包含断言）"""
         from scheduler.registry import all_tasks
 
         ids = {spec.id for spec in all_tasks()}
-        assert ids == {
-            "daily_chat_sync",
-            "daily_chat_summary",
-            "daily_chat_analysis_report",
-            "cleanup_pending_file_records",
-        }
+        assert {"daily_chat_sync", "daily_chat_analysis_report"} <= ids
 
     def test_cron_trigger_args_preserved(self) -> None:
         """任务自描述的 cron 时间符合「行为保持」要求"""

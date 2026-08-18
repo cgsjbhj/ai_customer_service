@@ -26,7 +26,7 @@ with contextlib.suppress(OSError):
 # isort: on
 
 from app.core.config import settings  # noqa: E402
-from app.services.chat_analysis_report import ChatAnalysisReportService  # noqa: E402
+from app.agents.chat_analysis_report.invoker import invoke_json  # noqa: E402
 from app.agents.chat_analysis_report.prompts import (  # noqa: E402
     INTENT_CLASSIFY_PROMPT,
     SYSTEM_PROMPT,
@@ -89,16 +89,15 @@ async def _smoke() -> int:
         f"smoke: 启动 base_url={settings.LLM_BASE_URL} model={settings.LLM_MODEL} timeout={settings.LLM_REQUEST_TIMEOUT}s"
     )
 
-    service = ChatAnalysisReportService(db=None)
     user_prompt = f"{INTENT_CLASSIFY_PROMPT}\n\n{SAMPLE_TRANSCRIPT}"
 
     start = time.monotonic()
     try:
-        result = await service._invoke_json(SYSTEM_PROMPT, user_prompt, IntentClassificationResult)
+        result = await invoke_json(SYSTEM_PROMPT, user_prompt, IntentClassificationResult)
     except Exception as exc:
         elapsed = time.monotonic() - start
         msg = str(exc)
-        logger.error(f"smoke: _invoke_json 失败 elapsed={elapsed:.2f}s error_type={type(exc).__name__} error={msg}")
+        logger.error(f"smoke: invoke_json 失败 elapsed={elapsed:.2f}s error_type={type(exc).__name__} error={msg}")
         if "Thinking mode does not support this tool_choice" in msg:
             logger.error("smoke: ❌ 仍触发 thinking mode + tool_choice 不兼容（修复未生效）")
         else:
@@ -106,7 +105,7 @@ async def _smoke() -> int:
         return 1
 
     elapsed = time.monotonic() - start
-    logger.info(f"smoke: ✅ _invoke_json 成功 elapsed={elapsed:.2f}s items_count={len(result.items)}")
+    logger.info(f"smoke: ✅ invoke_json 成功 elapsed={elapsed:.2f}s items_count={len(result.items)}")
     for item in result.items[:10]:
         logger.info(f"smoke:   msgid={item.msgid} intent={item.intent} reason={item.reason}")
     return 0

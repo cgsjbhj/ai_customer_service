@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     CHAT_ANALYSIS_TIMEOUT_SECONDS: int = 900
     # 聊天分析连续重复消息爆发阈值：同一 (sender_type, from_user, content) 连续重复 >= 此值则整段丢弃（不进入分析）
     CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD: int = 5
+    # 聊天分析报告 LLM 总开关（部署层注入）：False 时定时任务以 skip_llm=True 运行，
+    # 跳过意图分类与六维 LLM 分析（配对/KPI/行为数据照常生成），不改代码即可启停大模型调用
+    CHAT_ANALYSIS_LLM_ENABLED: bool = True
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]

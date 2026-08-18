@@ -102,3 +102,32 @@ SEGMENTATION_PROMPT = """请根据以下多群单日聊天记录中客户的发�
 CONSOLIDATION_PROMPT = """以下是同一日、多个群/多个时段已提取的主题分布片段。请将它们合并为全局 TOP 主题分布。
 返回 JSON：{"topics": [{"topic": "合并后主题词", "count": n, "sample_question": "代表问题", "evidence_message_ids": ["msgid", ...]}]}
 仍然只能使用出现过的 evidence_message_ids；不得杜撰事实或证据；按 count 降序。"""
+
+# ── 7. 六维合并批（3+3 两批共用同一份 transcript，降低重复输入 token）──
+CUSTOMER_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做客户视角的三项分析，输出一个合并 JSON 对象（三个顶层 key：demand / sentiment / segmentation）。
+
+【demand - 诉求内容分析】
+{DEMAND_PROMPT.strip()}
+
+【sentiment - 客户情绪分析】
+{SENTIMENT_PROMPT.strip()}
+
+【segmentation - 客户分层画像】
+{SEGMENTATION_PROMPT.strip()}
+
+返回 JSON 顶层结构：{{"demand": <诉求分析 JSON>, "sentiment": <情绪分析 JSON>, "segmentation": <客户分层 JSON>}}
+三个子对象分别遵循各自上述返回格式；三段都必须输出（无内容时对应数组为空）。"""
+
+ISSUE_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做问题视角的三项分析，输出一个合并 JSON 对象（三个顶层 key：service_quality / product_issues / risk）。
+
+【service_quality - 服务效果分析】
+{SERVICE_QUALITY_PROMPT.strip()}
+
+【product_issues - 产品/活动问题】
+{PRODUCT_ISSUES_PROMPT.strip()}
+
+【risk - 社群风险分析】
+{RISK_PROMPT.strip()}
+
+返回 JSON 顶层结构：{{"service_quality": <服务效果 JSON>, "product_issues": <产品问题 JSON>, "risk": <风险分析 JSON>}}
+三个子对象分别遵循各自上述返回格式；三段都必须输出（无内容时对应数组为空）。"""

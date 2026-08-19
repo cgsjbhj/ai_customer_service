@@ -10,7 +10,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from asyncz.exceptions import TaskLookupError
 
 from scheduler import scheduler as scheduler_module
 
@@ -34,9 +33,21 @@ class TestTaskModulesExcludesSummaryTask:
         """
         assert "daily_chat_summary" in scheduler_module._REMOVED_TASK_IDS
 
+    def test_removed_task_ids_contains_cleanup_file_records_id(self) -> None:
+        """
+        cleanup_pending_file_records 同样已从 _TASK_MODULES 注释停用，必须进入墓碑清单。
+        :return: None
+        :rtype: None
+        """
+        assert "cleanup_pending_file_records" in scheduler_module._REMOVED_TASK_IDS
 
-class TestRegisterTasksCleansRemovedIds:
-    """register_tasks 注册前清理 _REMOVED_TASK_IDS 的 Redis store 残留定义。"""
+
+class TestRegisterTasksPurgesRemovedIds:
+    """register_tasks 直接清理 Redis store（asyncz:tasks hash 与 asyncz:run_times zset）中墓碑 id 的残留。
+
+    背景：asyncz 在 scheduler.start() 前调用 scheduler.delete_task 只搜本进程 pending 列表、
+    够不到 store，旧实现（mock 单测）实际从未清理 Redis 残留，停用任务仍按 store 定义触发。
+    """
 
     @staticmethod
     def _spec(task_id: str) -> SimpleNamespace:
@@ -47,40 +58,39 @@ class TestRegisterTasksCleansRemovedIds:
             trigger_args={},
         )
 
-    def test_removed_id_deleted_from_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_purges_removed_ids_from_tasks_hash_and_run_times_zset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """
-        store 中存在 daily_chat_summary 残留记录时，register_tasks 会先 delete_task 清理再注册现有任务。
+        register_tasks 对全部墓碑 id 执行 HDEL asyncz:tasks 与 ZREM asyncz:run_times，再注册现有任务。
         :return: None
         :rtype: None
         """
+        fake_redis = MagicMock()
+        monkeypatch.setattr(scheduler_module.sync_redis, "from_url", lambda url: fake_redis)
         fake_scheduler = MagicMock()
-        # 已注册任务只有一个，且不含停用任务
         monkeypatch.setattr(scheduler_module, "all_tasks", lambda: [self._spec("daily_chat_analysis_report")])
 
-        scheduler_module.register_tasks(fake_scheduler)
+        scheduler_module.register_tasks(fake_scheduler, redis_url="redis://fake:6379/1")
 
-        deleted_ids = [call.args[0] for call in fake_scheduler.delete_task.call_args_list]
-        assert "daily_chat_summary" in deleted_ids
-        assert "daily_chat_analysis_report" in deleted_ids
+        hdel_calls = [call.args for call in fake_redis.hdel.call_args_list]
+        zrem_calls = [call.args for call in fake_redis.zrem.call_args_list]
+        assert ("asyncz:tasks",) + scheduler_module._REMOVED_TASK_IDS in hdel_calls
+        assert ("asyncz:run_times",) + scheduler_module._REMOVED_TASK_IDS in zrem_calls
         added_ids = [call.kwargs["id"] for call in fake_scheduler.add_task.call_args_list]
         assert added_ids == ["daily_chat_analysis_report"]
 
-    def test_missing_removed_id_is_silently_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_residual_returns_zero_without_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """
-        残留 id 不存在（TaskLookupError）时静默跳过，不影响其他任务注册。
+        残留不存在时 HDEL/ZREM 返回 0，不抛异常、不影响注册流程。
         :return: None
         :rtype: None
         """
+        fake_redis = MagicMock()
+        fake_redis.hdel.return_value = 0
+        fake_redis.zrem.return_value = 0
+        monkeypatch.setattr(scheduler_module.sync_redis, "from_url", lambda url: fake_redis)
         fake_scheduler = MagicMock()
-
-        def delete_task(task_id: str) -> None:
-            if task_id == "daily_chat_summary":
-                raise TaskLookupError(task_id)
-            return None
-
-        fake_scheduler.delete_task.side_effect = delete_task
         monkeypatch.setattr(scheduler_module, "all_tasks", lambda: [])
 
-        # 不抛异常即通过
-        scheduler_module.register_tasks(fake_scheduler)
+        scheduler_module.register_tasks(fake_scheduler, redis_url="redis://fake:6379/1")
+
         assert fake_scheduler.add_task.call_count == 0

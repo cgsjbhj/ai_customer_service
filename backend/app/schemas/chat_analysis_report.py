@@ -210,9 +210,6 @@ class ModuleStatusResponse(CSTBaseModel):
     staff_timeliness: bool = False
     customer_volume: bool = False
     demand: bool = False
-    sentiment: bool = False
     service_quality: bool = False
     product_issues: bool = False
-    risk: bool = False
-    segmentation: bool = False
     timeout: bool = False

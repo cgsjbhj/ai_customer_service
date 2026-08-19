@@ -4,7 +4,7 @@
 # @File: schemas.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 6 维分析）
+# @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 3 维分析）
 
 from typing import List, Optional
 
@@ -65,40 +65,7 @@ class DemandAnalysisResult(CSTBaseModel):
     top_questions: List[_EvidenceBase] = Field(default_factory=list)
 
 
-# ── 2. 客户情绪分析 ────────────────────────────────────
-class SentimentItem(_EvidenceBase):
-    """单条情绪事件。"""
-
-    polarity: str  # positive / neutral / negative
-    intensity: str = "low"  # low / medium / high（负面烈度）
-    target_staff_name: Optional[str] = None
-    target_wx_user_id: Optional[str] = None
-    content: str = ""
-    category: str = "neutral"  # compliment / criticism / complaint / recommendation
-    # 发送人（客户）与群信息（LLM 输出标识，后端补名称），用于前端跳转聊天记录
-    customer_wx_user_id: Optional[str] = None
-    customer_name: Optional[str] = None
-    roomid: Optional[str] = None
-    room_name: Optional[str] = None
-
-
-class SentimentSummary(CSTBaseModel):
-    """情绪汇总统计。"""
-
-    positive_count: int = 0
-    neutral_count: int = 0
-    negative_count: int = 0
-    high_intensity_negative: int = 0
-
-
-class SentimentAnalysisResult(CSTBaseModel):
-    """客户情绪分析输出。"""
-
-    summary: SentimentSummary = Field(default_factory=SentimentSummary)
-    items: List[SentimentItem] = Field(default_factory=list)
-
-
-# ── 3. 服务效果分析 ────────────────────────────────────
+# ── 2. 服务效果分析 ────────────────────────────────────
 class ServiceQualityIssue(_EvidenceBase):
     """服务效果问题项。"""
 
@@ -138,54 +105,18 @@ class ProductIssuesResult(CSTBaseModel):
     items: List[ProductIssue] = Field(default_factory=list)
 
 
-# ── 5. 社群风险分析 ────────────────────────────────────
-class RiskEvent(_EvidenceBase):
-    """风险事件项。"""
-
-    kind: str  # advertisement / public_opinion / group_complaint / violation / competitor
-    description: str
-    severity: str = "medium"  # low / medium / high
-
-
-class RiskAnalysisResult(CSTBaseModel):
-    """社群风险分析输出。"""
-
-    group_atmosphere: str = ""  # 群氛围描述
-    items: List[RiskEvent] = Field(default_factory=list)
-
-
-# ── 6. 客户分层画像 ────────────────────────────────────
-class CustomerSegment(CSTBaseModel):
-    """客户分层标签项。"""
-
-    customer_wx_user_id: str
-    customer_name: Optional[str] = None
-    tag: str  # novice / veteran / picky / fan / bargain_hunter / regular
-    reason: str = ""
-    message_count: int = 0
-
-
-class CustomerSegmentationResult(CSTBaseModel):
-    """客户分层画像输出。"""
-
-    items: List[CustomerSegment] = Field(default_factory=list)
-
-
-# ── 7. 六维合并批输出（3+3 两批，共用同一份 transcript 切块）─────────
+# ── 5. 合并批输出（两批，共用同一份 transcript 切块）─────────
 class CustomerViewBatchResult(CSTBaseModel):
-    """客户视角批：诉求 + 情绪 + 客户分层，单次调用合并输出。"""
+    """客户视角批：诉求，单次调用合并输出。"""
 
     demand: DemandAnalysisResult = Field(default_factory=DemandAnalysisResult)
-    sentiment: SentimentAnalysisResult = Field(default_factory=SentimentAnalysisResult)
-    segmentation: CustomerSegmentationResult = Field(default_factory=CustomerSegmentationResult)
 
 
 class IssueViewBatchResult(CSTBaseModel):
-    """问题视角批：服务效果 + 产品/活动问题 + 社群风险，单次调用合并输出。"""
+    """问题视角批：服务效果 + 产品/活动问题，单次调用合并输出。"""
 
     service_quality: ServiceQualityResult = Field(default_factory=ServiceQualityResult)
     product_issues: ProductIssuesResult = Field(default_factory=ProductIssuesResult)
-    risk: RiskAnalysisResult = Field(default_factory=RiskAnalysisResult)
 
 
 # ── 兼容旧引用（consolidation）─────────────────────────

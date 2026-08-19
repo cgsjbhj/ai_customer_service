@@ -24,6 +24,10 @@ from scheduler.registry import all_tasks
 from scheduler.runner import run_task
 from utils.logger_setup import logger
 
+# RedisStore 持久化键名 — _create_store 与墓碑清理共用，保持一致
+_TASKS_KEY = "asyncz:tasks"
+_RUN_TIMES_KEY = "asyncz:run_times"
+
 
 # ──────────────────────────────────────────────
 # Store — 复用 Redis，持久化 + 分布式互斥
@@ -45,8 +49,8 @@ def _create_store(redis_url: Optional[str] = None) -> RedisStore:
         database=conn_kwargs.get("db", 0),
         password=conn_kwargs.get("password"),
         ssl=conn_kwargs.get("ssl", False),
-        tasks_key="asyncz:tasks",
-        run_times_key="asyncz:run_times",
+        tasks_key=_TASKS_KEY,
+        run_times_key=_RUN_TIMES_KEY,
     )
 
 
@@ -80,21 +84,49 @@ def build_scheduler(redis_url: Optional[str] = None) -> AsyncIOScheduler:
 
 
 # ──────────────────────────────────────────────
+# 停用任务墓碑清理 — 直连 Redis store
+# ──────────────────────────────────────────────
+def _purge_removed_task_defs(redis_url: Optional[str] = None) -> int:
+    """
+    直接删除 Redis store 中 ``_REMOVED_TASK_IDS`` 的残留任务定义与待触发记录。
+
+    不能走 ``scheduler.delete_task``：asyncz 在 scheduler 未 start（STATE_STOPPED）时
+    只搜本进程 pending 列表、够不到 store（asyncz/schedulers/base.py delete_task），
+    残留定义会驱动停用任务继续按 cron 触发。故此处用同步 redis 客户端对
+    ``asyncz:tasks``（hash）与 ``asyncz:run_times``（zset）直接 HDEL/ZREM。
+
+    :param redis_url: Redis 连接 URL, 默认从环境变量读取
+    :return: 实际清除的残留条目数（HDEL 与 ZREM 返回值之和）
+    :rtype: int
+    """
+    if not _REMOVED_TASK_IDS:
+        return 0
+    client = sync_redis.from_url(redis_url or settings.FASTSTREAM_REDIS_URL)
+    removed_defs = client.hdel(_TASKS_KEY, *_REMOVED_TASK_IDS)
+    removed_run_times = client.zrem(_RUN_TIMES_KEY, *_REMOVED_TASK_IDS)
+    if removed_defs or removed_run_times:
+        logger.info(
+            "已清理停用任务的 Redis store 残留: ids={} defs_removed={} run_times_removed={}",
+            _REMOVED_TASK_IDS,
+            removed_defs,
+            removed_run_times,
+        )
+    return removed_defs + removed_run_times
+
+
+# ──────────────────────────────────────────────
 # 任务注册 — 遍历装饰器注册表
 # ──────────────────────────────────────────────
-def register_tasks(scheduler: AsyncIOScheduler) -> None:
+def register_tasks(scheduler: AsyncIOScheduler, redis_url: Optional[str] = None) -> None:
     """
     遍历 ``all_tasks()`` 注册到调度器；任务自描述元数据，本函数不含任何具体任务硬编码。
     可多次安全调用：每个任务 add 前先 delete_task 清理同 id 记录（asyncz 未 start 时
     add_task 仅追加 pending 不去重，replace_existing 仅 start 后经 store 层生效）。
 
     :param scheduler: AsyncIOScheduler 实例
+    :param redis_url: Redis 连接 URL, 用于停用任务墓碑清理, 默认从环境变量读取
     """
-    for removed_id in _REMOVED_TASK_IDS:
-        # TaskLookupError = store 中已无该 id（从未注册或已被清理），静默跳过
-        with contextlib.suppress(TaskLookupError):
-            scheduler.delete_task(removed_id)
-            logger.info("已清理停用任务的 Redis store 残留定义: id={}", removed_id)
+    _purge_removed_task_defs(redis_url)
     for spec in all_tasks():
         # 幂等：add_task 前先移除同 id 任务（pending 或 store），TaskLookupError 表示首次注册。
         with contextlib.suppress(TaskLookupError):
@@ -132,6 +164,7 @@ _TASK_MODULES: Tuple[str, ...] = (
 # 防止停用任务在旧记录驱动下继续触发。恢复任务时务必同步移除对应 id。
 _REMOVED_TASK_IDS: Tuple[str, ...] = (
     "daily_chat_summary",  # 每日群日聊天运营摘要（service/repository/测试代码保留，仅停用调度）
+    "cleanup_pending_file_records",  # 文件兜底定时清理（_TASK_MODULES 中已注释停用）
 )
 
 
@@ -159,7 +192,7 @@ async def run_scheduler(redis_url: Optional[str] = None) -> None:
     """
     load_task_modules()
     scheduler = build_scheduler(redis_url)
-    register_tasks(scheduler)
+    register_tasks(scheduler, redis_url)
 
     url_display = redis_url or settings.FASTSTREAM_REDIS_URL
     safe_url = url_display.replace(":foobared@", ":****@") if ":foobared@" in url_display else url_display

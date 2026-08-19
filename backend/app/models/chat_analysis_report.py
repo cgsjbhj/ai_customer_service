@@ -42,7 +42,7 @@ class ChatAnalysisReport(Base):
     :ivar staff_snapshot_json: 员工时效分布（按部门分组）
     :ivar customer_volume_json: 客户咨询量 TOP N
     :ivar demand_analysis_json: 诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）
-    :ivar sentiment_analysis_json: 客户情绪分析（正/中/负 + 烈度 + 表扬批评）
+    :ivar sentiment_analysis_json: 已停用（2026-08），列保留历史数据，代码不再读写
     :ivar product_issues_json: 产品/活动问题（痛点/bug/文案歧义）
     :ivar model_name: 实际模型名
     :ivar prompt_version: 提示词版本
@@ -76,7 +76,7 @@ class ChatAnalysisReport(Base):
         JSON, nullable=True, comment="诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）"
     )
     sentiment_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, comment="客户情绪分析（正/中/负 + 烈度 + 表扬批评）"
+        JSON, nullable=True, comment="已停用（2026-08），列保留历史数据，代码不再读写"
     )
     product_issues_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="产品/活动问题（痛点/bug/文案歧义）"
@@ -88,10 +88,10 @@ class ChatAnalysisReport(Base):
         JSON, nullable=True, comment="服务效果分析（解决率/闭环/话术短板）"
     )
     risk_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, comment="社群风险分析（广告/舆情/违规）"
+        JSON, nullable=True, comment="已停用（2026-08），列保留历史数据，代码不再读写"
     )
     customer_segmentation_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, comment="客户分层画像（小白/资深/挑剔/粉丝/薅羊毛）"
+        JSON, nullable=True, comment="已停用（2026-08），列保留历史数据，代码不再读写"
     )
     intent_classification_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="客户消息意图分类结果（收尾话术过滤用）"

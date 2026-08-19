@@ -92,11 +92,8 @@ async def get_module_status(
             staff_timeliness=has_staff,
             customer_volume=_ne(report.customer_volume_json),
             demand=_ne(report.demand_analysis_json),
-            sentiment=_ne(report.sentiment_analysis_json),
             service_quality=_ne(report.service_quality_json),
             product_issues=_ne(report.product_issues_json),
-            risk=_ne(report.risk_analysis_json),
-            segmentation=_ne(report.customer_segmentation_json),
             timeout=has_timeout,
         )
     )
@@ -181,18 +178,6 @@ async def get_demand(req: ReportDateRequest, db: AsyncSession = Depends(get_db))
     return success(data=report.demand_analysis_json or {})
 
 
-@router.post("/chat-analysis/sentiment")
-async def get_sentiment(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """客户情绪分析。"""
-    target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(
-        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
-        target,
-        req.time_slot,
-    )
-    return success(data=report.sentiment_analysis_json or {})
-
-
 @router.post("/chat-analysis/service-quality")
 async def get_service_quality(
     req: ReportDateRequest, db: AsyncSession = Depends(get_db)
@@ -217,30 +202,6 @@ async def get_product_issues(req: ReportDateRequest, db: AsyncSession = Depends(
         req.time_slot,
     )
     return success(data=report.product_issues_json or {})
-
-
-@router.post("/chat-analysis/risk")
-async def get_risk(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """社群风险分析。"""
-    target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(
-        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
-        target,
-        req.time_slot,
-    )
-    return success(data=report.risk_analysis_json or {})
-
-
-@router.post("/chat-analysis/segmentation")
-async def get_segmentation(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """客户分层画像。"""
-    target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(
-        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
-        target,
-        req.time_slot,
-    )
-    return success(data=report.customer_segmentation_json or {})
 
 
 @router.post("/chat-analysis/markdown")

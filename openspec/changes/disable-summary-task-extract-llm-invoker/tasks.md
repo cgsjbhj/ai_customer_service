@@ -3,6 +3,7 @@
 - [x] 1.1 `scheduler/scheduler.py`：从 `_TASK_MODULES` 移除 `scheduler.chat_summary.summary_task`，注释说明停用原因与恢复方式
 - [x] 1.2 `scheduler/scheduler.py`：新增 `_REMOVED_TASK_IDS = ("daily_chat_summary",)`，`register_tasks()` 注册前对清单内 id 执行 `delete_task`（`contextlib.suppress(TaskLookupError)`）
 - [x] 1.3 单元测试：断言注册清单不含 `daily_chat_summary`、清理逻辑对存在/不存在的残留 id 均正确（mock scheduler）
+- [x] 1.4 修复墓碑清理无效缺陷（2026-08-19 生产事故）：asyncz 在 `scheduler.start()` 前调 `delete_task` 只搜进程内 pending 列表、够不到 Redis store，停用任务仍按 store 残留定义每日 03:00 触发。改为 `_purge_removed_task_defs()` 直连 redis 对 `asyncz:tasks`（hash）HDEL、`asyncz:run_times`（zset）ZREM；`cleanup_pending_file_records` 补入 `_REMOVED_TASK_IDS`；单测改为断言真实 redis 清理行为（原 mock 版测不到缺陷）
 
 ## 2. 抽取 LLM 调用模块 invoker
 

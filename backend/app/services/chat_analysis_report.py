@@ -4,7 +4,7 @@
 # @File: chat_analysis_report.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 6 维 LLM 分析 + 行为聚合
+# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 3 维 LLM 分析 + 行为聚合
 
 import asyncio
 import hashlib
@@ -32,17 +32,12 @@ from app.agents.chat_analysis_report.prompts import (
     SYSTEM_PROMPT,
 )
 from app.agents.chat_analysis_report.schemas import (
-    CustomerSegment,
-    CustomerSegmentationResult,
     CustomerViewBatchResult,
     DemandAnalysisResult,
     DemandTopic,
     IntentClassificationResult,
     IssueViewBatchResult,
-    ProductIssue,
     ProductIssuesResult,
-    RiskAnalysisResult,
-    SentimentAnalysisResult,
     ServiceQualityResult,
 )
 from app.agents.llm import get_llm
@@ -107,7 +102,7 @@ def _time_slot(hour: int) -> str:
 
 
 class ChatAnalysisReportService:
-    """聊天分析报告编排：意图分类过滤、配对落库、6 维 LLM 分析、行为聚合。"""
+    """聊天分析报告编排：意图分类过滤、配对落库、3 维 LLM 分析、行为聚合。"""
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -407,43 +402,31 @@ class ChatAnalysisReportService:
         )
         return exclude
 
-    # ---------------- 1-6 六维分析（3+3 两批合并调用）----------------
+    # ---------------- 1-3 三维分析（两批合并调用）----------------
 
     async def _analyze_dimensions(
         self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
     ) -> Tuple[
         DemandAnalysisResult,
-        SentimentAnalysisResult,
         ServiceQualityResult,
         ProductIssuesResult,
-        RiskAnalysisResult,
-        CustomerSegmentationResult,
     ]:
         """
-        六维分析合并执行：同一份 transcript 切块后，对两批各跑一次 map_invoke 并行调用，
-        每个文本块的调用次数从 6 次（每维 1 次）降为 2 次，transcript 输入 token 减约 2/3。
+        三维分析合并执行：同一份 transcript 切块后，对两批各跑一次 map_invoke 并行调用。
 
-        - 批 A（客户视角）：诉求 + 情绪 + 客户分层 → CustomerViewBatchResult
-        - 批 B（问题视角）：服务效果 + 产品问题 + 风险 → IssueViewBatchResult
-        - 各维度沿用原 reduce 逻辑（证据过滤 / 来源反查 / 名称回填 / 跨块主题合并 / 客户去重）
-        - 批内全部 chunk 失败时该批三维度输出空模型；两批互不影响
+        - 批 A（客户视角）：诉求 → CustomerViewBatchResult
+        - 批 B（问题视角）：服务效果 + 产品问题 → IssueViewBatchResult
+        - 各维度沿用原 reduce 逻辑（证据过滤 / 来源反查 / 名称回填 / 跨块主题合并）
+        - 批内全部 chunk 失败时该批输出空模型；两批互不影响
 
         :param groups: 多群消息列表 (roomid, room_name, msgs)
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
-        :return: (诉求, 情绪, 服务效果, 产品问题, 风险, 客户分层) 六个维度结果
-        :rtype: Tuple[DemandAnalysisResult, SentimentAnalysisResult, ServiceQualityResult, ProductIssuesResult, RiskAnalysisResult, CustomerSegmentationResult]
+        :return: (诉求, 服务效果, 产品问题) 三个维度结果
+        :rtype: Tuple[DemandAnalysisResult, ServiceQualityResult, ProductIssuesResult]
         """
-        empty: Tuple[Any, ...] = (
-            DemandAnalysisResult(),
-            SentimentAnalysisResult(),
-            ServiceQualityResult(),
-            ProductIssuesResult(),
-            RiskAnalysisResult(),
-            CustomerSegmentationResult(),
-        )
         non_empty = [g for g in groups if g[2]]
         if not non_empty:
-            return empty  # type: ignore[return-value]
+            return DemandAnalysisResult(), ServiceQualityResult(), ProductIssuesResult()
         full_transcript, all_valid = self._format_multi_group_transcript(non_empty)
         chunks_text = split_transcript(full_transcript)
         logger.info(
@@ -473,80 +456,56 @@ class ChatAnalysisReportService:
                 usage_tracker=self._usage_tracker,
             ),
         )
-        demand_result: DemandAnalysisResult = empty[0]
-        sentiment_result: SentimentAnalysisResult = empty[1]
-        segmentation_result: CustomerSegmentationResult = empty[5]
+        demand_result: DemandAnalysisResult = DemandAnalysisResult()
         if results_a:
             try:
                 topics_all: List[DemandTopic] = []
                 demands_all: List[Any] = []
                 top_qs_all: List[Any] = []
-                sentiment_items: List[Any] = []
                 for r in results_a:
                     topics_all.extend(self._filter_evidence(r.demand.topics, all_valid))
                     demands_all.extend(self._filter_evidence(r.demand.demands, all_valid))
                     top_qs_all.extend(self._filter_evidence(r.demand.top_questions, all_valid))
-                    sentiment_items.extend(self._filter_evidence(r.sentiment.items, all_valid))
                 # 跨块主题合并
                 if len(chunks_text) > 1:
                     topics_all = await self._consolidate_topics([[t] for t in topics_all], all_valid)
                 # 诉求分类条目从证据反查群/客户并补名称
                 self._resolve_source_from_evidence(demands_all, non_empty)
                 await self._backfill_source_names(demands_all)
-                await self._backfill_source_names(sentiment_items)
                 demand_result = DemandAnalysisResult(topics=topics_all, demands=demands_all, top_questions=top_qs_all)
-                sentiment_result = SentimentAnalysisResult(
-                    summary=results_a[0].sentiment.summary,
-                    items=sentiment_items,
-                )
-                # 同一 customer_wx_user_id 取首次出现的标签
-                seen: Dict[str, CustomerSegment] = {}
-                for r in results_a:
-                    for seg in r.segmentation.items:
-                        if seg.customer_wx_user_id and seg.customer_wx_user_id not in seen:
-                            seen[seg.customer_wx_user_id] = seg
-                segmentation_result = CustomerSegmentationResult(items=list(seen.values()))
             except Exception as exc:
                 logger.opt(exception=True).warning(
-                    "客户视角批（诉求/情绪/客户分层）reduce 失败，三维度输出空结果: error_type={} error={}",
+                    "客户视角批（诉求）reduce 失败，输出空结果: error_type={} error={}",
                     type(exc).__name__,
                     str(exc),
                 )
-                demand_result, sentiment_result, segmentation_result = empty[0], empty[1], empty[5]
-        service_result: ServiceQualityResult = empty[2]
-        product_result: ProductIssuesResult = empty[3]
-        risk_result: RiskAnalysisResult = empty[4]
+                demand_result = DemandAnalysisResult()
+        service_result: ServiceQualityResult = ServiceQualityResult()
+        product_result: ProductIssuesResult = ProductIssuesResult()
         if results_b:
             try:
                 service_issues: List[Any] = []
-                risk_items: List[Any] = []
                 product_items: List[Any] = []
                 for r in results_b:
                     service_issues.extend(self._filter_evidence(r.service_quality.issues, all_valid))
-                    risk_items.extend(self._filter_evidence(r.risk.items, all_valid))
                     product_items.extend(self._filter_evidence(r.product_issues.items, all_valid))
                 self._resolve_source_from_evidence(product_items, non_empty)
                 await self._backfill_source_names(product_items)
-                # 汇总字段（解决率/氛围描述）取首块，条目列表用全量合并结果
+                # 汇总字段（解决率）取首块，条目列表用全量合并结果
                 service_result = results_b[0].service_quality.model_copy(deep=True)
                 service_result.issues = service_issues
-                risk_result = results_b[0].risk.model_copy(deep=True)
-                risk_result.items = risk_items
                 product_result = ProductIssuesResult(items=product_items)
             except Exception as exc:
                 logger.opt(exception=True).warning(
-                    "问题视角批（服务效果/产品问题/风险）reduce 失败，三维度输出空结果: error_type={} error={}",
+                    "问题视角批（服务效果/产品问题）reduce 失败，两维度输出空结果: error_type={} error={}",
                     type(exc).__name__,
                     str(exc),
                 )
-                service_result, product_result, risk_result = empty[2], empty[3], empty[4]
+                service_result, product_result = ServiceQualityResult(), ProductIssuesResult()
         return (
             demand_result,
-            sentiment_result,
             service_result,
             product_result,
-            risk_result,
-            segmentation_result,
         )
 
     async def _consolidate_topics(
@@ -878,13 +837,10 @@ class ChatAnalysisReportService:
             # 2. 行为数据（算法算，始终全量）
             behavior = self._compute_behavior_analysis(groups_raw)
 
-            # 3. 六维 LLM 分析（3+3 两批合并 map_reduce 调用；skip_llm 时跳过）
+            # 3. 三维 LLM 分析（两批合并 map_reduce 调用；skip_llm 时跳过）
             demand_result = DemandAnalysisResult()
-            sentiment_result = SentimentAnalysisResult()
             service_result = ServiceQualityResult()
             product_result = ProductIssuesResult()
-            risk_result = RiskAnalysisResult()
-            segmentation_result = CustomerSegmentationResult()
             if skip_llm:
                 logger.info("已跳过 LLM 分析（skip_llm=True）slot={}", time_slot)
             else:
@@ -899,11 +855,8 @@ class ChatAnalysisReportService:
                 try:
                     (
                         demand_result,
-                        sentiment_result,
                         service_result,
                         product_result,
-                        risk_result,
-                        segmentation_result,
                     ) = await self._analyze_dimensions(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
@@ -946,10 +899,6 @@ class ChatAnalysisReportService:
                 "demands": [d.model_dump() for d in demand_result.demands],
                 "top_questions": [q.model_dump() for q in demand_result.top_questions],
             }
-            report.sentiment_analysis_json = {
-                "summary": sentiment_result.summary.model_dump(),
-                "items": [s.model_dump() for s in sentiment_result.items],
-            }
             report.product_issues_json = {"items": [p.model_dump() for p in product_result.items]}
             report.service_quality_json = {
                 "resolution_rate": service_result.resolution_rate,
@@ -957,13 +906,6 @@ class ChatAnalysisReportService:
                 "unresolved_count": service_result.unresolved_count,
                 "issues": [i.model_dump() for i in service_result.issues],
                 "script_shortcomings": service_result.script_shortcomings,
-            }
-            report.risk_analysis_json = {
-                "group_atmosphere": risk_result.group_atmosphere,
-                "items": [r.model_dump() for r in risk_result.items],
-            }
-            report.customer_segmentation_json = {
-                "items": [s.model_dump() for s in segmentation_result.items],
             }
             report.model_name = getattr(get_llm(), "model_name", None)
             report.status = "succeeded"
@@ -978,11 +920,8 @@ class ChatAnalysisReportService:
                     report.report_markdown = self._build_markdown(
                         report=report,
                         demand_result=demand_result,
-                        sentiment_result=sentiment_result,
                         service_result=service_result,
                         product_result=product_result,
-                        risk_result=risk_result,
-                        segmentation_result=segmentation_result,
                         timeout_events=timeout_events,
                         timeout_total=timeout_total,
                     )
@@ -1216,14 +1155,6 @@ class ChatAnalysisReportService:
         "over_30",
         "unanswered",
     )
-    _TAG_LABELS: Dict[str, str] = {
-        "novice": "小白用户",
-        "veteran": "资深老客",
-        "picky": "挑剔型",
-        "fan": "忠实粉丝",
-        "bargain_hunter": "薅羊毛",
-        "regular": "普通客户",
-    }
     _SLOT_LABELS: Dict[str, str] = {
         "morning": "上午(6-12)",
         "afternoon": "下午(12-18)",
@@ -1235,11 +1166,8 @@ class ChatAnalysisReportService:
         self,
         report: ChatAnalysisReport,
         demand_result: DemandAnalysisResult,
-        sentiment_result: SentimentAnalysisResult,
         service_result: ServiceQualityResult,
         product_result: ProductIssuesResult,
-        risk_result: RiskAnalysisResult,
-        segmentation_result: CustomerSegmentationResult,
         timeout_events: List[Any],
         timeout_total: int,
     ) -> str:
@@ -1325,27 +1253,8 @@ class ChatAnalysisReportService:
                 )
             lines.append("")
 
-        # 四、客户情绪
-        lines.append("## 四、客户情绪分析")
-        summ = sentiment_result.summary
-        lines.append(
-            f"- 正向 **{summ.positive_count}** / 中性 **{summ.neutral_count}** / 负向 **{summ.negative_count}**（高烈度 **{summ.high_intensity_negative}**）"
-        )
-        if sentiment_result.items:
-            lines += [
-                "",
-                "| 极性 | 烈度 | 客户 | 群 | 内容摘要 |",
-                "|---|---|---|---|---|",
-            ]
-            for it in sentiment_result.items[:30]:
-                customer = it.customer_name or it.customer_wx_user_id or "-"
-                room = it.room_name or it.roomid or "-"
-                content = (it.content or "")[:50].replace("|", "/").replace("\n", " ")
-                lines.append(f"| {it.polarity} | {it.intensity} | {customer} | {room} | {content} |")
-        lines.append("")
-
-        # 五、服务效果
-        lines.append("## 五、服务效果分析")
+        # 四、服务效果
+        lines.append("## 四、服务效果分析")
         rr = service_result.resolution_rate
         rr_str = f"{round(rr * 100, 1)}%" if rr is not None else "-"
         lines.append(
@@ -1371,8 +1280,8 @@ class ChatAnalysisReportService:
                 )
         lines.append("")
 
-        # 六、产品/活动问题
-        lines.append("## 六、产品 / 活动问题")
+        # 五、产品/活动问题
+        lines.append("## 五、产品 / 活动问题")
         if product_result.items:
             kind_labels = {
                 "product_pain": "产品痛点",
@@ -1394,39 +1303,8 @@ class ChatAnalysisReportService:
             lines.append("_暂无_")
         lines.append("")
 
-        # 七、社群风险
-        lines.append("## 七、社群风险")
-        if risk_result.group_atmosphere:
-            lines.append(f"- 群氛围: {risk_result.group_atmosphere}")
-        if risk_result.items:
-            kind_labels = {
-                "advertisement": "广告引流",
-                "public_opinion": "舆情",
-                "group_complaint": "群体投诉",
-                "violation": "违规",
-                "competitor": "竞品",
-            }
-            lines += ["", "| 类别 | 描述 | 严重度 |", "|---|---|---|"]
-            for r in risk_result.items:
-                lines.append(f"| {kind_labels.get(r.kind, r.kind)} | {r.description} | {r.severity} |")
-        else:
-            lines.append("- 未识别到明显风险")
-        lines.append("")
-
-        # 八、客户分层画像
-        lines.append("## 八、客户分层画像")
-        if segmentation_result.items:
-            lines += ["| 客户 | 标签 | 依据 | 发言数 |", "|---|---|---|---:|"]
-            for seg in segmentation_result.items:
-                tag = self._TAG_LABELS.get(seg.tag, seg.tag)
-                name = seg.customer_name or seg.customer_wx_user_id
-                lines.append(f"| {name} | {tag} | {seg.reason} | {seg.message_count} |")
-        else:
-            lines.append("_暂无_")
-        lines.append("")
-
-        # 九、超时会话清单
-        lines.append(f"## 九、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
+        # 六、超时会话清单
+        lines.append(f"## 六、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
         if not timeout_events:
             lines.append("_暂无超时会话_")
         else:

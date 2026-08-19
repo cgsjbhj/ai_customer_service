@@ -41,9 +41,6 @@ import {
   getOverview,
   getProductIssues,
   getReportMarkdown,
-  getRisk,
-  getSegmentation,
-  getSentiment,
   getServiceQuality,
   getStaffTimeliness,
   getTimeoutConversations,
@@ -58,9 +55,6 @@ import type {
   OverviewKpi,
   ProductIssuesData,
   ReportDateSlot,
-  RiskData,
-  SegmentationData,
-  SentimentData,
   ServiceQualityData,
   StaffTimelinessData,
   StaffTimelinessItem,
@@ -89,23 +83,20 @@ function rebuildOptions(): void {
 }
 
 // ── 模块按需加载 ──────────────────────────────────────
-type ModuleKey = 'overview' | 'behavior' | 'staff' | 'volume' | 'demand' | 'sentiment' | 'service' | 'product' | 'risk' | 'segmentation' | 'timeout'
-const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'volume', 'demand', 'sentiment', 'service', 'product', 'risk', 'segmentation', 'timeout']
+type ModuleKey = 'overview' | 'behavior' | 'staff' | 'volume' | 'demand' | 'service' | 'product' | 'timeout'
+const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'volume', 'demand', 'service', 'product', 'timeout']
 const statusKeyOf: Record<ModuleKey, keyof ModuleStatusData> = {
   overview: 'overview',
   behavior: 'behavior',
   staff: 'staff_timeliness',
   volume: 'customer_volume',
   demand: 'demand',
-  sentiment: 'sentiment',
   service: 'service_quality',
   product: 'product_issues',
-  risk: 'risk',
-  segmentation: 'segmentation',
   timeout: 'timeout',
 }
-const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, sentiment: false, service: false, product: false, risk: false, segmentation: false, timeout: false })
-const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, sentiment: false, service: false, product: false, risk: false, segmentation: false, timeout: false })
+const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, service: false, product: false, timeout: false })
+const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const expandedNames = ref<string[]>(['overview'])
 
 const moduleStatus = ref<ModuleStatusData | null>(null)
@@ -114,11 +105,8 @@ const behavior = ref<BehaviorData | null>(null)
 const staffTimeliness = ref<StaffTimelinessData | null>(null)
 const customerVolume = ref<CustomerVolumeData | null>(null)
 const demand = ref<DemandData | null>(null)
-const sentiment = ref<SentimentData | null>(null)
 const serviceQuality = ref<ServiceQualityData | null>(null)
 const productIssues = ref<ProductIssuesData | null>(null)
-const risk = ref<RiskData | null>(null)
-const segmentation = ref<SegmentationData | null>(null)
 
 // ── 超时分页 ──────────────────────────────────────────
 const timeoutItems = ref<TimeoutConversationItem[]>([])
@@ -127,14 +115,6 @@ const timeoutPagination = reactive({
 })
 
 // ── 标签/类别映射 ──────────────────────────────────────
-const tagLabels: Record<string, string> = {
-  novice: '小白用户', veteran: '资深老客', picky: '挑剔型',
-  fan: '忠实粉丝', bargain_hunter: '薅羊毛', regular: '普通客户',
-}
-const tagType: Record<string, 'info' | 'success' | 'warning' | 'error' | 'default'> = {
-  novice: 'info', veteran: 'success', picky: 'warning',
-  fan: 'success', bargain_hunter: 'warning', regular: 'default',
-}
 const slotLabels: Record<string, string> = {
   morning: '上午(6-12)', afternoon: '下午(12-18)', evening: '晚间(18-24)', night: '夜间(0-6)',
 }
@@ -153,10 +133,6 @@ const productKindLabels: Record<string, string> = {
 const serviceCatLabels: Record<string, string> = {
   unresolved: '未解决', repeat_question: '重复追问', vague_answer: '回答含糊',
   shirk: '推诿', knowledge_gap: '知识盲区', slow_handling: '处理慢',
-}
-const riskKindLabels: Record<string, string> = {
-  advertisement: '广告引流', public_opinion: '舆情',
-  group_complaint: '群体投诉', violation: '违规', competitor: '竞品',
 }
 const severityType: Record<string, 'success' | 'warning' | 'error'> = {
   low: 'success', medium: 'warning', high: 'error',
@@ -268,12 +244,6 @@ async function loadDemand(): Promise<void> {
   try { demand.value = await getDemand(selectedDate.value, selectedSlot.value) }
   finally { loading.demand = false }
 }
-async function loadSentiment(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.sentiment = true
-  try { sentiment.value = await getSentiment(selectedDate.value, selectedSlot.value) }
-  finally { loading.sentiment = false }
-}
 async function loadService(): Promise<void> {
   if (!selectedDate.value) return
   loading.service = true
@@ -285,18 +255,6 @@ async function loadProduct(): Promise<void> {
   loading.product = true
   try { productIssues.value = await getProductIssues(selectedDate.value, selectedSlot.value) }
   finally { loading.product = false }
-}
-async function loadRisk(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.risk = true
-  try { risk.value = await getRisk(selectedDate.value, selectedSlot.value) }
-  finally { loading.risk = false }
-}
-async function loadSegmentation(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.segmentation = true
-  try { segmentation.value = await getSegmentation(selectedDate.value, selectedSlot.value) }
-  finally { loading.segmentation = false }
 }
 async function loadTimeout(): Promise<void> {
   if (!selectedDate.value) return
@@ -313,8 +271,8 @@ async function loadTimeout(): Promise<void> {
 }
 const loaders: Record<ModuleKey, () => Promise<void>> = {
   overview: loadOverview, behavior: loadBehavior, staff: loadStaff, volume: loadVolume,
-  demand: loadDemand, sentiment: loadSentiment, service: loadService, product: loadProduct,
-  risk: loadRisk, segmentation: loadSegmentation, timeout: loadTimeout,
+  demand: loadDemand, service: loadService, product: loadProduct,
+  timeout: loadTimeout,
 }
 
 // 模块加载统一入口：失败时回退 loaded 标记（折叠后重新展开即可重试）并提示用户
@@ -344,8 +302,7 @@ function resetModules(): void {
   for (const k of MODULE_KEYS) { loaded[k] = false; loading[k] = false }
   moduleStatus.value = null
   overview.value = null; behavior.value = null; staffTimeliness.value = null; customerVolume.value = null
-  demand.value = null; sentiment.value = null; serviceQuality.value = null; productIssues.value = null
-  risk.value = null; segmentation.value = null
+  demand.value = null; serviceQuality.value = null; productIssues.value = null
   timeoutItems.value = []; timeoutPagination.page = 1; timeoutPagination.itemCount = 0
   expandedNames.value = ['overview']
 }
@@ -590,37 +547,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 五、客户情绪 -->
-        <n-collapse-item title="五、客户情绪分析" name="sentiment">
-          <n-spin :show="loading.sentiment">
-            <n-empty v-if="!sentiment" description="暂无数据" />
-            <template v-else>
-              <n-space :size="24" style="margin-bottom: 12px">
-                <n-statistic label="正向" :value="sentiment.summary?.positive_count ?? 0" />
-                <n-statistic label="中性" :value="sentiment.summary?.neutral_count ?? 0" />
-                <n-statistic label="负向" :value="sentiment.summary?.negative_count ?? 0" />
-                <n-statistic label="高烈度负面" :value="sentiment.summary?.high_intensity_negative ?? 0" />
-              </n-space>
-              <n-data-table
-                v-if="sentiment.items?.length"
-                :columns="([
-                  { title: '极性', key: 'polarity', width: 80, render: (r: Record<string, string>) => h(NTag, { type: r.polarity === 'positive' ? 'success' : (r.polarity === 'negative' ? 'error' : 'default'), size: 'small' }, { default: () => r.polarity }) },
-                  { title: '烈度', key: 'intensity', width: 80 },
-                  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id || '-' },
-                  { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name || r.roomid || '-' },
-                  { title: '对象', key: 'target_staff_name', width: 110, render: (r: Record<string, string>) => r.target_staff_name || r.target_wx_user_id || '-' },
-                  { title: '内容', key: 'content', ellipsis: { tooltip: true } },
-                  { title: '操作', key: 'action', width: 90, render: (r: Record<string, string>) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
-                ] as any)"
-                :data="sentiment.items"
-                :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
-              />
-            </template>
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 六、服务效果 -->
-        <n-collapse-item title="六、服务效果分析" name="service">
+        <!-- 五、服务效果 -->
+        <n-collapse-item title="五、服务效果分析" name="service">
           <n-spin :show="loading.service">
             <n-empty v-if="!serviceQuality" description="暂无数据" />
             <template v-else>
@@ -657,8 +585,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 七、产品/活动问题 -->
-        <n-collapse-item title="七、产品 / 活动问题" name="product">
+        <!-- 六、产品/活动问题 -->
+        <n-collapse-item title="六、产品 / 活动问题" name="product">
           <n-spin :show="loading.product">
             <n-empty v-if="!productIssues || !productIssues.items?.length" description="暂无数据" />
             <n-data-table
@@ -678,47 +606,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 八、社群风险 -->
-        <n-collapse-item title="八、社群风险" name="risk">
-          <n-spin :show="loading.risk">
-            <n-empty v-if="!risk" description="暂无数据" />
-            <template v-else>
-              <div v-if="risk.group_atmosphere" class="atmosphere">群氛围：{{ risk.group_atmosphere }}</div>
-              <n-data-table
-                v-if="risk.items?.length"
-                :columns="([
-                  { title: '类别', key: 'kind', width: 110, render: (r: Record<string, string>) => h(NTag, { type: 'warning', size: 'small', round: true }, { default: () => riskKindLabels[r.kind] || r.kind }) },
-                  { title: '描述', key: 'description', ellipsis: { tooltip: true } },
-                  { title: '严重度', key: 'severity', width: 90, render: (r: Record<string, string>) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
-                ] as any)"
-                :data="risk.items"
-                :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
-              />
-              <div v-else class="muted">未识别到明显风险</div>
-            </template>
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 九、客户分层画像 -->
-        <n-collapse-item title="九、客户分层画像" name="segmentation">
-          <n-spin :show="loading.segmentation">
-            <n-empty v-if="!segmentation || !segmentation.items?.length" description="暂无数据" />
-            <n-data-table
-              v-else
-              :columns="([
-                { title: '客户', key: 'customer_name', render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id },
-                { title: '标签', key: 'tag', width: 120, render: (r: Record<string, string>) => h(NTag, { type: tagType[r.tag] || 'default', size: 'small', round: true }, { default: () => tagLabels[r.tag] || r.tag }) },
-                { title: '依据', key: 'reason', ellipsis: { tooltip: true } },
-                { title: '发言数', key: 'message_count', width: 90 },
-              ] as any)"
-              :data="segmentation.items"
-              :bordered="false" :single-line="false" :pagination="{ pageSize: 15 }" size="small"
-            />
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 十、客户咨询量 TOP -->
-        <n-collapse-item title="十、客户咨询量 TOP" name="volume">
+        <!-- 七、客户咨询量 TOP -->
+        <n-collapse-item title="七、客户咨询量 TOP" name="volume">
           <n-spin :show="loading.volume">
             <n-empty v-if="!customerVolume || !customerVolume.items?.length" description="暂无数据" />
             <n-data-table
@@ -734,9 +623,9 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 十一、超时会话清单 -->
+        <!-- 八、超时会话清单 -->
         <n-collapse-item name="timeout">
-          <template #header>十一、超时会话清单（按超时阈值）</template>
+          <template #header>八、超时会话清单（按超时阈值）</template>
           <template #header-extra>
             <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
           </template>

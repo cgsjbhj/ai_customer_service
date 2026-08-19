@@ -7,7 +7,7 @@
 # @Desc: 聊天分析报告服务的确定性收尾消息过滤 + map_reduce 文档链测试
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone as tz
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
@@ -20,8 +20,6 @@ from app.agents.chat_analysis_report.prompts import (
     ISSUE_VIEW_BATCH_PROMPT,
 )
 from app.agents.chat_analysis_report.schemas import (
-    CustomerSegment,
-    CustomerSegmentationResult,
     CustomerViewBatchResult,
     DemandAnalysisResult,
     DemandTopic,
@@ -30,10 +28,6 @@ from app.agents.chat_analysis_report.schemas import (
     MessageIntentItem,
     ProductIssue,
     ProductIssuesResult,
-    RiskAnalysisResult,
-    SentimentAnalysisResult,
-    SentimentItem,
-    SentimentSummary,
     ServiceQualityIssue,
     ServiceQualityResult,
 )
@@ -127,6 +121,11 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
     assert result == "succeeded"
     assert service._build_events.await_args.args[3] == {"ending"}
     service._classify_message_intents.assert_not_awaited()
+    # 已停用维度（情绪/风险/客户分层）三列对新报告保持 NULL
+    report_obj = db.add.call_args[0][0]
+    assert report_obj.sentiment_analysis_json is None
+    assert report_obj.risk_analysis_json is None
+    assert report_obj.customer_segmentation_json is None
 
 
 # ─ _classify_message_intents 多块合并 ─────────────────────────────
@@ -601,7 +600,7 @@ class TestIntentMessagePacking:
         assert first_line_second_chunk.startswith("===== 群:")
 
 
-# ─ _analyze_dimensions 六维分两批合并 ───────────────────────────────
+# ─ _analyze_dimensions 三维分两批合并 ───────────────────────────────
 
 
 def _dim_msg(
@@ -611,29 +610,13 @@ def _dim_msg(
     return {"msgid": msgid, "sender_type": sender_type, "content": content, "msgtime": t, "from_user": from_user}
 
 
-def _batch_a_result(
-    topic_suffix: str, msgid: str, customer: str = "c1", tag: str = "novice"
-) -> CustomerViewBatchResult:
+def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
     """构造批 A（客户视角）单 chunk 结果。"""
     return CustomerViewBatchResult(
         demand=DemandAnalysisResult(
             topics=[DemandTopic(topic=f"主题{topic_suffix}", count=1, evidence_message_ids=[msgid])],
             demands=[],
             top_questions=[],
-        ),
-        sentiment=SentimentAnalysisResult(
-            summary=SentimentSummary(positive_count=1),
-            items=[
-                SentimentItem(
-                    polarity="positive",
-                    content="x",
-                    evidence_message_ids=[msgid],
-                    customer_wx_user_id=customer,
-                )
-            ],
-        ),
-        segmentation=CustomerSegmentationResult(
-            items=[CustomerSegment(customer_wx_user_id=customer, tag=tag, message_count=1)],
         ),
     )
 
@@ -648,15 +631,11 @@ def _batch_b_result(msgid: str) -> IssueViewBatchResult:
         product_issues=ProductIssuesResult(
             items=[ProductIssue(kind="product_pain", title="t", evidence_message_ids=[msgid])],
         ),
-        risk=RiskAnalysisResult(
-            group_atmosphere="活跃",
-            items=[],
-        ),
     )
 
 
 class TestAnalyzeDimensions:
-    """六维分析：每 chunk 两次批量调用、结果拆解与 reduce 复用、批间失败隔离。"""
+    """三维分析：每 chunk 两次批量调用、结果拆解与 reduce 复用、批间失败隔离。"""
 
     @staticmethod
     def _service() -> ChatAnalysisReportService:
@@ -701,7 +680,7 @@ class TestAnalyzeDimensions:
             assert item["chunks"] == ["chunk-0", "chunk-1", "chunk-2"]
 
     async def test_batch_results_split_and_reduced(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """批结果拆解回六维模型，证据过滤 / segmentation 去重 / summary 取首块。"""
+        """批结果拆解回三维模型，证据过滤生效。"""
         service = self._service()
         monkeypatch.setattr(
             "app.services.chat_analysis_report.split_transcript",
@@ -712,37 +691,27 @@ class TestAnalyzeDimensions:
             prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
         ):  # type: ignore[no-untyped-def]
             if dimension_label == "CustomerViewBatchResult":
-                # 同一客户 c1 两个 chunk 打了不同标签：BAD_ID 条目验证证据过滤，c1 验证首次出现去重
+                # BAD_ID 条目验证证据过滤
                 return [
-                    _batch_a_result("X", "m1", customer="c1", tag="novice"),
-                    _batch_a_result("Y", "BAD_ID", customer="c1", tag="veteran"),
+                    _batch_a_result("X", "m1"),
+                    _batch_a_result("Y", "BAD_ID"),
                 ]
             return [_batch_b_result("m2")]
 
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
         (
             demand,
-            sentiment,
             service_quality,
             product,
-            risk,
-            segmentation,
         ) = await service._analyze_dimensions(self._groups())
 
         assert [t.topic for t in demand.topics] == ["主题X"]
-        assert sentiment.summary.positive_count == 1
-        assert len(sentiment.items) == 1
-        assert sentiment.items[0].evidence_message_ids == ["m1"]
-        assert len(segmentation.items) == 1
-        assert segmentation.items[0].customer_wx_user_id == "c1"
-        assert segmentation.items[0].tag == "novice"  # 同一客户取首次出现的标签
         assert service_quality.resolution_rate == 0.5
         assert [i.category for i in service_quality.issues] == ["vague_answer"]
         assert product.items[0].evidence_message_ids == ["m2"]
-        assert risk.group_atmosphere == "活跃"
 
     async def test_batch_a_failure_does_not_affect_batch_b(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """批 A 全部 chunk 失败（返回空）时三维度输出空模型，批 B 正常产出。"""
+        """批 A 全部 chunk 失败（返回空）时输出空模型，批 B 正常产出。"""
         service = self._service()
         monkeypatch.setattr(
             "app.services.chat_analysis_report.split_transcript",
@@ -759,22 +728,16 @@ class TestAnalyzeDimensions:
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
         (
             demand,
-            sentiment,
             service_quality,
             product,
-            risk,
-            segmentation,
         ) = await service._analyze_dimensions(self._groups())
 
         assert demand == DemandAnalysisResult()
-        assert sentiment == SentimentAnalysisResult()
-        assert segmentation == CustomerSegmentationResult()
         assert len(service_quality.issues) == 1
         assert len(product.items) == 1
-        assert risk.group_atmosphere == "活跃"
 
     async def test_empty_groups_returns_all_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """无消息时六维全部输出空模型，不调用 LLM。"""
+        """无消息时三维全部输出空模型，不调用 LLM。"""
         service = self._service()
         called = {"n": 0}
 
@@ -787,9 +750,48 @@ class TestAnalyzeDimensions:
         assert called["n"] == 0
         assert results == (
             DemandAnalysisResult(),
-            SentimentAnalysisResult(),
             ServiceQualityResult(),
             ProductIssuesResult(),
-            RiskAnalysisResult(),
-            CustomerSegmentationResult(),
         )
+
+
+def test_build_markdown_sections_renumbered_without_removed() -> None:
+    """
+    Markdown 报告不再包含情绪/社群风险/客户分层章节，且剩余章节编号连续。
+    :return: None
+    :rtype: None
+    """
+    cst = tz(timedelta(hours=8))
+    report = SimpleNamespace(
+        report_date=date(2026, 8, 1),
+        time_slot="day",
+        generated_at=None,
+        model_name="test-model",
+        prompt_version="v3",
+        overview_json={},
+        behavior_analysis_json={},
+        scan_window_start=datetime(2026, 8, 1, 9, 0, tzinfo=cst),
+        scan_window_end=datetime(2026, 8, 1, 18, 30, tzinfo=cst),
+    )
+    service = ChatAnalysisReportService(AsyncMock())
+    markdown = service._build_markdown(
+        report=report,
+        demand_result=DemandAnalysisResult(),
+        service_result=ServiceQualityResult(),
+        product_result=ProductIssuesResult(),
+        timeout_events=[],
+        timeout_total=0,
+    )
+
+    assert "客户情绪" not in markdown
+    assert "社群风险" not in markdown
+    assert "分层画像" not in markdown
+    headings = [line for line in markdown.splitlines() if line.startswith("## ")]
+    assert headings == [
+        "## 一、一览图 KPI",
+        "## 二、行为数据",
+        "## 三、诉求内容分析",
+        "## 四、服务效果分析",
+        "## 五、产品 / 活动问题",
+        "## 六、超 15 分钟未回复会话清单（共 0 条，下表为等待时长 TOP）",
+    ]

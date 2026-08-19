@@ -145,7 +145,6 @@ async def test_module_status_flags(auth_client: AsyncClient, db_session: AsyncSe
                 "unmatched_responders": [],
             },
             demand_analysis_json=None,
-            risk_analysis_json={},
         )
     )
     await db_session.commit()
@@ -160,7 +159,9 @@ async def test_module_status_flags(auth_client: AsyncClient, db_session: AsyncSe
     assert data["behavior"] is True
     assert data["staff_timeliness"] is True
     assert data["demand"] is False
-    assert data["risk"] is False
+    assert "sentiment" not in data
+    assert "risk" not in data
+    assert "segmentation" not in data
     assert data["timeout"] is True
 
 

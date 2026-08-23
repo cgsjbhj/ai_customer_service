@@ -1,0 +1,43 @@
+## ADDED Requirements
+
+### Requirement: 一览图回复时长分桶分布恢复
+
+`aggregate_overview` SHALL 按事件表 `bucket` 列 group-by 计数，在 overview JSON 中返回 `buckets` 字典，键覆盖 `under_1/1_5/5_15/15_30/over_30/unanswered` 全集（无事件的分桶补 0）。前端一览图 SHALL 在 KPI 卡片下渲染分桶分布表（分桶/次数/占比），Markdown 报告 SHALL 保留「回复时长分桶分布」表且有真实计数。
+
+#### Scenario: 分桶计数与占比
+
+- **WHEN** 某时段事件含 1 条 `1_5`、1 条 `5_15`、1 条 `unanswered`、1 条 `under_1`
+- **THEN** overview `buckets` 返回 `{under_1:1, 1_5:1, 5_15:1, 15_30:0, over_30:0, unanswered:1}`，前端表格显示 4 行非零与 2 行零计数
+
+### Requirement: 绑定员工细分回复时长分桶
+
+员工时效聚合 SHALL 为独占轨员工条目与共享轨个人首响贡献条目计算 `reply_time_buckets`（键：`under_5/5_10/10_15/15_30/over_30`，全键补 0），边界归上界（300s→`5_10`、600s→`10_15`、900s→`15_30`、1800s→`over_30`）。Markdown 报告 SHALL 另起一栏「绑定员工回复时间细分」，独占轨（含未分配部门员工）与共享轨各渲染一张明细表，**矩阵形态：每行为一名员工（姓名），每列为一个回复时间段（0-5/5-10/10-15/15-30/30+ 分钟），单元格值为该时间段内的回复次数**，含合计列，无绑定数据时输出占位行。前端员工时效区 SHALL 渲染同形态的独立矩阵表（独占组表含部门列，共享组表为首响口径），**分桶列不内嵌在员工时效汇总宽表中**，缺失键显示 0。
+
+#### Scenario: 独占轨员工分桶
+
+- **WHEN** 某员工独占轨已回复等待时长为 60s、120s、1000s
+- **THEN** 其 `reply_time_buckets` 为 `{under_5:2, 5_10:0, 10_15:0, 15_30:1, over_30:0}`，Markdown 表该行显示 `| 员工 | 2 | 0 | 0 | 1 | 0 | 3 |`（行=员工，列=时间段，值=次数）
+
+#### Scenario: 前端矩阵表形态
+
+- **WHEN** 员工时效区渲染独占组矩阵表，某员工分桶为 under_5=2 / 10_15=1
+- **THEN** 该员工占一行（部门列 + 员工姓名列），列头依次为 0-5分 / 5-10分 / 10-15分 / 15-30分 / 30分+ / 合计，单元格值为次数（2/0/1/0/0/3）；汇总宽表（平均等待/P90 等）不含分桶列
+
+#### Scenario: 无绑定员工数据
+
+- **WHEN** 某时段 staff_snapshot 无独占/共享条目
+- **THEN** Markdown 该栏输出「_暂无绑定员工回复数据（需先完成群绑定）_」
+
+### Requirement: 定时任务默认关闭 LLM 调用
+
+`CHAT_ANALYSIS_LLM_ENABLED` 默认值 SHALL 为 `False`：定时任务以 `skip_llm=True` 运行，跳过意图分类与三维 LLM 分析；配对、KPI、分桶、员工时效、行为数据 SHALL 照常生成。部署层可通过环境变量注入 `true` 恢复 LLM 分析，无需改代码。
+
+#### Scenario: 默认关闭
+
+- **WHEN** 未注入 `CHAT_ANALYSIS_LLM_ENABLED` 运行定时任务
+- **THEN** `process_date` 收到 `skip_llm=True`，报告生成期间不发起任何大模型请求，overview/staff_snapshot/behavior JSON 正常写入
+
+#### Scenario: 显式开启
+
+- **WHEN** 注入 `CHAT_ANALYSIS_LLM_ENABLED=true`
+- **THEN** `process_date` 收到 `skip_llm=False`，意图分类与三维 LLM 分析照常执行

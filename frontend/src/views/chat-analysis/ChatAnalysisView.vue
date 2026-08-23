@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { h, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NButton,
@@ -54,6 +54,7 @@ import type {
   ModuleStatusData,
   OverviewKpi,
   ProductIssuesData,
+  ReplyTimeBuckets,
   ReportDateSlot,
   ServiceQualityData,
   StaffTimelinessData,
@@ -171,6 +172,32 @@ function formatRate(rate: number | undefined): string {
   return `${Math.round(rate * 100)}%`
 }
 
+// 一览图 KPI 回复时长分桶分布（总回合口径，与后端 BUCKET_ORDER 对齐）
+interface BucketRow { label: string; count: number; percent: string }
+const OVERVIEW_BUCKET_DEFS: Array<{ key: keyof NonNullable<OverviewKpi['buckets']>; label: string }> = [
+  { key: 'under_1', label: '<1分钟' },
+  { key: '1_5', label: '1-5分钟' },
+  { key: '5_15', label: '5-15分钟' },
+  { key: '15_30', label: '15-30分钟' },
+  { key: 'over_30', label: '>30分钟' },
+  { key: 'unanswered', label: '未回复' },
+]
+const overviewBuckets = computed<BucketRow[]>(() => {
+  const buckets = overview.value?.buckets
+  if (!buckets) return []
+  const total = OVERVIEW_BUCKET_DEFS.reduce((sum, d) => sum + (buckets[d.key] ?? 0), 0) || 1
+  return OVERVIEW_BUCKET_DEFS.map((d) => ({
+    label: d.label,
+    count: buckets[d.key] ?? 0,
+    percent: `${Math.round(((buckets[d.key] ?? 0) / total) * 1000) / 10}%`,
+  }))
+})
+const bucketColumns: DataTableColumns<BucketRow> = [
+  { title: '分桶', key: 'label', width: 120 },
+  { title: '次数', key: 'count', width: 100 },
+  { title: '占比', key: 'percent', width: 100 },
+]
+
 // ── 表格列 ────────────────────────────────────────────
 const exclusiveColumns: DataTableColumns<StaffTimelinessItem> = [
   { title: '员工 / 回复人', key: 'staff_name', width: 150, render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-' },
@@ -193,6 +220,77 @@ const sharedContribColumns: DataTableColumns<SharedIndividualContrib> = [
   { title: '超时数', key: 'timeout_count', width: 80, render: (r) => String(r.timeout_count ?? 0) },
   { title: '超时率', key: 'timeout_rate', width: 80, render: (r) => formatRate(r.timeout_rate) },
 ]
+
+// ── 员工回复时间分桶矩阵（行=员工姓名，列=回复时间段，值=次数）────────
+const REPLY_BUCKET_COLS: Array<{ key: keyof ReplyTimeBuckets; label: string }> = [
+  { key: 'under_5', label: '0-5分' },
+  { key: '5_10', label: '5-10分' },
+  { key: '10_15', label: '10-15分' },
+  { key: '15_30', label: '15-30分' },
+  { key: 'over_30', label: '30分+' },
+]
+const REPLY_BUCKET_TIP = '该员工本时段已回复回合按等待时长细分：0-5 / 5-10 / 10-15 / 15-30 / 30 分钟以上，值为次数'
+interface StaffBucketMatrixRow {
+  rowKey: string
+  department: string
+  staff: string
+  buckets: Partial<ReplyTimeBuckets>
+  total: number
+}
+function bucketTotal(buckets: Partial<ReplyTimeBuckets> | undefined): number {
+  return REPLY_BUCKET_COLS.reduce((sum, b) => sum + (buckets?.[b.key] ?? 0), 0)
+}
+const exclusiveBucketMatrixColumns: DataTableColumns<StaffBucketMatrixRow> = [
+  { title: '部门', key: 'department', width: 120, ellipsis: { tooltip: true } },
+  { title: '员工', key: 'staff', width: 140 },
+  ...REPLY_BUCKET_COLS.map((b) => ({
+    title: renderMetricHeader(b.label, REPLY_BUCKET_TIP),
+    key: b.key,
+    width: 90,
+    render: (r: StaffBucketMatrixRow) => String(r.buckets[b.key] ?? 0),
+  })),
+  { title: '合计', key: 'total', width: 80, render: (r) => String(r.total) },
+]
+const sharedBucketMatrixColumns: DataTableColumns<StaffBucketMatrixRow> = [
+  { title: '员工', key: 'staff', width: 140 },
+  ...REPLY_BUCKET_COLS.map((b) => ({
+    title: renderMetricHeader(b.label, REPLY_BUCKET_TIP),
+    key: b.key,
+    width: 90,
+    render: (r: StaffBucketMatrixRow) => String(r.buckets[b.key] ?? 0),
+  })),
+  { title: '合计', key: 'total', width: 80, render: (r) => String(r.total) },
+]
+function toMatrixRow(
+  rowKey: string,
+  department: string,
+  staff: { staff_id: number | null; staff_name: string | null; responder_wx_user_id?: string | null; reply_time_buckets?: Partial<ReplyTimeBuckets> },
+): StaffBucketMatrixRow {
+  return {
+    rowKey,
+    department,
+    staff: staff.staff_name ?? staff.responder_wx_user_id ?? '-',
+    buckets: staff.reply_time_buckets ?? {},
+    total: bucketTotal(staff.reply_time_buckets),
+  }
+}
+const exclusiveBucketRows = computed<StaffBucketMatrixRow[]>(() => {
+  const exclusive = staffTimeliness.value?.exclusive
+  if (!exclusive) return []
+  const rows: StaffBucketMatrixRow[] = []
+  for (const dept of exclusive.departments) {
+    for (const s of dept.staffs) rows.push(toMatrixRow(`d${dept.department_id}-s${s.staff_id}`, dept.department_name || '未命名部门', s))
+  }
+  for (const s of exclusive.unassigned_department_staffs) {
+    rows.push(toMatrixRow(`u-s${s.staff_id}`, '未分配部门', s))
+  }
+  return rows
+})
+const sharedBucketRows = computed<StaffBucketMatrixRow[]>(() => {
+  const shared = staffTimeliness.value?.shared
+  if (!shared) return []
+  return shared.individual_contrib.map((s) => toMatrixRow(`s-s${s.staff_id}`, '', s))
+})
 const unmatchedColumns: DataTableColumns<UnmatchedResponder> = [
   { title: '回复人企微ID', key: 'responder_wx_user_id', width: 180 },
   { title: '回复量(群)', key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
@@ -423,6 +521,11 @@ onMounted(() => {
                 <n-grid-item><n-statistic label="客户数" :value="overview.customer_count" /></n-grid-item>
                 <n-grid-item><n-statistic label="员工数" :value="overview.staff_count" /></n-grid-item>
               </n-grid>
+              <!-- 回复时长分桶分布（总回合口径，行=分桶；员工级细分见「员工时效分布」区） -->
+              <template v-if="overviewBuckets.length">
+                <div class="dept-title" style="margin-top:16px">回复时长分桶分布（全部回合）</div>
+                <n-data-table :columns="bucketColumns" :data="overviewBuckets" :bordered="false" :single-line="false" :pagination="false" size="small" />
+              </template>
             </template>
           </n-spin>
         </n-collapse-item>
@@ -481,6 +584,20 @@ onMounted(() => {
                 v-if="staffTimeliness.shared.individual_contrib.length"
                 :columns="sharedContribColumns" :data="staffTimeliness.shared.individual_contrib"
                 :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
+              />
+
+              <!-- 员工回复时间分桶矩阵：行=员工，列=回复时间段，值=次数 -->
+              <div v-if="exclusiveBucketRows.length" class="track-title" style="margin-top:24px">绑定员工回复时间细分（独占组）</div>
+              <n-data-table
+                v-if="exclusiveBucketRows.length"
+                :columns="exclusiveBucketMatrixColumns" :data="exclusiveBucketRows"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+              <div v-if="sharedBucketRows.length" class="track-title" style="margin-top:24px">绑定员工回复时间细分（共享组 · 首响归属）</div>
+              <n-data-table
+                v-if="sharedBucketRows.length"
+                :columns="sharedBucketMatrixColumns" :data="sharedBucketRows"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
               />
 
               <!-- 未匹配回复人 -->

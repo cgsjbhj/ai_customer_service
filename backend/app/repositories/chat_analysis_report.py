@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.base import BaseRepository
 
-# 时长分桶固定顺序（遗留字段，仅历史兼容；新评价不再依赖）
+# 时长分桶固定顺序（一览图 KPI 分桶分布 + 员工时效细分的粗分桶口径）
 BUCKET_ORDER: Tuple[str, ...] = (
     "under_1",
     "1_5",
@@ -127,9 +127,9 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
 
     async def aggregate_overview(self, report_date: date, time_slot: str) -> Dict[str, Any]:
         """
-        聚合一览图 KPI（纯时长口径）。
+        聚合一览图 KPI（纯时长口径 + 回复时长分桶分布）。
 
-        :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数
+        :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数 / buckets 分桶计数
         :rtype: Dict[str, Any]
         """
         base = self._slot_conds(report_date, time_slot)
@@ -181,7 +181,16 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
                 )
             )
         ).scalar() or 0
+        bucket_rows = (
+            await self.db.execute(
+                select(ChatAnalysisReplyEvent.bucket, func.count()).where(*base).group_by(ChatAnalysisReplyEvent.bucket)
+            )
+        ).all()
+        bucket_counts = dict.fromkeys(BUCKET_ORDER, 0)
+        for name, cnt in bucket_rows:
+            bucket_counts[name] = int(cnt)
         return {
+            "buckets": bucket_counts,
             "total_turns": int(total_turns),
             "avg_reply_seconds": (round(float(answered_avg), 1) if answered_avg is not None else 0),
             "answered_count": int(answered_count),

@@ -1155,12 +1155,72 @@ class ChatAnalysisReportService:
         "over_30",
         "unanswered",
     )
+    _REPLY_BUCKET_LABELS: Dict[str, str] = {
+        "under_5": "0-5分钟",
+        "5_10": "5-10分钟",
+        "10_15": "10-15分钟",
+        "15_30": "15-30分钟",
+        "over_30": "30分钟+",
+    }
+    _REPLY_BUCKET_ORDER_MD: Tuple[str, ...] = (
+        "under_5",
+        "5_10",
+        "10_15",
+        "15_30",
+        "over_30",
+    )
     _SLOT_LABELS: Dict[str, str] = {
         "morning": "上午(6-12)",
         "afternoon": "下午(12-18)",
         "evening": "晚间(18-24)",
         "night": "夜间(0-6)",
     }
+
+    def _render_staff_reply_buckets_md(self, report: ChatAnalysisReport) -> List[str]:
+        """
+        渲染绑定员工回复时间细分表（独占轨按部门 + 共享轨个人首响贡献，各一张分桶明细表）。
+
+        :param report: 报告 ORM（读取 staff_snapshot_json）
+        :type report: ChatAnalysisReport
+        :return: Markdown 行列表（无数据时返回占位行）
+        :rtype: List[str]
+        """
+        snap = report.staff_snapshot_json or {}
+        exclusive = snap.get("exclusive", {}) or {}
+        shared = snap.get("shared", {}) or {}
+        lines: List[str] = []
+        header = ["员工"] + [self._REPLY_BUCKET_LABELS[k] for k in self._REPLY_BUCKET_ORDER_MD] + ["合计已回复"]
+
+        def _table(items: List[Dict[str, Any]]) -> List[str]:
+            rows: List[str] = [
+                "| " + " | ".join(header) + " |",
+                "|" + "---|" * len(header),
+            ]
+            for item in items:
+                buckets = item.get("reply_time_buckets", {}) or {}
+                counts = [int(buckets.get(k, 0)) for k in self._REPLY_BUCKET_ORDER_MD]
+                name = item.get("staff_name") or item.get("responder_wx_user_id") or "-"
+                rows.append("| " + " | ".join([name] + [str(c) for c in counts] + [str(sum(counts))]) + " |")
+            return rows
+
+        exclusive_rows: List[Dict[str, Any]] = []
+        for dept in exclusive.get("departments", []) or []:
+            exclusive_rows.extend(dept.get("staffs", []) or [])
+        exclusive_rows.extend(exclusive.get("unassigned_department_staffs", []) or [])
+        if exclusive_rows:
+            lines.append("### 独占组（个人归责）")
+            lines += _table(exclusive_rows)
+
+        shared_rows = shared.get("individual_contrib", []) or []
+        if shared_rows:
+            if lines:
+                lines.append("")
+            lines.append("### 共享组（首响归属）")
+            lines += _table(shared_rows)
+
+        if not lines:
+            lines.append("_暂无绑定员工回复数据（需先完成群绑定）_")
+        return lines
 
     def _build_markdown(
         self,
@@ -1206,9 +1266,14 @@ class ChatAnalysisReportService:
             lines.append(f"| {self._BUCKET_LABELS[k]} | {cnt} | {round(cnt / total_b * 100, 1)}% |")
         lines.append("")
 
-        # 二、行为数据
+        # 二、绑定员工回复时间细分（每员工细分分桶）
+        lines.append("## 二、绑定员工回复时间细分")
+        lines += self._render_staff_reply_buckets_md(report)
+        lines.append("")
+
+        # 三、行为数据
         beh = report.behavior_analysis_json or {}
-        lines.append("## 二、行为数据")
+        lines.append("## 三、行为数据")
         lines.append(f"- 客户消息总数: **{beh.get('customer_message_count', 0)}**")
         slot_dist = beh.get("slot_distribution", {}) or {}
         if slot_dist:
@@ -1224,8 +1289,8 @@ class ChatAnalysisReportService:
         lines.append(f"- @客服次数: **{beh.get('at_service_count', 0)}**")
         lines.append("")
 
-        # 三、诉求内容
-        lines.append("## 三、诉求内容分析")
+        # 四、诉求内容
+        lines.append("## 四、诉求内容分析")
         topics = demand_result.topics
         if topics:
             lines.append("### 主题分布")
@@ -1253,8 +1318,8 @@ class ChatAnalysisReportService:
                 )
             lines.append("")
 
-        # 四、服务效果
-        lines.append("## 四、服务效果分析")
+        # 五、服务效果
+        lines.append("## 五、服务效果分析")
         rr = service_result.resolution_rate
         rr_str = f"{round(rr * 100, 1)}%" if rr is not None else "-"
         lines.append(
@@ -1280,8 +1345,8 @@ class ChatAnalysisReportService:
                 )
         lines.append("")
 
-        # 五、产品/活动问题
-        lines.append("## 五、产品 / 活动问题")
+        # 六、产品/活动问题
+        lines.append("## 六、产品 / 活动问题")
         if product_result.items:
             kind_labels = {
                 "product_pain": "产品痛点",
@@ -1303,8 +1368,8 @@ class ChatAnalysisReportService:
             lines.append("_暂无_")
         lines.append("")
 
-        # 六、超时会话清单
-        lines.append(f"## 六、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
+        # 七、超时会话清单
+        lines.append(f"## 七、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
         if not timeout_events:
             lines.append("_暂无超时会话_")
         else:

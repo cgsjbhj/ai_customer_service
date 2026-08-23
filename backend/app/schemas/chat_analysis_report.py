@@ -41,6 +41,10 @@ class StaffTimelinessItem(CSTBaseModel):
     avg_reply_seconds: float = 0
     median_reply_seconds: Optional[float] = None
     p90_reply_seconds: Optional[float] = None
+    reply_time_buckets: Dict[str, int] = Field(
+        default_factory=dict,
+        description="细分回复时长分桶计数 0-5/5-10/10-15/15-30/30+ 分钟",
+    )
     timeout_count: int = 0
     timeout_rate: float = 0.0
     miss_count: int = 0
@@ -85,6 +89,10 @@ class SharedIndividualContrib(CSTBaseModel):
     avg_reply_seconds: float = 0
     median_reply_seconds: Optional[float] = None
     p90_reply_seconds: Optional[float] = None
+    reply_time_buckets: Dict[str, int] = Field(
+        default_factory=dict,
+        description="细分回复时长分桶计数 0-5/5-10/10-15/15-30/30+ 分钟",
+    )
     timeout_count: int = 0
     timeout_rate: float = 0.0
 

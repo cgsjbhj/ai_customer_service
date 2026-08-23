@@ -11,6 +11,7 @@ from app.services.attribution_strategy import (
     AttributionStrategyFactory,
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    _reply_time_bucket,
 )
 
 
@@ -91,6 +92,14 @@ def test_exclusive_personal_attribution_and_distinct_rooms() -> None:
     assert staff["median_reply_seconds"] == 120.0
     assert staff["avg_reply_seconds"] == 393.3
     assert staff["p90_reply_seconds"] == 824.0
+    # 细分分桶：60s→0-5分、120s→0-5分、1000s→15-30分
+    assert staff["reply_time_buckets"] == {
+        "under_5": 2,
+        "5_10": 0,
+        "10_15": 0,
+        "15_30": 1,
+        "over_30": 0,
+    }
     assert result["unassigned_department_staffs"] == []
 
 
@@ -142,6 +151,22 @@ def test_shared_first_response_attribution_and_team_miss() -> None:
     assert team["team_miss_rate"] == round(1 / 3, 4)
     assert team["first_response_p50_seconds"] == 130.0  # median([60,200])
     assert team["first_response_p90_seconds"] == 186.0  # 线性插值
+    # 个人首响贡献细分分桶：60s→0-5分；200s→0-5分
+    assert contrib[2]["reply_time_buckets"]["under_5"] == 1
+    assert contrib[3]["reply_time_buckets"]["under_5"] == 1
+
+
+def test_reply_time_bucket_boundaries() -> None:
+    """细分分桶边界归上界：300s 归 5_10、600s 归 10_15、900s 归 15_30、1800s 归 over_30。"""
+    assert _reply_time_bucket(0) == "under_5"
+    assert _reply_time_bucket(299) == "under_5"
+    assert _reply_time_bucket(300) == "5_10"
+    assert _reply_time_bucket(599) == "5_10"
+    assert _reply_time_bucket(600) == "10_15"
+    assert _reply_time_bucket(900) == "15_30"
+    assert _reply_time_bucket(1799) == "15_30"
+    assert _reply_time_bucket(1800) == "over_30"
+    assert _reply_time_bucket(99999) == "over_30"
 
 
 def test_exclusive_empty_events() -> None:

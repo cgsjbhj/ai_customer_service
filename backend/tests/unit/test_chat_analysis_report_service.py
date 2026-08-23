@@ -770,6 +770,7 @@ def test_build_markdown_sections_renumbered_without_removed() -> None:
         prompt_version="v3",
         overview_json={},
         behavior_analysis_json={},
+        staff_snapshot_json={},
         scan_window_start=datetime(2026, 8, 1, 9, 0, tzinfo=cst),
         scan_window_end=datetime(2026, 8, 1, 18, 30, tzinfo=cst),
     )
@@ -789,9 +790,66 @@ def test_build_markdown_sections_renumbered_without_removed() -> None:
     headings = [line for line in markdown.splitlines() if line.startswith("## ")]
     assert headings == [
         "## 一、一览图 KPI",
-        "## 二、行为数据",
-        "## 三、诉求内容分析",
-        "## 四、服务效果分析",
-        "## 五、产品 / 活动问题",
-        "## 六、超 15 分钟未回复会话清单（共 0 条，下表为等待时长 TOP）",
+        "## 二、绑定员工回复时间细分",
+        "## 三、行为数据",
+        "## 四、诉求内容分析",
+        "## 五、服务效果分析",
+        "## 六、产品 / 活动问题",
+        "## 七、超 15 分钟未回复会话清单（共 0 条，下表为等待时长 TOP）",
     ]
+
+
+def test_render_staff_reply_buckets_md() -> None:
+    """
+    员工细分分桶 Markdown：独占轨按部门平铺 + 共享轨个人首响贡献，双表渲染。
+    :return: None
+    :rtype: None
+    """
+    report = SimpleNamespace(
+        staff_snapshot_json={
+            "exclusive": {
+                "departments": [
+                    {
+                        "department_id": 10,
+                        "department_name": "售前",
+                        "staffs": [
+                            {
+                                "staff_id": 1,
+                                "staff_name": "张三",
+                                "responder_wx_user_id": "wx_zs",
+                                "reply_time_buckets": {"under_5": 3, "5_10": 1, "10_15": 0, "15_30": 2, "over_30": 0},
+                            }
+                        ],
+                    }
+                ],
+                "unassigned_department_staffs": [],
+            },
+            "shared": {
+                "individual_contrib": [
+                    {
+                        "staff_id": 2,
+                        "staff_name": "李四",
+                        "responder_wx_user_id": "wx_ls",
+                        "reply_time_buckets": {"under_5": 0, "5_10": 0, "10_15": 1, "15_30": 0, "over_30": 1},
+                    }
+                ],
+            },
+        }
+    )
+    service = ChatAnalysisReportService(AsyncMock())
+    lines = service._render_staff_reply_buckets_md(report)
+    text = "\n".join(lines)
+
+    assert "### 独占组（个人归责）" in text
+    assert "### 共享组（首响归属）" in text
+    assert "| 员工 | 0-5分钟 | 5-10分钟 | 10-15分钟 | 15-30分钟 | 30分钟+ | 合计已回复 |" in text
+    assert "| 张三 | 3 | 1 | 0 | 2 | 0 | 6 |" in text
+    assert "| 李四 | 0 | 0 | 1 | 0 | 1 | 2 |" in text
+
+
+def test_render_staff_reply_buckets_md_empty() -> None:
+    """无绑定员工数据时输出占位行。"""
+    report = SimpleNamespace(staff_snapshot_json={})
+    service = ChatAnalysisReportService(AsyncMock())
+    lines = service._render_staff_reply_buckets_md(report)
+    assert lines == ["_暂无绑定员工回复数据（需先完成群绑定）_"]

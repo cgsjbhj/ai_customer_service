@@ -13,6 +13,47 @@ from typing import Any, Dict, List, Optional, Tuple
 MODE_EXCLUSIVE = "exclusive"
 MODE_SHARED = "shared"
 
+# 员工级细分回复时长分桶（秒边界，左闭右开）：<5min / 5-10min / 10-15min / 15-30min / 30min+
+REPLY_TIME_BUCKETS: Tuple[Tuple[str, int], ...] = (
+    ("under_5", 300),
+    ("5_10", 600),
+    ("10_15", 900),
+    ("15_30", 1800),
+    ("over_30", None),
+)
+
+
+def _reply_time_bucket(seconds: int) -> Optional[str]:
+    """
+    按秒数归入员工级细分分桶，边界归上界（300s 归 5_10）。
+
+    :param seconds: 回复等待时长（秒）
+    :type seconds: int
+    :return: 分桶名
+    :rtype: Optional[str]
+    """
+    for name, upper in REPLY_TIME_BUCKETS:
+        if upper is None or seconds < upper:
+            return name
+    return None
+
+
+def _bucketize(durations: List[int]) -> Dict[str, int]:
+    """
+    把已回复等待时长列表统计为细分分桶计数（键覆盖全部分桶，缺省补 0）。
+
+    :param durations: 已回复等待时长列表
+    :type durations: List[int]
+    :return: 分桶名 → 计数
+    :rtype: Dict[str, int]
+    """
+    counts: Dict[str, int] = {name: 0 for name, _ in REPLY_TIME_BUCKETS}
+    for seconds in durations:
+        name = _reply_time_bucket(seconds)
+        if name is not None:
+            counts[name] += 1
+    return counts
+
 
 @dataclass
 class AttributionEvent:
@@ -193,6 +234,7 @@ class ExclusiveAttribution(AttributionStrategy):
                     "replied_room_count": len(entry["replied_rooms"]),
                     "message_count": message_count_by_wx.get(entry["responder_wx_user_id"], 0),
                     **_duration_stats(entry["durations"]),
+                    "reply_time_buckets": _bucketize(entry["durations"]),
                     "timeout_count": entry["timeout_count"],
                     "timeout_rate": _rate(entry["timeout_count"], answered_n),
                     "miss_count": entry["miss_count"],
@@ -300,6 +342,7 @@ def _individual_contrib(
                 "first_response_count": answered_n,
                 "message_count": message_count_by_wx.get(entry["responder_wx_user_id"], 0),
                 **_duration_stats(entry["durations"]),
+                "reply_time_buckets": _bucketize(entry["durations"]),
                 "timeout_count": entry["timeout_count"],
                 "timeout_rate": _rate(entry["timeout_count"], answered_n),
             }
@@ -332,6 +375,7 @@ def _group_by_department(
             "avg_reply_seconds": item["avg_reply_seconds"],
             "median_reply_seconds": item["median_reply_seconds"],
             "p90_reply_seconds": item["p90_reply_seconds"],
+            "reply_time_buckets": item.get("reply_time_buckets", {}),
             "timeout_count": item["timeout_count"],
             "timeout_rate": item["timeout_rate"],
             "miss_count": item["miss_count"],

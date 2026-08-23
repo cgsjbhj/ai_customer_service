@@ -10,9 +10,18 @@ export interface OverviewKpi {
   unanswered_count: number
   customer_count: number
   staff_count: number
+  buckets?: Partial<Record<'under_1' | '1_5' | '5_15' | '15_30' | 'over_30' | 'unanswered', number>>
 }
 
 // ── 员工时效：独占轨 ──────────────────────────────────
+// 细分回复时长分桶（0-5/5-10/10-15/15-30/30+ 分钟）计数
+export interface ReplyTimeBuckets {
+  under_5: number
+  '5_10': number
+  '10_15': number
+  '15_30': number
+  over_30: number
+}
 export interface StaffTimelinessItem {
   staff_id: number | null
   staff_name: string | null
@@ -23,6 +32,7 @@ export interface StaffTimelinessItem {
   avg_reply_seconds: number
   median_reply_seconds: number | null
   p90_reply_seconds: number | null
+  reply_time_buckets?: Partial<ReplyTimeBuckets>
   timeout_count: number
   timeout_rate: number
   miss_count: number
@@ -56,6 +66,7 @@ export interface SharedIndividualContrib {
   avg_reply_seconds: number
   median_reply_seconds: number | null
   p90_reply_seconds: number | null
+  reply_time_buckets?: Partial<ReplyTimeBuckets>
   timeout_count: number
   timeout_rate: number
 }

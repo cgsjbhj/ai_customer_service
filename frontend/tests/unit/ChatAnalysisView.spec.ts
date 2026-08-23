@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, type VNodeChild } from 'vue'
 
 const staffTimeliness = vi.fn()
 let updateExpandedNames: ((names: Array<string | number>) => void) | null = null
@@ -42,6 +43,34 @@ import ChatAnalysisView from '@/views/chat-analysis/ChatAnalysisView.vue'
 import * as api from '@/api/modules/chat-analysis-report'
 
 const SlotStub = { template: '<div><slot /></div>' }
+// DataTable stub：渲染每列 title（title 可为函数，由 renderMetricHeader 生成）+ 每行 render 输出
+const DataTableStub = defineComponent({
+  props: { columns: { type: Array, required: true }, data: { type: Array, required: true } },
+  setup(props: { columns: Array<{ title?: (() => VNodeChild) | string }>; data: Array<Record<string, unknown>> }) {
+    return () =>
+      h('table', [
+        h('thead', [
+          h(
+            'tr',
+            props.columns.map((c, i) => h('th', { key: i }, [typeof c.title === 'function' ? c.title() : String(c.title ?? '')])),
+          ),
+        ]),
+        h(
+          'tbody',
+          props.data.map((row, ri) =>
+            h(
+              'tr',
+              { key: ri },
+              props.columns.map((c, ci) => {
+                const col = c as { key?: string; render?: (row: Record<string, unknown>) => VNodeChild }
+                return h('td', { key: ci }, [col.render ? col.render(row) : String(row[col.key ?? ''] ?? '')])
+              }),
+            ),
+          ),
+        ),
+      ])
+  },
+})
 // 注意：naive-ui 组件的 name 不含 N 前缀（NCollapse→Collapse），stubs 必须用真实 name 才能命中
 const CollapseItemStub = { props: ['title'], template: '<div class="collapse-item">{{ title }}<slot /></div>' }
 const CollapseStub = {
@@ -62,7 +91,7 @@ function mountView() {
         Card: { props: ['title'], template: '<section>{{ title }}<slot /></section>' },
         Collapse: CollapseStub,
         CollapseItem: CollapseItemStub,
-        DataTable: SlotStub,
+        DataTable: DataTableStub,
         Empty: { props: ['description'], template: '<div>{{ description }}</div>' },
         Grid: SlotStub,
         GridItem: SlotStub,
@@ -72,7 +101,8 @@ function mountView() {
         Spin: SlotStub,
         Statistic: { props: ['label', 'value'], template: '<div>{{ label }}:{{ value }}</div>' },
         Tag: SlotStub,
-        Tooltip: SlotStub,
+        // Tooltip stub：渲染 trigger（含列标题文本）+ default（提示文案）
+        Tooltip: { template: '<span><slot name="trigger" /><slot /></span>' },
       },
     },
   })
@@ -140,6 +170,83 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(staffTimeliness).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('独占组')
     expect(wrapper.text()).toContain('共享组')
+    wrapper.unmount()
+  })
+
+  it('renders overview bucket distribution table when buckets present', async () => {
+    vi.mocked(api.getOverview).mockResolvedValueOnce({
+      total_turns: 10, avg_reply_seconds: 100, answered_count: 8, timeout_count: 1, timeout_rate: 0.1,
+      unanswered_count: 2, customer_count: 5, staff_count: 2,
+      buckets: { under_1: 3, '1_5': 2, '5_15': 1, '15_30': 1, over_30: 1, unanswered: 2 },
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('回复时长分桶分布')
+    expect(wrapper.text()).toContain('<1分钟')
+    expect(wrapper.text()).toContain('未回复')
+    wrapper.unmount()
+  })
+
+  it('renders per-staff reply time bucket matrix (rows=staff, cols=time buckets, values=count)', async () => {
+    staffTimeliness.mockResolvedValue({
+      exclusive: {
+        coverage: { total_event_count: 3, answered_count: 2, miss_count: 1, bot_event_count: 0, unmatched_staff_event_count: 0 },
+        departments: [{
+          department_id: 1, department_name: '客服部',
+          staffs: [{
+            staff_id: 1, staff_name: '张三', replied_room_count: 2, message_count: 20, avg_reply_seconds: 120,
+            median_reply_seconds: 120, p90_reply_seconds: 150,
+            reply_time_buckets: { under_5: 2, '5_10': 0, '10_15': 1, '15_30': 0, over_30: 0 },
+            timeout_count: 0, timeout_rate: 0, miss_count: 1,
+          }],
+        }],
+        unassigned_department_staffs: [],
+      },
+      shared: {
+        coverage: { total_event_count: 2, individual_contrib_count: 1, team_miss_count: 1, bot_event_count: 0, unmatched_staff_event_count: 0 },
+        team: { first_response_p50_seconds: 60, first_response_p90_seconds: 60, team_miss_count: 1, team_miss_rate: 0.5 },
+        individual_contrib: [{
+          staff_id: 2, staff_name: '李四', replied_room_count: 1, first_response_count: 1, message_count: 5,
+          avg_reply_seconds: 60, median_reply_seconds: 60, p90_reply_seconds: 60,
+          reply_time_buckets: { under_5: 1, '5_10': 0, '10_15': 0, '15_30': 0, over_30: 1 },
+          timeout_count: 0, timeout_rate: 0,
+        }],
+      },
+      unmatched_responders: [],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    updateExpandedNames!(['overview', 'staff'])
+    await flushPromises()
+
+    const text = wrapper.text()
+    // 矩阵表标题（独立于宽表）
+    expect(text).toContain('绑定员工回复时间细分（独占组）')
+    expect(text).toContain('绑定员工回复时间细分（共享组 · 首响归属）')
+    // 列头 = 回复时间段
+    expect(text).toContain('0-5分')
+    expect(text).toContain('5-10分')
+    expect(text).toContain('10-15分')
+    expect(text).toContain('15-30分')
+    expect(text).toContain('30分+')
+    expect(text).toContain('合计')
+    // 行 = 员工姓名；值 = 次数。矩阵行特征：单元格数 = 部门/员工 + 5 分桶 + 合计（独占 8 列 / 共享 7 列），
+    // 且部门列为 '客服部'（独占矩阵）或无部门列但以员工名开头（共享矩阵）
+    const rows = wrapper.findAll('tr')
+    const zhangRows = rows.filter((r) => r.text().includes('张三'))
+    // 张三出现在独占宽表与独占矩阵两处；矩阵行含部门列 '客服部' 且含分桶值序列 2/0/1/0/0/3
+    const zhangMatrix = zhangRows.find((r) => r.findAll('td').length === 8)
+    expect(zhangMatrix).toBeTruthy()
+    const zhangCells = zhangMatrix!.findAll('td').map((td) => td.text())
+    expect(zhangCells).toEqual(['客服部', '张三', '2', '0', '1', '0', '0', '3'])
+    const liRows = rows.filter((r) => r.text().includes('李四'))
+    // 李四出现在共享宽表与共享矩阵；共享矩阵行 7 列（员工 + 5 分桶 + 合计），首列为员工名
+    const liMatrix = liRows.find((r) => r.findAll('td').length === 7 && r.findAll('td')[0]?.text() === '李四')
+    expect(liMatrix).toBeTruthy()
+    const liCells = liMatrix!.findAll('td').map((td) => td.text())
+    expect(liCells).toEqual(['李四', '1', '0', '0', '0', '1', '2'])
     wrapper.unmount()
   })
 })

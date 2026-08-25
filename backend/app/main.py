@@ -18,7 +18,11 @@ from app.core.exceptions import register_exception_handlers
 from app.core.wecom_app_client import close_wecom_client
 from app.middlewares import register_middlewares
 from app.urls import register_urls
+from utils.health_access_filter import setup_health_access_filter
 from utils.logger_setup import logger
+
+# 静音 uvicorn access 中 /health 探活日志 (k8s 高频探活刷屏, 无诊断价值)
+setup_health_access_filter()
 
 
 @asynccontextmanager

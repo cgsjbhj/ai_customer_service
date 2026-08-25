@@ -235,6 +235,11 @@ spec:
                   key: COS_BUCKET
             - name: SERVICE_NAME
               value: "api"
+            # Pod 实例名注入: 用于 subPathExpr 按实例隔离日志目录, 避免多副本同节点写同一文件
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
           resources:
             requests:
               cpu: "1000m"
@@ -262,8 +267,10 @@ spec:
           volumeMounts:
             - name: logs
               mountPath: /data/logs
+              # 按 Pod 实例子目录落盘: 节点 /data/logs/{POD_NAME}/gm_customer_service/{SERVICE_NAME}/
+              subPathExpr: $(POD_NAME)
       volumes:
         - name: logs
           hostPath:
-            path: /data/logs/gm_customer_service
+            path: /data/logs
             type: DirectoryOrCreate

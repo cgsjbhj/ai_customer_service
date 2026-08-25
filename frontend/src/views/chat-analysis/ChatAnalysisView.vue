@@ -37,6 +37,7 @@ import {
   getBehavior,
   getCustomerVolume,
   getDemand,
+  getGroupReplyStats,
   getModuleStatus,
   getOverview,
   getProductIssues,
@@ -45,12 +46,14 @@ import {
   getStaffTimeliness,
   getTimeoutConversations,
   listReportDateSlots,
+  pushReportShare,
   SLOT_OPTIONS,
 } from '@/api/modules/chat-analysis-report'
 import type {
   BehaviorData,
   CustomerVolumeData,
   DemandData,
+  GroupReplyStatsItem,
   ModuleStatusData,
   OverviewKpi,
   ProductIssuesData,
@@ -84,9 +87,10 @@ function rebuildOptions(): void {
 }
 
 // ── 模块按需加载 ──────────────────────────────────────
-type ModuleKey = 'overview' | 'behavior' | 'staff' | 'volume' | 'demand' | 'service' | 'product' | 'timeout'
-const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'volume', 'demand', 'service', 'product', 'timeout']
-const statusKeyOf: Record<ModuleKey, keyof ModuleStatusData> = {
+type ModuleKey = 'overview' | 'behavior' | 'staff' | 'groupReply' | 'volume' | 'demand' | 'service' | 'product' | 'timeout'
+const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'groupReply', 'volume', 'demand', 'service', 'product', 'timeout']
+// groupReply 无 module-status 信号（报告未生成时端点返回空列表），恒在展开时加载
+const statusKeyOf: Partial<Record<ModuleKey, keyof ModuleStatusData>> = {
   overview: 'overview',
   behavior: 'behavior',
   staff: 'staff_timeliness',
@@ -96,14 +100,15 @@ const statusKeyOf: Record<ModuleKey, keyof ModuleStatusData> = {
   product: 'product_issues',
   timeout: 'timeout',
 }
-const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, service: false, product: false, timeout: false })
-const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, service: false, product: false, timeout: false })
+const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
+const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const expandedNames = ref<string[]>(['overview'])
 
 const moduleStatus = ref<ModuleStatusData | null>(null)
 const overview = ref<OverviewKpi | null>(null)
 const behavior = ref<BehaviorData | null>(null)
 const staffTimeliness = ref<StaffTimelinessData | null>(null)
+const groupReplyStats = ref<GroupReplyStatsItem[] | null>(null)
 const customerVolume = ref<CustomerVolumeData | null>(null)
 const demand = ref<DemandData | null>(null)
 const serviceQuality = ref<ServiceQualityData | null>(null)
@@ -297,6 +302,13 @@ const unmatchedColumns: DataTableColumns<UnmatchedResponder> = [
   { title: '回合数', key: 'reply_count', width: 90, render: (r) => String(r.reply_count ?? 0) },
   { title: '发送消息量', key: 'message_count', width: 100, render: (r) => String(r.message_count ?? 0) },
 ]
+// 员工群回复统计（全群口径，不区分绑定关系）
+const groupReplyColumns: DataTableColumns<GroupReplyStatsItem> = [
+  { title: '企微id', key: 'responder_wx_user_id', width: 200 },
+  { title: '员工名', key: 'staff_name', width: 140, render: (r) => r.staff_name || '-' },
+  { title: '回复量(群)', key: 'replied_room_count', width: 110, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: '发送消息总数', key: 'message_count', width: 120, render: (r) => String(r.message_count ?? 0) },
+]
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
   { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
   { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name ?? r.customer_wx_user_id },
@@ -329,6 +341,12 @@ async function loadStaff(): Promise<void> {
   loading.staff = true
   try { staffTimeliness.value = await getStaffTimeliness(selectedDate.value, selectedSlot.value) }
   finally { loading.staff = false }
+}
+async function loadGroupReply(): Promise<void> {
+  if (!selectedDate.value) return
+  loading.groupReply = true
+  try { groupReplyStats.value = (await getGroupReplyStats(selectedDate.value, selectedSlot.value)).items }
+  finally { loading.groupReply = false }
 }
 async function loadVolume(): Promise<void> {
   if (!selectedDate.value) return
@@ -368,7 +386,7 @@ async function loadTimeout(): Promise<void> {
   finally { loading.timeout = false }
 }
 const loaders: Record<ModuleKey, () => Promise<void>> = {
-  overview: loadOverview, behavior: loadBehavior, staff: loadStaff, volume: loadVolume,
+  overview: loadOverview, behavior: loadBehavior, staff: loadStaff, groupReply: loadGroupReply, volume: loadVolume,
   demand: loadDemand, service: loadService, product: loadProduct,
   timeout: loadTimeout,
 }
@@ -386,8 +404,9 @@ async function runModule(key: ModuleKey): Promise<void> {
 
 function ensureLoaded(key: ModuleKey): void {
   if (loaded[key]) return
-  // 无数据模块直接标记已加载（展示空态），不发请求
-  if (moduleStatus.value && !moduleStatus.value[statusKeyOf[key]]) { loaded[key] = true; return }
+  // 无数据模块直接标记已加载（展示空态），不发请求；无状态信号的模块（groupReply）恒加载
+  const statusKey = statusKeyOf[key]
+  if (statusKey && moduleStatus.value && !moduleStatus.value[statusKey]) { loaded[key] = true; return }
   void runModule(key)
 }
 
@@ -399,7 +418,7 @@ function onExpand(names: Array<string | number>): void {
 function resetModules(): void {
   for (const k of MODULE_KEYS) { loaded[k] = false; loading[k] = false }
   moduleStatus.value = null
-  overview.value = null; behavior.value = null; staffTimeliness.value = null; customerVolume.value = null
+  overview.value = null; behavior.value = null; staffTimeliness.value = null; groupReplyStats.value = null; customerVolume.value = null
   demand.value = null; serviceQuality.value = null; productIssues.value = null
   timeoutItems.value = []; timeoutPagination.page = 1; timeoutPagination.itemCount = 0
   expandedNames.value = ['overview']
@@ -487,6 +506,22 @@ onMounted(() => {
     if (!selectedDate.value && availableSlots.value.length === 0) message.info('暂无已生成的报告')
   })
 })
+
+// ── 分享推送 ──────────────────────────────────────────
+const sharing = ref(false)
+async function onSharePush(): Promise<void> {
+  if (!selectedDate.value) return
+  sharing.value = true
+  try {
+    const res = await pushReportShare(selectedDate.value, selectedSlot.value)
+    try {
+      await navigator.clipboard.writeText(res.share_url)
+      message.success('分享链接已推送至企微，并复制到剪贴板')
+    } catch {
+      message.success('分享链接已推送至企微（剪贴板不可用，请手动复制）')
+    }
+  } finally { sharing.value = false }
+}
 </script>
 
 <template>
@@ -500,7 +535,10 @@ onMounted(() => {
           <span class="filter-label">时段</span>
           <n-select v-model:value="selectedSlot" :options="slotOptions" :disabled="reloading" placeholder="选择时段" style="width: 220px" />
         </n-space>
-        <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate || reloading" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
+        <n-space align="center" :size="12">
+          <n-button type="primary" ghost :loading="sharing" :disabled="!selectedDate || reloading" @click="onSharePush">分享推送（企微）</n-button>
+          <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate || reloading" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
+        </n-space>
       </n-space>
     </n-card>
 
@@ -530,8 +568,30 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 二、员工时效（独占 / 共享 双轨） -->
-        <n-collapse-item title="二、员工时效分布（独占 / 共享双轨）" name="staff">
+        <!-- 二、超时会话清单（按超时阈值） -->
+        <n-collapse-item name="timeout">
+          <template #header>二、超时会话清单（按超时阈值）</template>
+          <template #header-extra>
+            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
+          </template>
+          <n-spin :show="loading.timeout">
+            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
+            <n-data-table
+              v-else
+              remote
+              :columns="timeoutColumns"
+              :data="timeoutItems"
+              :pagination="timeoutPagination"
+              :bordered="false" :single-line="false" :max-height="500"
+              size="small"
+              @update:page="onTimeoutPageChange"
+              @update:page-size="onTimeoutPageSizeChange"
+            />
+          </n-spin>
+        </n-collapse-item>
+
+        <!-- 三、员工时效（独占 / 共享 双轨） -->
+        <n-collapse-item title="三、员工时效分布（独占 / 共享双轨）" name="staff">
           <n-spin :show="loading.staff">
             <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
             <template v-else>
@@ -611,8 +671,20 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 三、行为数据 -->
-        <n-collapse-item title="三、行为数据" name="behavior">
+        <!-- 四、员工群回复统计（全群口径，不区分绑定关系） -->
+        <n-collapse-item title="四、员工群回复统计（全群口径）" name="groupReply">
+          <n-spin :show="loading.groupReply">
+            <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
+            <n-data-table
+              v-else
+              :columns="groupReplyColumns" :data="groupReplyStats"
+              :bordered="false" :single-line="false" :pagination="{ pageSize: 20 }" size="small"
+            />
+          </n-spin>
+        </n-collapse-item>
+
+        <!-- 五、行为数据 -->
+        <n-collapse-item title="五、行为数据" name="behavior">
           <n-spin :show="loading.behavior">
             <n-empty v-if="!behavior" description="暂无数据" />
             <template v-else>
@@ -632,8 +704,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、诉求内容 -->
-        <n-collapse-item title="四、诉求内容分析" name="demand">
+        <!-- 六、诉求内容 -->
+        <n-collapse-item title="六、诉求内容分析" name="demand">
           <n-spin :show="loading.demand">
             <n-empty v-if="!demand || (!demand.topics?.length && !demand.demands?.length)" description="暂无数据" />
             <template v-else>
@@ -664,8 +736,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 五、服务效果 -->
-        <n-collapse-item title="五、服务效果分析" name="service">
+        <!-- 七、服务效果 -->
+        <n-collapse-item title="七、服务效果分析" name="service">
           <n-spin :show="loading.service">
             <n-empty v-if="!serviceQuality" description="暂无数据" />
             <template v-else>
@@ -702,8 +774,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 六、产品/活动问题 -->
-        <n-collapse-item title="六、产品 / 活动问题" name="product">
+        <!-- 八、产品/活动问题 -->
+        <n-collapse-item title="八、产品 / 活动问题" name="product">
           <n-spin :show="loading.product">
             <n-empty v-if="!productIssues || !productIssues.items?.length" description="暂无数据" />
             <n-data-table
@@ -723,8 +795,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 七、客户咨询量 TOP -->
-        <n-collapse-item title="七、客户咨询量 TOP" name="volume">
+        <!-- 九、客户咨询量 TOP -->
+        <n-collapse-item title="九、客户咨询量 TOP" name="volume">
           <n-spin :show="loading.volume">
             <n-empty v-if="!customerVolume || !customerVolume.items?.length" description="暂无数据" />
             <n-data-table
@@ -736,28 +808,6 @@ onMounted(() => {
               ] as any)"
               :data="customerVolume.items"
               :bordered="false" :single-line="false" :pagination="false" size="small"
-            />
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 八、超时会话清单 -->
-        <n-collapse-item name="timeout">
-          <template #header>八、超时会话清单（按超时阈值）</template>
-          <template #header-extra>
-            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
-          </template>
-          <n-spin :show="loading.timeout">
-            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
-            <n-data-table
-              v-else
-              remote
-              :columns="timeoutColumns"
-              :data="timeoutItems"
-              :pagination="timeoutPagination"
-              :bordered="false" :single-line="false" :max-height="500"
-              size="small"
-              @update:page="onTimeoutPageChange"
-              @update:page-size="onTimeoutPageSizeChange"
             />
           </n-spin>
         </n-collapse-item>

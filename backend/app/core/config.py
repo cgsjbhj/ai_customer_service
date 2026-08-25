@@ -130,6 +130,12 @@ class Settings(BaseSettings):
     # 接收标签 tagid 列表（JSON 字符串，与 RECEIVERS 可同时生效，totag 寻址）
     WEWORK_BOT_TAGS: List[int] = []
 
+    # ---- 报告分享（静态 HTML + COS + Redis token）----
+    # 分享 token / COS 文件有效期（天）：Redis 双向键 TTL 与过期清理任务共用此口径
+    REPORT_SHARE_TOKEN_TTL_DAYS: int = 30
+    # 每日报告批处理完成后自动签发分享链接并企微推送（默认关闭，IP 白名单就绪后开启）
+    REPORT_SHARE_AUTO_PUSH: bool = True
+
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"
     QDRANT_API_KEY: str = ""

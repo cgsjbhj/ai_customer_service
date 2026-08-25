@@ -40,6 +40,7 @@ class ChatAnalysisReport(Base):
     :ivar scan_window_end: 扫描上界（前一日 23:59:59 CST）
     :ivar overview_json: 一览图 KPI
     :ivar staff_snapshot_json: 员工时效分布（按部门分组）
+    :ivar group_reply_stats_json: 员工群回复统计（全群口径，不区分绑定关系）
     :ivar customer_volume_json: 客户咨询量 TOP N
     :ivar demand_analysis_json: 诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）
     :ivar sentiment_analysis_json: 已停用（2026-08），列保留历史数据，代码不再读写
@@ -68,6 +69,9 @@ class ChatAnalysisReport(Base):
     overview_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True, comment="一览图 KPI")
     staff_snapshot_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="员工时效分布（按部门分组）"
+    )
+    group_reply_stats_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, comment="员工群回复统计（全群口径：回复量(群)/发送消息总数）"
     )
     customer_volume_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="客户咨询量 TOP N"

@@ -26,7 +26,7 @@ class FileRecord(Base):
     :ivar ref_count: 活跃引用数 (关联未逻辑删除的 Knowledge 行数, CHECK 约束禁止为负)
     :ivar file_key: COS 对象 Key
     :ivar download_url: COS 访问地址
-    :ivar upload_source: 上传来源枚举 (1=知识库导入, 2=聊天图片采集)
+    :ivar upload_source: 上传来源枚举 (1=知识库导入, 2=聊天图片采集, 3=报告分享HTML)
     :ivar upload_status: 上传状态枚举 (1=未上传/2=上传中/3=已上传)
     :ivar file_type: 文件类型 (如 txt/csv/xlsx)
     :ivar business_module: 业务模块名
@@ -60,7 +60,7 @@ class FileRecord(Base):
         Integer,
         nullable=False,
         default=1,
-        comment="上传来源: 1=知识库导入, 2=聊天图片采集",
+        comment="上传来源: 1=知识库导入, 2=聊天图片采集, 3=报告分享HTML",
     )
     upload_status: Mapped[int] = mapped_column(
         Integer,

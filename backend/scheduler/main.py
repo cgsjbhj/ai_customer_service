@@ -39,7 +39,13 @@ def main() -> None:
     """
     setup_sqlalchemy_logging()
     logger.info(f"启动定时任务调度器,当前时间:{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    asyncio.run(run_scheduler())
+    try:
+        asyncio.run(run_scheduler())
+    finally:
+        # 优雅关闭企微推送单例连接池 (未初始化时为幂等空操作)
+        from app.core.wecom_app_client import close_wecom_client
+
+        asyncio.run(close_wecom_client())
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from app import __version__
 from app.core.config import settings
 from app.core.database import engine
 from app.core.exceptions import register_exception_handlers
+from app.core.wecom_app_client import close_wecom_client
 from app.middlewares import register_middlewares
 from app.urls import register_urls
 from utils.logger_setup import logger
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("启动应用: {}, 环境: {}, 版本: {}", settings.APP_NAME, settings.ENV, __version__)
     yield
     await engine.dispose()
+    await close_wecom_client()
     logger.info("应用已关闭, 数据库连接池已释放")
 
 

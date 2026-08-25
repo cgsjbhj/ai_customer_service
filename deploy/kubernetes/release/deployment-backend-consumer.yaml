@@ -178,6 +178,8 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: COS_BUCKET
+            - name: SERVICE_NAME
+              value: "consumer"
           resources:
             requests:
               cpu: "500m"
@@ -197,3 +199,11 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
+          volumeMounts:
+            - name: logs
+              mountPath: /data/logs
+      volumes:
+        - name: logs
+          hostPath:
+            path: /data/logs/gm_customer_service
+            type: DirectoryOrCreate

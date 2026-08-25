@@ -127,6 +127,8 @@ class Settings(BaseSettings):
     WEWORK_BOT_SECRET: str = ""
     # 接收人 userid 列表（JSON 字符串，pydantic-settings 会自动解析）
     WEWORK_BOT_RECEIVERS: List[str] = ["wansilei"]
+    # 接收标签 tagid 列表（JSON 字符串，与 RECEIVERS 可同时生效，totag 寻址）
+    WEWORK_BOT_TAGS: List[int] = []
 
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"

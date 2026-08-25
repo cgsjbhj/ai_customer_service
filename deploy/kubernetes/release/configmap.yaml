@@ -49,6 +49,9 @@ data:
   # ── 企微会话存档 ──
   WEWORK_TIMEOUT: "30"
   WEWORK_TARGET_USERID: "maiyun"
+  # 企微应用消息推送接收人 (按成员 userid / 按标签 tagid, 任一非空即可)
+  WEWORK_BOT_RECEIVERS: '["jinsong","wansilei"]'
+  WEWORK_BOT_TAGS: '[24]'
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"
 
   # ── COS (腾讯云对象存储) ──

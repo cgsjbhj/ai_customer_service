@@ -93,7 +93,13 @@ def main() -> None:
     logger.info(f"启动消费者进程: stream={TASK_STREAM}, group={CONSUMER_GROUP}")
     app = build_app()
     asyncio.run(_purge_stale_pending())
-    asyncio.run(app.run())
+    try:
+        asyncio.run(app.run())
+    finally:
+        # 优雅关闭企微推送单例连接池 (未初始化时为幂等空操作)
+        from app.core.wecom_app_client import close_wecom_client
+
+        asyncio.run(close_wecom_client())
 
 
 if __name__ == "__main__":

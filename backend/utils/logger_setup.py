@@ -89,12 +89,15 @@ LOCAL_IP = _get_local_ip()
 # ── 配置: DEBUG 环境变量判定 ─────────────────────────────────────────────
 DEBUG = os.getenv("DEBUG", "").lower() in ("true", "1", "yes")
 
+# ── 服务名: 决定日志子目录, 三个进程(api/consumer/scheduler)在各自 Deployment 注入 ──
+SERVICE_NAME = os.getenv("SERVICE_NAME", "api")
+
 # ── 日志目录 ─────────────────────────────────────────────────────────────
 if sys.platform.startswith("linux"):
-    _log_dir = Path("/data/logs/gm_customer_service")
+    _log_dir = Path("/data/logs/gm_customer_service") / SERVICE_NAME
 else:
-    # 非 Linux 平台: 记录到 backend/logs/
-    _log_dir = Path(__file__).resolve().parent.parent / "logs"
+    # 非 Linux 平台: 记录到 backend/logs/{SERVICE_NAME}/
+    _log_dir = Path(__file__).resolve().parent.parent / "logs" / SERVICE_NAME
 
 _log_dir.mkdir(parents=True, exist_ok=True)
 

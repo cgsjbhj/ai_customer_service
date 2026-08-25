@@ -264,6 +264,29 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: WEWORK_TARGET_USERID
+            # 企微应用消息推送 (chat_analysis_report 定时报告)
+            - name: WEWORK_BOT_AGENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: WEWORK_BOT_AGENT_ID
+            - name: WEWORK_BOT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: WEWORK_BOT_SECRET
+            - name: WEWORK_BOT_RECEIVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: WEWORK_BOT_RECEIVERS
+            - name: WEWORK_BOT_TAGS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: WEWORK_BOT_TAGS
+            - name: SERVICE_NAME
+              value: "scheduler"
           resources:
             requests:
               cpu: "100m"
@@ -283,3 +306,11 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
+          volumeMounts:
+            - name: logs
+              mountPath: /data/logs
+      volumes:
+        - name: logs
+          hostPath:
+            path: /data/logs/gm_customer_service
+            type: DirectoryOrCreate

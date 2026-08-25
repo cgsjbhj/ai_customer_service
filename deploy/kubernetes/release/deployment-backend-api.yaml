@@ -233,6 +233,8 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: COS_BUCKET
+            - name: SERVICE_NAME
+              value: "api"
           resources:
             requests:
               cpu: "1000m"
@@ -257,3 +259,11 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 5
             timeoutSeconds: 3
+          volumeMounts:
+            - name: logs
+              mountPath: /data/logs
+      volumes:
+        - name: logs
+          hostPath:
+            path: /data/logs/gm_customer_service
+            type: DirectoryOrCreate

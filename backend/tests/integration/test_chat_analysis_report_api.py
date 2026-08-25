@@ -7,11 +7,16 @@
 # @Desc: 聊天分析报告端点集成测试（双轨员工时效 + 模块状态）
 
 from datetime import date, datetime, timezone
+from unittest.mock import AsyncMock, patch
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import ErrorCode
+from app.core.exceptions import AppException
 from app.models.chat_analysis_report import ChatAnalysisReport
+
+_SHARE_SERVICE = "app.api.endpoints.chat_analysis_report.ChatReportShareService"
 
 
 async def test_staff_timeliness_returns_dual_track_and_filters_mode(
@@ -202,3 +207,140 @@ async def test_module_status_and_overview_night_slot(auth_client: AsyncClient, d
     )
     assert resp.status_code == 200
     assert resp.json()["data"]["avg_reply_seconds"] == 45.0
+
+
+async def test_group_reply_stats_returns_items(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """
+    员工群回复统计端点返回四列数据。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    report_date = date(2026, 8, 2)
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=report_date,
+            time_slot="day",
+            status="succeeded",
+            source_fingerprint="b" * 64,
+            scan_window_start=datetime(2026, 8, 2, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 8, 3, tzinfo=timezone.utc),
+            group_reply_stats_json={
+                "items": [
+                    {
+                        "responder_wx_user_id": "wx-a",
+                        "staff_name": "张三",
+                        "replied_room_count": 3,
+                        "message_count": 42,
+                    },
+                    {
+                        "responder_wx_user_id": "wx-b",
+                        "staff_name": "-",
+                        "replied_room_count": 1,
+                        "message_count": 7,
+                    },
+                ]
+            },
+        )
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post(
+        "/chat-analysis/group-reply-stats",
+        json={"report_date": report_date.isoformat(), "time_slot": "day"},
+    )
+    assert resp.status_code == 200
+    items = resp.json()["data"]["items"]
+    assert len(items) == 2
+    assert items[0]["responder_wx_user_id"] == "wx-a"
+    assert items[0]["staff_name"] == "张三"
+    assert items[0]["replied_room_count"] == 3
+    assert items[0]["message_count"] == 42
+
+
+async def test_group_reply_stats_empty_when_report_missing(auth_client: AsyncClient) -> None:
+    """
+    报告不存在时返回空列表而非 404。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :return: None
+    :rtype: None
+    """
+    resp = await auth_client.post(
+        "/chat-analysis/group-reply-stats",
+        json={"report_date": "2026-08-03", "time_slot": "evening"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"]["items"] == []
+
+
+async def test_share_report_returns_url(auth_client: AsyncClient) -> None:
+    """
+    分享端点签发链接并返回。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :return: None
+    :rtype: None
+    """
+    with patch(_SHARE_SERVICE) as service_cls:
+        service = service_cls.return_value
+        service.create_or_reuse = AsyncMock(return_value=("https://bk.cos.ap-gz.myqcloud.com/x.html", False))
+        resp = await auth_client.post(
+            "/chat-analysis/share",
+            json={"report_date": "2026-08-02", "time_slot": "day"},
+        )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["share_url"] == "https://bk.cos.ap-gz.myqcloud.com/x.html"
+    assert data["reused"] is False
+    service.create_or_reuse.assert_awaited_once_with("2026-08-02", "day")
+
+
+async def test_share_report_not_generated_returns_business_error(auth_client: AsyncClient) -> None:
+    """
+    报告未生成时分享端点返回业务错误（404 + code=1004）。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :return: None
+    :rtype: None
+    """
+    with patch(_SHARE_SERVICE) as service_cls:
+        service = service_cls.return_value
+        service.create_or_reuse = AsyncMock(
+            side_effect=AppException(code=ErrorCode.NOT_FOUND, message="报告尚未生成成功，无法分享", status_code=404)
+        )
+        resp = await auth_client.post(
+            "/chat-analysis/share",
+            json={"report_date": "2026-08-02", "time_slot": "day"},
+        )
+    assert resp.status_code == 404
+    body = resp.json()
+    assert body["code"] == ErrorCode.NOT_FOUND
+
+
+async def test_share_push_returns_url_and_triggers_push(auth_client: AsyncClient) -> None:
+    """
+    分享推送端点签发链接并触发企微推送（推送结果不影响响应）。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :return: None
+    :rtype: None
+    """
+    with patch(_SHARE_SERVICE) as service_cls:
+        service = service_cls.return_value
+        service.create_or_reuse = AsyncMock(return_value=("https://bk.cos.ap-gz.myqcloud.com/y.html", True))
+        service.send_share_push = AsyncMock()
+        resp = await auth_client.post(
+            "/chat-analysis/share/push",
+            json={"report_date": "2026-08-02", "time_slot": "evening"},
+        )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["share_url"] == "https://bk.cos.ap-gz.myqcloud.com/y.html"
+    assert data["reused"] is True
+    service.send_share_push.assert_awaited_once_with(
+        "2026-08-02", "evening", "https://bk.cos.ap-gz.myqcloud.com/y.html"
+    )

@@ -870,6 +870,9 @@ class ChatAnalysisReportService:
             overview = await self.repository.aggregate_overview(report_date, time_slot)
             customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
             message_count_by_wx = self._compute_staff_message_counts(groups_raw, slot_start_ms, slot_end_ms)
+            bound_message_count_by_wx = self._compute_bound_staff_message_counts(
+                groups_raw, bindings_map, slot_start_ms, slot_end_ms
+            )
             slot_events = await self.repository.list_slot_events(report_date, time_slot)
             attribution_events = [
                 AttributionEvent(
@@ -886,11 +889,16 @@ class ChatAnalysisReportService:
                 )
                 for e in slot_events
             ]
-            staff_snapshot = await self._aggregate_staff_timeliness(attribution_events, message_count_by_wx)
+            # 员工时效双轨用绑定群口径；群回复统计与未匹配回复人保持全群口径
+            staff_snapshot = await self._aggregate_staff_timeliness(
+                attribution_events, bound_message_count_by_wx, message_count_by_wx
+            )
+            group_reply_stats = self._aggregate_group_reply_stats(attribution_events, message_count_by_wx, groups_raw)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
             report.staff_snapshot_json = staff_snapshot
+            report.group_reply_stats_json = group_reply_stats
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
@@ -915,7 +923,7 @@ class ChatAnalysisReportService:
             if markdown:
                 try:
                     timeout_events, timeout_total = await self.repository.list_timeout_conversations(
-                        report_date, time_slot, None, 1, 50
+                        report_date, time_slot, 1, 50
                     )
                     report.report_markdown = self._build_markdown(
                         report=report,
@@ -932,6 +940,20 @@ class ChatAnalysisReportService:
                         str(exc),
                     )
             await self.db.commit()
+            # 报告重生成成功 → 使旧分享 token/文件即时失效（局部 import 规避与 share service 的循环依赖；
+            # 分享功能依赖缺失/失效异常均不阻断报告生成主流程）
+            try:
+                from app.services.chat_report_share_service import ChatReportShareService
+
+                await ChatReportShareService(self.db).invalidate(report_date.isoformat(), time_slot)
+            except Exception as share_exc:  # noqa: BLE001
+                logger.warning(
+                    "报告分享失效处理跳过: date={} slot={} error_type={} error={}",
+                    report_date,
+                    time_slot,
+                    type(share_exc).__name__,
+                    str(share_exc),
+                )
             logger.info(
                 "聊天分析报告 LLM 用量汇总 date={} slot={} calls={} input_tokens={} output_tokens={} total_tokens={}",
                 report_date,
@@ -1017,7 +1039,10 @@ class ChatAnalysisReportService:
         slot_end_ms: int,
     ) -> Dict[str, int]:
         """
-        统计当前时段窗口内每个 wx_user_id 发出的 sender_type=2 消息数（员工活跃度，独立于配对事件）。
+        统计当前时段窗口内每个 wx_user_id 发出的 sender_type=2 消息数（全群口径）。
+
+        全群口径仅用于「员工群回复统计」与「未匹配回复人」；员工时效双轨请用
+        ``_compute_bound_staff_message_counts``（绑定群口径）。
 
         :param groups: 多群消息列表
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
@@ -1039,18 +1064,59 @@ class ChatAnalysisReportService:
                     counts[uid] += 1
         return dict(counts)
 
+    @staticmethod
+    def _compute_bound_staff_message_counts(
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
+        bindings_map: Optional[Dict[str, ResponderResolution]],
+        slot_start_ms: int,
+        slot_end_ms: int,
+    ) -> Dict[str, int]:
+        """
+        绑定群口径的发送消息量：仅统计员工在其绑定群（resolution 有效回复人集合包含该员工）内
+        发出的 sender_type=2 消息；未绑定群、非绑定成员的消息均不计入。
+
+        :param groups: 多群消息列表
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param bindings_map: roomid → 解析结果（有效回复人集合 + 负责模式）
+        :type bindings_map: Optional[Dict[str, ResponderResolution]]
+        :param slot_start_ms: 时段下界（毫秒）
+        :param slot_end_ms: 时段上界（毫秒）
+        :return: wx_user_id → 时段内绑定群消息数
+        :rtype: Dict[str, int]
+        """
+        counts: Counter = Counter()
+        for roomid, _room_name, msgs in groups:
+            resolution = bindings_map.get(roomid) if bindings_map else None
+            if resolution is None:
+                continue
+            bound_set = resolution.responder_wx_user_ids
+            for m in msgs:
+                if int(m.get("sender_type") or 0) != 2:
+                    continue
+                msgtime = int(m.get("msgtime") or 0)
+                if msgtime < slot_start_ms or msgtime >= slot_end_ms:
+                    continue
+                uid = str(m.get("from_user") or "")
+                if uid and uid in bound_set:
+                    counts[uid] += 1
+        return dict(counts)
+
     async def _aggregate_staff_timeliness(
         self,
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
+        unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]] = None,
     ) -> Dict[str, Any]:
         """
         按负责模式双轨聚合员工时效（独占 / 共享 + 未匹配回复人）。
 
         :param events: 时段全部事件（归责投影）
         :type events: List[AttributionEvent]
-        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :param message_count_by_wx: wx_user_id → 时段内绑定群发送消息量（独占/共享轨道口径）
         :type message_count_by_wx: Dict[Optional[str], int]
+        :param unmatched_message_count_by_wx: 未匹配回复人的全群口径消息量（未绑定群无绑定概念）；
+            None 时回退使用 message_count_by_wx
+        :type unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]]
         :return: {exclusive, shared, unmatched_responders}
         :rtype: Dict[str, Any]
         """
@@ -1065,12 +1131,67 @@ class ChatAnalysisReportService:
         shared_track = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(
             shared_events, message_count_by_wx, dept_name_map
         )
-        unmatched_responders = self._aggregate_unmatched(none_events, message_count_by_wx)
+        unmatched_responders = self._aggregate_unmatched(
+            none_events,
+            unmatched_message_count_by_wx if unmatched_message_count_by_wx is not None else message_count_by_wx,
+        )
         return {
             "exclusive": exclusive_track,
             "shared": shared_track,
             "unmatched_responders": unmatched_responders,
         }
+
+    @staticmethod
+    def _aggregate_group_reply_stats(
+        events: List[AttributionEvent],
+        message_count_by_wx: Dict[Optional[str], int],
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
+    ) -> Dict[str, Any]:
+        """
+        全群口径员工群回复统计（不区分绑定关系）：回复量(群)=该员工回复过的去重群数，发送消息总数=时段内消息量。
+
+        与员工时效分析的区别：不按 responsibility_mode 过滤任何群（独占/共享/未绑定全部纳入）。
+        员工名三级兜底：事件 staff_name → 消息 from_user_name → "-"。
+
+        :param events: 时段全部归责事件
+        :type events: List[AttributionEvent]
+        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :type message_count_by_wx: Dict[Optional[str], int]
+        :param groups: 多群消息列表（用于未匹配回复人姓名兜底）
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序）
+        :rtype: Dict[str, Any]
+        """
+        wx_name_map: Dict[str, str] = {}
+        for _roomid, _room_name, msgs in groups:
+            for m in msgs:
+                if int(m.get("sender_type") or 0) != 2:
+                    continue
+                uid = str(m.get("from_user") or "")
+                name = str(m.get("from_user_name") or "").strip()
+                if uid and name and uid not in wx_name_map:
+                    wx_name_map[uid] = name
+
+        by_wx: Dict[str, Dict[str, Any]] = {}
+        for e in events:
+            if e.responder_type != 2 or e.reply_duration_seconds is None or not e.responder_wx_user_id:
+                continue
+            entry = by_wx.setdefault(e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None})
+            entry["replied_rooms"].add(e.roomid)
+            if not entry["staff_name"] and e.staff_name:
+                entry["staff_name"] = e.staff_name
+
+        items = [
+            {
+                "responder_wx_user_id": wx,
+                "staff_name": v["staff_name"] or wx_name_map.get(wx) or "-",
+                "replied_room_count": len(v["replied_rooms"]),
+                "message_count": message_count_by_wx.get(wx, 0),
+            }
+            for wx, v in by_wx.items()
+        ]
+        items.sort(key=lambda item: (-item["replied_room_count"], item["responder_wx_user_id"]))
+        return {"items": items}
 
     @staticmethod
     def _aggregate_unmatched(

@@ -37,6 +37,8 @@ vi.mock('@/api/modules/chat-analysis-report', () => ({
   getTimeoutConversations: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   exportTimeoutConversations: vi.fn().mockResolvedValue({ filename: 'x.xlsx', content_base64: '' }),
   getReportMarkdown: vi.fn(),
+  getGroupReplyStats: vi.fn().mockResolvedValue({ items: [] }),
+  pushReportShare: vi.fn().mockResolvedValue({ share_url: 'https://cos.example.com/report.html', reused: false }),
 }))
 
 import ChatAnalysisView from '@/views/chat-analysis/ChatAnalysisView.vue'
@@ -247,6 +249,51 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(liMatrix).toBeTruthy()
     const liCells = liMatrix!.findAll('td').map((td) => td.text())
     expect(liCells).toEqual(['李四', '1', '0', '0', '0', '1', '2'])
+    wrapper.unmount()
+  })
+
+  it('expanding groupReply loads stats and renders four columns', async () => {
+    vi.mocked(api.getGroupReplyStats).mockResolvedValueOnce({
+      items: [
+        { responder_wx_user_id: 'wx-a', staff_name: '张三', replied_room_count: 3, message_count: 42 },
+        { responder_wx_user_id: 'wx-b', staff_name: '-', replied_room_count: 1, message_count: 7 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    updateExpandedNames!(['overview', 'groupReply'])
+    await flushPromises()
+
+    expect(api.getGroupReplyStats).toHaveBeenCalledTimes(1)
+    expect(api.getGroupReplyStats).toHaveBeenCalledWith('2026-08-01', 'day')
+    const text = wrapper.text()
+    expect(text).toContain('员工群回复统计')
+    expect(text).toContain('企微id')
+    expect(text).toContain('员工名')
+    expect(text).toContain('回复量(群)')
+    expect(text).toContain('发送消息总数')
+    expect(text).toContain('wx-a')
+    expect(text).toContain('张三')
+    wrapper.unmount()
+  })
+
+  it('share push button pushes link, copies to clipboard and toasts success', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const { message } = await import('@/plugins/naive-ui')
+    const wrapper = mountView()
+    await flushPromises()
+
+    const btn = wrapper.findAll('div').find((d) => d.text() === '分享推送（企微）')
+    expect(btn).toBeTruthy()
+    await btn!.trigger('click')
+    await flushPromises()
+
+    expect(api.pushReportShare).toHaveBeenCalledTimes(1)
+    expect(api.pushReportShare).toHaveBeenCalledWith('2026-08-01', 'day')
+    expect(writeText).toHaveBeenCalledWith('https://cos.example.com/report.html')
+    expect(message.success).toHaveBeenCalledWith('分享链接已推送至企微，并复制到剪贴板')
     wrapper.unmount()
   })
 })

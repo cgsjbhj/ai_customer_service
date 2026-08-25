@@ -31,6 +31,7 @@ from app.agents.chat_analysis_report.schemas import (
     ServiceQualityIssue,
     ServiceQualityResult,
 )
+from app.repositories.binding_group import ResponderResolution
 from app.services.chat_analysis_report import (
     ChatAnalysisReportService,
     CST,
@@ -460,6 +461,49 @@ class TestStaffTimelinessCounts:
         ]
         assert ChatAnalysisReportService._compute_staff_message_counts(groups, 0, 1000) == {}
 
+    def test_compute_bound_staff_message_counts_only_bound_rooms_and_members(self) -> None:
+        """绑定群口径：仅统计员工在其绑定群内的消息；未绑定群与非绑定成员不计入。"""
+        groups: Groups = [
+            (
+                "room-bound",
+                "绑定群",
+                [
+                    {"msgid": "a", "sender_type": 2, "from_user": "wx_a", "msgtime": 100},
+                    {"msgid": "b", "sender_type": 2, "from_user": "wx_a", "msgtime": 150},
+                    {"msgid": "c", "sender_type": 2, "from_user": "wx_outsider", "msgtime": 120},
+                    {"msgid": "d", "sender_type": 2, "from_user": "wx_a", "msgtime": 300},  # 窗口外
+                ],
+            ),
+            (
+                "room-unbound",
+                "未绑定群",
+                [
+                    {"msgid": "e", "sender_type": 2, "from_user": "wx_a", "msgtime": 110},
+                ],
+            ),
+        ]
+        bindings_map = {
+            "room-bound": ResponderResolution(
+                responder_wx_user_ids={"wx_a", "wx_b"},
+                mode="shared",
+                responder_staff_ids={1, 2},
+            )
+        }
+        counts = ChatAnalysisReportService._compute_bound_staff_message_counts(groups, bindings_map, 100, 200)
+        assert counts == {"wx_a": 2}
+
+    def test_compute_bound_staff_message_counts_no_bindings(self) -> None:
+        """bindings_map 为空 / 群未命中解析结果时全部为零。"""
+        groups: Groups = [
+            (
+                "room-1",
+                "群一",
+                [{"msgid": "a", "sender_type": 2, "from_user": "wx_a", "msgtime": 100}],
+            )
+        ]
+        assert ChatAnalysisReportService._compute_bound_staff_message_counts(groups, None, 0, 1000) == {}
+        assert ChatAnalysisReportService._compute_bound_staff_message_counts(groups, {}, 0, 1000) == {}
+
 
 def test_slot_window_ms_evening_to_midnight() -> None:
     """晚间时段 eh=24 时等价于次日 00:00，不触发 datetime hour=24 异常。"""
@@ -853,3 +897,115 @@ def test_render_staff_reply_buckets_md_empty() -> None:
     service = ChatAnalysisReportService(AsyncMock())
     lines = service._render_staff_reply_buckets_md(report)
     assert lines == ["_暂无绑定员工回复数据（需先完成群绑定）_"]
+
+
+def _reply_event(wx: str, roomid: str, staff_name: Any = None, duration: Any = 30, responder_type: int = 2) -> Any:
+    """
+    构造归责事件轻量对象（_aggregate_group_reply_stats 用）。
+    :param wx: 回复人企微 userid
+    :type wx: str
+    :param roomid: 群 ID
+    :type roomid: str
+    :param staff_name: 员工姓名快照（未匹配为 None）
+    :type staff_name: Any
+    :param duration: 回复时长（秒；未回复为 None）
+    :type duration: Any
+    :param responder_type: 回复人类型 1=机器人/2=员工
+    :type responder_type: int
+    :return: 事件命名空间
+    :rtype: Any
+    """
+    return SimpleNamespace(
+        responder_type=responder_type,
+        reply_duration_seconds=duration,
+        responder_wx_user_id=wx,
+        roomid=roomid,
+        staff_name=staff_name,
+    )
+
+
+def _staff_message(wx: str, name: str, msgtime: int = 1000) -> Dict[str, Any]:
+    """
+    构造员工消息（sender_type=2）。
+    :param wx: 发送人企微 userid
+    :type wx: str
+    :param name: 发送人昵称
+    :type name: str
+    :param msgtime: 消息时间（毫秒）
+    :type msgtime: int
+    :return: 消息字典
+    :rtype: Dict[str, Any]
+    """
+    return {"sender_type": 2, "from_user": wx, "from_user_name": name, "msgtime": msgtime, "content": "x"}
+
+
+class TestAggregateGroupReplyStats:
+    """全群口径员工群回复统计（不区分绑定关系）。"""
+
+    def test_dedup_rooms_per_staff(self) -> None:
+        """
+        同一员工同群多次回复只计 1 个群，跨群累计。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1", staff_name="张三"),
+            _reply_event("wx-a", "room-2", staff_name="张三"),
+            _reply_event("wx-a", "room-2", staff_name="张三"),
+        ]
+        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {"wx-a": 9}, [])
+        assert result == {
+            "items": [
+                {"responder_wx_user_id": "wx-a", "staff_name": "张三", "replied_room_count": 2, "message_count": 9}
+            ]
+        }
+
+    def test_unbound_and_bot_events_handled(self) -> None:
+        """
+        未绑定群（无 staff_name）回复计入；机器人与未回复事件不计入。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-b", "room-9"),
+            _reply_event("wx-bot", "room-1", responder_type=1),
+            _reply_event("wx-c", "room-1", duration=None),
+        ]
+        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, [])
+        assert [i["responder_wx_user_id"] for i in result["items"]] == ["wx-b"]
+        assert result["items"][0]["replied_room_count"] == 1
+
+    def test_staff_without_reply_excluded(self) -> None:
+        """
+        只发过消息但无回复事件的员工不出现在结果中。
+        :return: None
+        :rtype: None
+        """
+        result = ChatAnalysisReportService._aggregate_group_reply_stats([], {"wx-d": 5}, [])
+        assert result == {"items": []}
+
+    def test_name_fallback_to_message_nickname(self) -> None:
+        """
+        未匹配员工（staff_name=None）用消息 from_user_name 兜底，再兜底 "-"。
+        :return: None
+        :rtype: None
+        """
+        events = [_reply_event("wx-e", "room-1"), _reply_event("wx-f", "room-1")]
+        groups: Groups = [("room-1", "群一", [_staff_message("wx-e", "李四")])]
+        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, groups)
+        name_by_wx = {i["responder_wx_user_id"]: i["staff_name"] for i in result["items"]}
+        assert name_by_wx == {"wx-e": "李四", "wx-f": "-"}
+
+    def test_sorted_by_replied_room_count_desc(self) -> None:
+        """
+        结果按回复量(群)降序，同量按企微id字典序。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-b", "room-1"),
+            _reply_event("wx-a", "room-1"),
+            _reply_event("wx-a", "room-2"),
+        ]
+        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, [])
+        assert [i["responder_wx_user_id"] for i in result["items"]] == ["wx-a", "wx-b"]

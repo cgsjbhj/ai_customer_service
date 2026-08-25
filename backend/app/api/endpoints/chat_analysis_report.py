@@ -21,10 +21,14 @@ from app.repositories.chat_analysis_report import (
 )
 from app.schemas.chat_analysis_report import (
     CustomerVolumeRequest,
+    GroupReplyStatsRequest,
+    GroupReplyStatsResponse,
     ModuleStatusRequest,
     ModuleStatusResponse,
     OverviewRequest,
     ReportDateRequest,
+    ReportShareRequest,
+    ReportShareResponse,
     StaffTimelinessRequest,
     StaffTimelinessResponse,
     TimeoutConversationExportRequest,
@@ -35,6 +39,7 @@ from app.schemas.chat_analysis_report import (
 )
 from app.schemas.common import ApiResponse, success
 from app.services.chat_analysis_export import export_timeout_conversations
+from app.services.chat_report_share_service import ChatReportShareService
 
 router = APIRouter(tags=["chat-analysis"])
 
@@ -202,6 +207,34 @@ async def get_product_issues(req: ReportDateRequest, db: AsyncSession = Depends(
         req.time_slot,
     )
     return success(data=report.product_issues_json or {})
+
+
+@router.post("/chat-analysis/group-reply-stats")
+async def get_group_reply_stats(
+    req: GroupReplyStatsRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[GroupReplyStatsResponse]:
+    """员工群回复统计（全群口径，不区分绑定关系）。报告未生成时返回空列表而非 404。"""
+    target = date.fromisoformat(req.report_date)
+    items = await ChatAnalysisReportRepository(db).get_group_reply_stats(target, req.time_slot)
+    return success(data=GroupReplyStatsResponse(items=items))
+
+
+@router.post("/chat-analysis/share")
+async def share_report(req: ReportShareRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[ReportShareResponse]:
+    """签发（或复用）报告分享链接；报告未生成/未成功返回业务错误。"""
+    share_url, reused = await ChatReportShareService(db).create_or_reuse(req.report_date, req.time_slot)
+    return success(data=ReportShareResponse(share_url=share_url, reused=reused))
+
+
+@router.post("/chat-analysis/share/push")
+async def push_report_share(
+    req: ReportShareRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[ReportShareResponse]:
+    """签发（或复用）分享链接并经企微推送；推送失败仍返回链接。"""
+    service = ChatReportShareService(db)
+    share_url, reused = await service.create_or_reuse(req.report_date, req.time_slot)
+    await service.send_share_push(req.report_date, req.time_slot, share_url)
+    return success(data=ReportShareResponse(share_url=share_url, reused=reused))
 
 
 @router.post("/chat-analysis/markdown")

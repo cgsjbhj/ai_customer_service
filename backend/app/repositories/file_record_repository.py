@@ -159,6 +159,29 @@ class FileRecordRepository(BaseRepository[FileRecord]):
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_expired_by_business_module(self, business_module: str, threshold: datetime) -> List[FileRecord]:
+        """
+        查询指定业务模块下创建时间早于阈值且仍有引用的活跃记录 (经 ActiveQuery 过滤 is_deleted)
+
+        供报告分享过期清理定时任务扫描到期 file_record 做递减 + 归零清理。
+        仅取 ref_count > 0 的记录, 避免对已归零记录重复递减触发 CHECK 约束。
+
+        :param business_module: 业务模块名 (如 chat-analysis-report)
+        :type business_module: str
+        :param threshold: 阈值时间, 早于该时刻创建的记录视为过期
+        :type threshold: datetime
+        :return: 过期且仍有引用的活跃记录列表
+        :rtype: List[FileRecord]
+        """
+        stmt = (
+            self.query.select()
+            .where(FileRecord.business_module == business_module)
+            .where(FileRecord.ref_count > 0)
+            .where(FileRecord.created_at < threshold)
+        )
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
     async def physical_delete(self, file_record_id: int) -> None:
         """
         按主键物理删除 (DELETE 行, 破例不走逻辑删除)

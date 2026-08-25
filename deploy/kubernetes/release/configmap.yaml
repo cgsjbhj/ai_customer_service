@@ -53,6 +53,8 @@ data:
   WEWORK_BOT_RECEIVERS: '["jinsong","wansilei"]'
   WEWORK_BOT_TAGS: '[24]'
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"
+  # 报告分享: 每日批处理后自动推送分享链接 (默认关)
+  REPORT_SHARE_AUTO_PUSH: "true"
 
   # ── COS (腾讯云对象存储) ──
   COS_REGION: "ap-guangzhou"

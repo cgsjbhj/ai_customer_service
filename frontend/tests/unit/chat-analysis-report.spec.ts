@@ -13,6 +13,40 @@ describe('chat analysis report API', () => {
     vi.clearAllMocks()
   })
 
+  it('requests group reply stats', async () => {
+    const response = { items: [{ responder_wx_user_id: 'wx-a', staff_name: '张三', replied_room_count: 3, message_count: 42 }] }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { getGroupReplyStats } = await import('@/api/modules/chat-analysis-report')
+    await expect(getGroupReplyStats('2026-08-01', 'day')).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/group-reply-stats', {
+      report_date: '2026-08-01',
+      time_slot: 'day',
+    })
+  })
+
+  it('requests report share link', async () => {
+    mockPost.mockResolvedValueOnce({ share_url: 'https://cos.example.com/x.html', reused: false })
+
+    const { shareReport } = await import('@/api/modules/chat-analysis-report')
+    await shareReport('2026-08-01', 'evening')
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/share', {
+      report_date: '2026-08-01',
+      time_slot: 'evening',
+    })
+  })
+
+  it('requests report share push', async () => {
+    mockPost.mockResolvedValueOnce({ share_url: 'https://cos.example.com/x.html', reused: true })
+
+    const { pushReportShare } = await import('@/api/modules/chat-analysis-report')
+    await pushReportShare('2026-08-01', 'day')
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/share/push', {
+      report_date: '2026-08-01',
+      time_slot: 'day',
+    })
+  })
+
   it('requests dual-track staff timeliness', async () => {
     const response = {
       exclusive: { coverage: {}, departments: [], unassigned_department_staffs: [] },

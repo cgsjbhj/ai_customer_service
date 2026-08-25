@@ -290,3 +290,29 @@ export function exportTimeoutConversations(requestData: {
 }): Promise<TimeoutConversationExportData> {
   return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
 }
+
+// ── 员工群回复统计（全群口径，不区分绑定关系） ──────────
+export interface GroupReplyStatsItem {
+  responder_wx_user_id: string
+  staff_name: string
+  replied_room_count: number
+  message_count: number
+}
+export interface GroupReplyStatsData {
+  items: GroupReplyStatsItem[]
+}
+export function getGroupReplyStats(report_date: string, time_slot: TimeSlot): Promise<GroupReplyStatsData> {
+  return request.post('/chat-analysis/group-reply-stats', { report_date, time_slot }) as unknown as Promise<GroupReplyStatsData>
+}
+
+// ── 报告分享（静态 HTML 链接 + 企微推送） ────────────────
+export interface ReportShareData {
+  share_url: string
+  reused: boolean
+}
+export function shareReport(report_date: string, time_slot: TimeSlot): Promise<ReportShareData> {
+  return request.post('/chat-analysis/share', { report_date, time_slot }) as unknown as Promise<ReportShareData>
+}
+export function pushReportShare(report_date: string, time_slot: TimeSlot): Promise<ReportShareData> {
+  return request.post('/chat-analysis/share/push', { report_date, time_slot }) as unknown as Promise<ReportShareData>
+}

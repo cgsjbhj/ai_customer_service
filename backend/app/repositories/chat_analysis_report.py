@@ -74,6 +74,22 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         )
         return list(result.scalars().all())
 
+    async def get_group_reply_stats(self, report_date: date, time_slot: str) -> List[Dict[str, Any]]:
+        """
+        读取员工群回复统计（全群口径，不区分绑定关系）。报告不存在或无数据返回空列表。
+
+        :param report_date: 报告日期
+        :type report_date: date
+        :param time_slot: 时段 day/evening/night
+        :type time_slot: str
+        :return: 统计项列表（responder_wx_user_id/staff_name/replied_room_count/message_count）
+        :rtype: List[Dict[str, Any]]
+        """
+        report = await self.get_by_date_and_slot(report_date, time_slot)
+        if report is None or not report.group_reply_stats_json:
+            return []
+        return list(report.group_reply_stats_json.get("items") or [])
+
     async def reclaim_stale_generating(self, before: datetime) -> int:
         """将长期生成中的报告标记为 stale。"""
         result = await self.db.execute(

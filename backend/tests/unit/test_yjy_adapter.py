@@ -39,8 +39,8 @@ class TestYJYLogin:
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
                 mock_resp.json.return_value = {
-                    "accessToken": "token-abc",
-                    "expireMinutes": 120,
+                    "code": "0",
+                    "data": {"accessToken": "token-abc", "expireMinutes": 120},
                 }
                 mock_resp.raise_for_status.return_value = None
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
@@ -78,8 +78,8 @@ class TestYJYLogin:
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
                 mock_resp.json.return_value = {
-                    "accessToken": "new-token",
-                    "expireMinutes": 120,
+                    "code": "0",
+                    "data": {"accessToken": "new-token", "expireMinutes": 120},
                 }
                 mock_resp.raise_for_status.return_value = None
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
@@ -105,7 +105,7 @@ class TestYJYSendMessage:
 
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
-                mock_resp.json.return_value = {"code": 0, "msg": "ok"}
+                mock_resp.json.return_value = {"code": "202", "msg": "ok"}
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
 
                 ok = await adapter.send_message("hello", "conv-1", False, "text")
@@ -125,7 +125,7 @@ class TestYJYSendMessage:
 
             with patch("httpx.AsyncClient") as mock_http:
                 mock_resp = MagicMock()
-                mock_resp.json.return_value = {"code": 0, "msg": "ok"}
+                mock_resp.json.return_value = {"code": "202", "msg": "ok"}
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(return_value=mock_resp)
 
                 ok = await adapter.send_message("", "conv-1", False, "image", pic="https://cos.example.com/img.png")
@@ -154,7 +154,7 @@ class TestYJYRetry:
                     "msg": "auth failed",
                 }
                 resp_ok = MagicMock()
-                resp_ok.json.return_value = {"code": 0, "msg": "ok"}
+                resp_ok.json.return_value = {"code": "202", "msg": "ok"}
                 mock_http.return_value.__aenter__.return_value.post = AsyncMock(side_effect=[resp_401, resp_ok])
 
                 ok = await adapter.send_message("hello", "conv-1", False, "text")

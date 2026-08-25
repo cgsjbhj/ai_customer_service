@@ -31,6 +31,10 @@ def setup_request_log_middleware(app: FastAPI) -> None:
         # 设置 URI 上下文，后续日志自动携带该字段
         set_request_uri(uri)
 
+        # /health 为 k8s 高频探活请求, 无诊断价值, 跳过请求开始/结束日志
+        if uri == "/health":
+            return await call_next(request)
+
         logger.info("请求开始: {} {}", method, uri)
         start = time.time()
 

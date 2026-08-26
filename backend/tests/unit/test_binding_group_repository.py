@@ -52,7 +52,9 @@ async def test_resolve_responders_mode_and_time_slot(db_session: AsyncSession) -
     assert "r_none" not in result
 
 
-async def test_resolve_responders_evening_slot_hits_all_group(db_session: AsyncSession) -> None:
+async def test_resolve_responders_evening_slot_hits_all_group(
+    db_session: AsyncSession,
+) -> None:
     """evening 报告命中 time_slot ∈ {evening, all}，不命中 day 组。"""
     s1 = Staff(wx_user_id="wx_e", name="E")
     db_session.add(s1)
@@ -66,7 +68,9 @@ async def test_resolve_responders_evening_slot_hits_all_group(db_session: AsyncS
     assert result["ra"].responder_wx_user_ids == {"wx_e"}
 
 
-async def test_ensure_owner_binding_creates_implicit_group(db_session: AsyncSession) -> None:
+async def test_ensure_owner_binding_creates_implicit_group(
+    db_session: AsyncSession,
+) -> None:
     """设置 owner → 生成隐式 exclusive/all 绑定组，配对口径可解析。"""
     s = Staff(wx_user_id="wx_owner", name="Owner")
     db_session.add(s)

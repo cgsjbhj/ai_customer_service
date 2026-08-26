@@ -12,7 +12,10 @@ from datetime import datetime, timedelta, timezone
 from app.core.config import settings
 from app.core.wecom_app_client import send_markdown_to_configured
 from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
-from app.services.chat_report_share_service import ChatReportShareService, build_aggregate_push_content
+from app.services.chat_report_share_service import (
+    ChatReportShareService,
+    build_aggregate_push_content,
+)
 from scheduler.registry import task
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
@@ -57,7 +60,11 @@ async def daily_chat_report_share_push(ctx: TaskContext) -> None:
             share_url, _ = await service.create_or_reuse(target.isoformat(), slot)
             items[slot] = share_url
         except Exception:
-            logger.exception("报告分享链接签发失败（跳过该时段）: date={} slot={}", target.isoformat(), slot)
+            logger.exception(
+                "报告分享链接签发失败（跳过该时段）: date={} slot={}",
+                target.isoformat(),
+                slot,
+            )
             await ctx.db.rollback()
 
     if not items:

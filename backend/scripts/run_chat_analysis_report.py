@@ -30,11 +30,26 @@ def parse_args() -> argparse.Namespace:
     :rtype: argparse.Namespace
     """
     parser = argparse.ArgumentParser(description="生成聊天分析报告（单日 --date 或区间 -st/-ed，含两端）")
-    parser.add_argument("--date", dest="report_date", default=None, help="ISO 日期，默认上海时区昨天（单日）")
     parser.add_argument(
-        "-st", "--st", dest="start_date", default=None, help="区间起始 ISO 日期（含），与 -ed 配合批量生成"
+        "--date",
+        dest="report_date",
+        default=None,
+        help="ISO 日期，默认上海时区昨天（单日）",
     )
-    parser.add_argument("-ed", "--ed", dest="end_date", default=None, help="区间结束 ISO 日期（含），缺省=st")
+    parser.add_argument(
+        "-st",
+        "--st",
+        dest="start_date",
+        default=None,
+        help="区间起始 ISO 日期（含），与 -ed 配合批量生成",
+    )
+    parser.add_argument(
+        "-ed",
+        "--ed",
+        dest="end_date",
+        default=None,
+        help="区间结束 ISO 日期（含），缺省=st",
+    )
     parser.add_argument(
         "--slot",
         dest="time_slot",

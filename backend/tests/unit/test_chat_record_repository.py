@@ -13,7 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_record import ChatRecordDay
 from app.models.collection_tracker import CollectionTracker
-from app.repositories.chat_record import ChatRecordRepository, CollectionTrackerRepository
+from app.repositories.chat_record import (
+    ChatRecordRepository,
+    CollectionTrackerRepository,
+)
 
 
 async def _add_day(
@@ -112,7 +115,12 @@ def _msg(msgid: str, msgtime: int) -> Dict[str, Any]:
     :return: 消息字典
     :rtype: Dict[str, Any]
     """
-    return {"msgid": msgid, "msgtime": msgtime, "msgtype": "text", "content": f"c-{msgid}"}
+    return {
+        "msgid": msgid,
+        "msgtime": msgtime,
+        "msgtype": "text",
+        "content": f"c-{msgid}",
+    }
 
 
 # ── upsert 合并 ──────────────────────────────────────
@@ -208,13 +216,20 @@ async def test_upsert_merges_out_of_order_by_msgtime(db_session: AsyncSession) -
     # 新：凌晨段（msgtime 小，本应在白天段之前）
     record, _ = await repo.upsert(date(2026, 8, 12), "wr_a", None, [_msg("dawn1", 100), _msg("dawn2", 200)])
 
-    assert [m["msgid"] for m in record.messages_json] == ["dawn1", "dawn2", "day1", "day2"]
+    assert [m["msgid"] for m in record.messages_json] == [
+        "dawn1",
+        "dawn2",
+        "day1",
+        "day2",
+    ]
 
 
 # ── mark_collected 增量累计 ───────────────────────────
 
 
-async def test_mark_collected_creates_with_default_success(db_session: AsyncSession) -> None:
+async def test_mark_collected_creates_with_default_success(
+    db_session: AsyncSession,
+) -> None:
     """
     新建 tracker 默认 status=success，message_count 与 last_seq 直赋。
     :param db_session: 测试数据库会话
@@ -232,7 +247,9 @@ async def test_mark_collected_creates_with_default_success(db_session: AsyncSess
     assert record.last_seq == 1500
 
 
-async def test_mark_collected_accumulates_count_and_max_seq(db_session: AsyncSession) -> None:
+async def test_mark_collected_accumulates_count_and_max_seq(
+    db_session: AsyncSession,
+) -> None:
     """
     已存在记录：message_count 累加、last_seq 取 max、status 更新为入参。
     :param db_session: 测试数据库会话
@@ -241,10 +258,20 @@ async def test_mark_collected_accumulates_count_and_max_seq(db_session: AsyncSes
     :rtype: None
     """
     repo = CollectionTrackerRepository(db_session)
-    await repo.mark_collected(date(2026, 8, 12), count=30, last_seq=1500, status=CollectionTracker.STATUS_PARTIAL)
+    await repo.mark_collected(
+        date(2026, 8, 12),
+        count=30,
+        last_seq=1500,
+        status=CollectionTracker.STATUS_PARTIAL,
+    )
 
     # 次日重采：count 累加、seq 取 max、status 翻转 success
-    await repo.mark_collected(date(2026, 8, 12), count=80, last_seq=2000, status=CollectionTracker.STATUS_SUCCESS)
+    await repo.mark_collected(
+        date(2026, 8, 12),
+        count=80,
+        last_seq=2000,
+        status=CollectionTracker.STATUS_SUCCESS,
+    )
     record = await repo.get_by_date(date(2026, 8, 12))
 
     assert record.status == CollectionTracker.STATUS_SUCCESS
@@ -252,7 +279,9 @@ async def test_mark_collected_accumulates_count_and_max_seq(db_session: AsyncSes
     assert record.last_seq == 2000  # max(1500, 2000)
 
 
-async def test_mark_collected_seq_takes_max_when_new_lower(db_session: AsyncSession) -> None:
+async def test_mark_collected_seq_takes_max_when_new_lower(
+    db_session: AsyncSession,
+) -> None:
     """
     新批次 last_seq 比已有小（seq 回退场景）：取较大值不回退。
     :param db_session: 测试数据库会话

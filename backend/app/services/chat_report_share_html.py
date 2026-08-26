@@ -66,7 +66,11 @@ _SERVICE_CATS: Dict[str, str] = {
     "slow_handling": "处理慢",
 }
 # 产品问题严重度配色（与前端 severityType 对齐）
-_SEVERITY_KINDS: Dict[str, str] = {"low": "success", "medium": "warning", "high": "error"}
+_SEVERITY_KINDS: Dict[str, str] = {
+    "low": "success",
+    "medium": "warning",
+    "high": "error",
+}
 # 指标说明（P50/P90，页面为 hover 提示，静态页以 title 属性承载）
 _P50_TIP = "P50（中位数）：50% 的会话等待时间不超过该值，反映典型等待水平"
 _P90_TIP = "P90：90% 的会话等待时间不超过该值，反映最差 10% 客户的长尾等待体验"
@@ -323,18 +327,21 @@ def _sub_title(text: str) -> str:
     return f'<div class="sub-title">{_esc(text)}</div>'
 
 
-def _section(title: str, body_html: str) -> str:
+def _section(title: str, body_html: str, closed: bool = False) -> str:
     """
-    渲染可折叠区块外壳（对应 n-collapse-item，默认展开，点击头部折叠）。
+    渲染可折叠区块外壳（对应 n-collapse-item，closed=True 时默认折叠，点击头部展开/折叠）。
     :param title: 区块标题（内部转义）
     :type title: str
     :param body_html: 区块内容 HTML
     :type body_html: str
+    :param closed: 是否默认折叠
+    :type closed: bool
     :return: 区块 HTML
     :rtype: str
     """
+    sec_cls = "sec closed" if closed else "sec"
     return (
-        '<section class="sec">'
+        f'<section class="{sec_cls}">'
         '<div class="sec-head"><span class="sec-arrow"></span>'
         f'<span class="sec-title">{_esc(title)}</span></div>'
         f'<div class="sec-body">{body_html}</div>'
@@ -463,7 +470,16 @@ _EXCLUSIVE_HEADERS = [
     "超时率",
     "漏接",
 ]
-_SHARED_HEADERS = ["首响员工", "回复量(群)", "首响次数", "发送消息量", "平均等待", "P90", "超时数", "超时率"]
+_SHARED_HEADERS = [
+    "首响员工",
+    "回复量(群)",
+    "首响次数",
+    "发送消息量",
+    "平均等待",
+    "P90",
+    "超时数",
+    "超时率",
+]
 
 
 def _section_staff(data: Dict[str, Any]) -> str:
@@ -513,8 +529,16 @@ def _section_staff(data: Dict[str, Any]) -> str:
         _stat_grid(
             "cols-4",
             [
-                _stat("团队首响P50", _fmt_duration(team.get("first_response_p50_seconds")), tip=_P50_TIP),
-                _stat("团队首响P90", _fmt_duration(team.get("first_response_p90_seconds")), tip=_P90_TIP),
+                _stat(
+                    "团队首响P50",
+                    _fmt_duration(team.get("first_response_p50_seconds")),
+                    tip=_P50_TIP,
+                ),
+                _stat(
+                    "团队首响P90",
+                    _fmt_duration(team.get("first_response_p90_seconds")),
+                    tip=_P90_TIP,
+                ),
                 _stat("协同漏接数", team.get("team_miss_count", 0)),
                 _stat("协同漏接率", _fmt_rate(team.get("team_miss_rate"))),
             ],
@@ -563,7 +587,12 @@ def _section_staff(data: Dict[str, Any]) -> str:
         )
     if matrix_rows:
         parts.append(_track_title("绑定员工回复时间细分（独占组）"))
-        parts.append(_table(["部门", "员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"], matrix_rows))
+        parts.append(
+            _table(
+                ["部门", "员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"],
+                matrix_rows,
+            )
+        )
 
     shared_matrix_rows: List[List[str]] = []
     for s in contrib:
@@ -577,7 +606,12 @@ def _section_staff(data: Dict[str, Any]) -> str:
         )
     if shared_matrix_rows:
         parts.append(_track_title("绑定员工回复时间细分（共享组 · 首响归属）"))
-        parts.append(_table(["员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"], shared_matrix_rows))
+        parts.append(
+            _table(
+                ["员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"],
+                shared_matrix_rows,
+            )
+        )
 
     unmatched = data.get("unmatched_responders") or []
     if unmatched:
@@ -674,7 +708,10 @@ def _section_demand(data: Dict[str, Any]) -> str:
     if demands:
         demand_rows = []
         for d in demands:
-            cat = _DEMAND_CATS.get(d.get("category") or "", {"label": d.get("category") or "-", "kind": "default"})
+            cat = _DEMAND_CATS.get(
+                d.get("category") or "",
+                {"label": d.get("category") or "-", "kind": "default"},
+            )
             demand_rows.append(
                 [
                     _tag(cat["label"], cat["kind"]),
@@ -764,7 +801,11 @@ def _section_volume(items: List[Dict[str, Any]]) -> str:
     :rtype: str
     """
     rows = [
-        [_esc(idx), _esc(i.get("customer_name") or i.get("customer_wx_user_id")), _esc(i.get("turn_count", 0))]
+        [
+            _esc(idx),
+            _esc(i.get("customer_name") or i.get("customer_wx_user_id")),
+            _esc(i.get("turn_count", 0)),
+        ]
         for idx, i in enumerate(items, 1)
     ]
     return _table(["排名", "客户", "咨询回合数"], rows)
@@ -788,6 +829,7 @@ def render_share_html(context: Dict[str, Any]) -> str:
     """
     把分享上下文渲染为完整自包含 HTML 页面（与前端报告页面观感一致，免登录可直开）。
     空模块（None）整块省略；全部为空时渲染空态提示。
+    折叠策略：默认仅展开第一个区块，其余区块折叠（点击区块头可展开）。
     :param context: {"report_date": str, "slot_label": str, "modules": {模块键: 数据或 None}}
     :type context: Dict[str, Any]
     :return: 完整 HTML 文档字符串
@@ -804,7 +846,7 @@ def render_share_html(context: Dict[str, Any]) -> str:
             continue
         body = renderer(data)
         if body:
-            sections.append(_section(title, body))
+            sections.append(_section(title, body, closed=bool(sections)))
 
     body_html = (
         f'<div class="page-head"><div class="page-title">聊天分析报告</div>'

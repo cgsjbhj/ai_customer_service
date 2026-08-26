@@ -67,7 +67,11 @@ class TestRegisterTasksPurgesRemovedIds:
         fake_redis = MagicMock()
         monkeypatch.setattr(scheduler_module.sync_redis, "from_url", lambda url: fake_redis)
         fake_scheduler = MagicMock()
-        monkeypatch.setattr(scheduler_module, "all_tasks", lambda: [self._spec("daily_chat_analysis_report")])
+        monkeypatch.setattr(
+            scheduler_module,
+            "all_tasks",
+            lambda: [self._spec("daily_chat_analysis_report")],
+        )
 
         scheduler_module.register_tasks(fake_scheduler, redis_url="redis://fake:6379/1")
 

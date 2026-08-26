@@ -53,7 +53,8 @@ data:
 
   # ── 报告分享 ──
   # 分享页渲染接口对外基础 URL (推送链接 = {此值}/share/report/{token})
-  REPORT_SHARE_PAGE_BASE_URL: "https://gmcs.guanmai.cn"
+  # 注意: 必须带 /api 前缀 — nginx 仅将 /api/ 反代到后端并剥离该前缀, 否则会落入 SPA 首页
+  REPORT_SHARE_PAGE_BASE_URL: "https://gmcs.guanmai.cn/api"
   # 每日 08:30 自动推送分享链接开关
   REPORT_SHARE_AUTO_PUSH: "true"
 

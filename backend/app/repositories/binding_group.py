@@ -68,7 +68,10 @@ class BindingGroupRepository(BaseRepository[BindingGroup]):
         grp_rows = (
             await self.db.execute(
                 select(BindingGroup.id, BindingGroup.mode, BindingGroupRoom.roomid)
-                .join(BindingGroupRoom, BindingGroupRoom.binding_group_id == BindingGroup.id)
+                .join(
+                    BindingGroupRoom,
+                    BindingGroupRoom.binding_group_id == BindingGroup.id,
+                )
                 .where(
                     BindingGroup.is_active.is_(True),
                     BindingGroup.is_deleted == 0,
@@ -206,7 +209,12 @@ class BindingGroupRepository(BaseRepository[BindingGroup]):
             cands = sorted(by_name.get(name, []), key=lambda g: (g.is_deleted, g.id))
             group = cands[0] if cands else None
             if group is None:
-                group = BindingGroup(name=name, time_slot=TIME_SLOT_ALL, mode=MODE_EXCLUSIVE, is_active=True)
+                group = BindingGroup(
+                    name=name,
+                    time_slot=TIME_SLOT_ALL,
+                    mode=MODE_EXCLUSIVE,
+                    is_active=True,
+                )
                 self.db.add(group)
                 by_name.setdefault(name, []).append(group)
             else:

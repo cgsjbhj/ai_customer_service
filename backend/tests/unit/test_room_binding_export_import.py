@@ -27,7 +27,13 @@ async def test_export_and_import_roundtrip(db_session: AsyncSession) -> None:
     await db_session.flush()
     db_session.add_all(
         [
-            Room(roomid="r1", room_name="群一", owner_staff_id=s1.id, owner_wx_user_id="wx_a", owner_name="张三"),
+            Room(
+                roomid="r1",
+                room_name="群一",
+                owner_staff_id=s1.id,
+                owner_wx_user_id="wx_a",
+                owner_name="张三",
+            ),
             Room(roomid="r2", room_name="群二"),
             Room(roomid="r3"),
         ]

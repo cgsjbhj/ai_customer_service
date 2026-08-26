@@ -54,7 +54,9 @@ async def sync_rooms(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
 
 
 @router.post("/rooms/export")
-async def export_rooms_endpoint(db: AsyncSession = Depends(get_db)) -> ApiResponse[RoomExportResponse]:
+async def export_rooms_endpoint(
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[RoomExportResponse]:
     """导出全部有效群及负责人为 xlsx（base64 走统一响应）。"""
     filename, content_base64 = await room_service.export_rooms(db)
     return success(data=RoomExportResponse(filename=filename, content_base64=content_base64))

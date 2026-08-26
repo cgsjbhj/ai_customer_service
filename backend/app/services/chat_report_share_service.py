@@ -260,7 +260,12 @@ class ChatReportShareService:
                 await cleanup_if_zero(self.db, file_record_id)
             logger.info("报告分享已失效: {} {} token={}", report_date, time_slot, token[:8])
         except Exception as exc:  # noqa: BLE001 — 失效失败不阻断报告生成
-            logger.warning("报告分享失效失败（忽略，由过期清理任务兜底）: {} {} err={}", report_date, time_slot, exc)
+            logger.warning(
+                "报告分享失效失败（忽略，由过期清理任务兜底）: {} {} err={}",
+                report_date,
+                time_slot,
+                exc,
+            )
 
     async def send_share_push(self, report_date: str, time_slot: str, share_url: str) -> None:
         """
@@ -285,7 +290,12 @@ class ChatReportShareService:
         )
         result = await send_markdown_to_configured(content)
         if not result.ok:
-            logger.warning("报告分享链接推送失败（链接已签发）: {} {} errmsg={}", report_date, time_slot, result.errmsg)
+            logger.warning(
+                "报告分享链接推送失败（链接已签发）: {} {} errmsg={}",
+                report_date,
+                time_slot,
+                result.errmsg,
+            )
 
     async def push(self, report_date: str, time_slot: str) -> str:
         """

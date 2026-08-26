@@ -75,9 +75,18 @@ class TestWebhookMentionStrip:
         mock_client.get.return_value = None
 
         with (
-            patch("app.services.webhook_service.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.RedisStreamProducer.publish_json", new=AsyncMock()) as mock_publish,
+            patch(
+                "app.services.webhook_service.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.RedisStreamProducer.publish_json",
+                new=AsyncMock(),
+            ) as mock_publish,
         ):
             resp = await db_client.post(
                 "/conversations/messages/send",
@@ -101,9 +110,18 @@ class TestWebhookMentionStrip:
         mock_client.get.return_value = None
 
         with (
-            patch("app.services.webhook_service.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.RedisStreamProducer.publish_json", new=AsyncMock()) as mock_publish,
+            patch(
+                "app.services.webhook_service.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.RedisStreamProducer.publish_json",
+                new=AsyncMock(),
+            ) as mock_publish,
         ):
             resp = await db_client.post(
                 "/conversations/messages/send",
@@ -124,9 +142,18 @@ class TestWebhookMentionStrip:
         mock_client.get.return_value = None
 
         with (
-            patch("app.services.webhook_service.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.RedisStreamProducer.publish_json", new=AsyncMock()) as mock_publish,
+            patch(
+                "app.services.webhook_service.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.RedisStreamProducer.publish_json",
+                new=AsyncMock(),
+            ) as mock_publish,
         ):
             resp = await db_client.post(
                 "/conversations/messages/send",
@@ -149,9 +176,18 @@ class TestWebhookMentionStrip:
         mock_client.get.return_value = None
 
         with (
-            patch("app.services.webhook_service.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.get_redis_client", return_value=mock_client),
-            patch("app.services.webhook_pipeline.RedisStreamProducer.publish_json", new=AsyncMock()) as mock_publish,
+            patch(
+                "app.services.webhook_service.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.get_redis_client",
+                return_value=mock_client,
+            ),
+            patch(
+                "app.services.webhook_pipeline.RedisStreamProducer.publish_json",
+                new=AsyncMock(),
+            ) as mock_publish,
         ):
             resp = await db_client.post(
                 "/conversations/messages/send",

@@ -71,7 +71,9 @@ class ChatAnalysisReport(Base):
         JSON, nullable=True, comment="员工时效分布（按部门分组）"
     )
     group_reply_stats_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, comment="员工群回复统计（全群口径：回复量(群)/发送消息总数）"
+        JSON,
+        nullable=True,
+        comment="员工群回复统计（全群口径：回复量(群)/发送消息总数）",
     )
     customer_volume_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="客户咨询量 TOP N"

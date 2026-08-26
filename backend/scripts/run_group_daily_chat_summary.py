@@ -17,7 +17,9 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.core.database import AsyncSessionLocal  # noqa: E402
-from app.services.group_daily_chat_summary import GroupDailyChatSummaryService  # noqa: E402
+from app.services.group_daily_chat_summary import (
+    GroupDailyChatSummaryService,
+)  # noqa: E402
 
 CST = timezone(timedelta(hours=8))
 
@@ -30,11 +32,26 @@ def parse_args() -> argparse.Namespace:
     :rtype: argparse.Namespace
     """
     parser = argparse.ArgumentParser(description="生成群日聊天运营摘要（单日 --date 或区间 -st/-ed，含两端）")
-    parser.add_argument("--date", dest="collect_date", default=None, help="ISO 日期，默认上海时区昨天（单日）")
     parser.add_argument(
-        "-st", "--st", dest="start_date", default=None, help="区间起始 ISO 日期（含），与 -ed 配合批量生成"
+        "--date",
+        dest="collect_date",
+        default=None,
+        help="ISO 日期，默认上海时区昨天（单日）",
     )
-    parser.add_argument("-ed", "--ed", dest="end_date", default=None, help="区间结束 ISO 日期（含），缺省=st")
+    parser.add_argument(
+        "-st",
+        "--st",
+        dest="start_date",
+        default=None,
+        help="区间起始 ISO 日期（含），与 -ed 配合批量生成",
+    )
+    parser.add_argument(
+        "-ed",
+        "--ed",
+        dest="end_date",
+        default=None,
+        help="区间结束 ISO 日期（含），缺省=st",
+    )
     parser.add_argument("--roomid", default=None, help="可选单群 ID")
     return parser.parse_args()
 

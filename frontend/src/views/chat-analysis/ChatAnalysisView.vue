@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { h, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NButton,
@@ -37,30 +37,28 @@ import {
   getBehavior,
   getCustomerVolume,
   getDemand,
+  getGroupReplyStats,
   getModuleStatus,
   getOverview,
   getProductIssues,
   getReportMarkdown,
-  getRisk,
-  getSegmentation,
-  getSentiment,
   getServiceQuality,
   getStaffTimeliness,
   getTimeoutConversations,
   listReportDateSlots,
+  pushReportShare,
   SLOT_OPTIONS,
 } from '@/api/modules/chat-analysis-report'
 import type {
   BehaviorData,
   CustomerVolumeData,
   DemandData,
+  GroupReplyStatsItem,
   ModuleStatusData,
   OverviewKpi,
   ProductIssuesData,
+  ReplyTimeBuckets,
   ReportDateSlot,
-  RiskData,
-  SegmentationData,
-  SentimentData,
   ServiceQualityData,
   StaffTimelinessData,
   StaffTimelinessItem,
@@ -89,36 +87,32 @@ function rebuildOptions(): void {
 }
 
 // ── 模块按需加载 ──────────────────────────────────────
-type ModuleKey = 'overview' | 'behavior' | 'staff' | 'volume' | 'demand' | 'sentiment' | 'service' | 'product' | 'risk' | 'segmentation' | 'timeout'
-const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'volume', 'demand', 'sentiment', 'service', 'product', 'risk', 'segmentation', 'timeout']
-const statusKeyOf: Record<ModuleKey, keyof ModuleStatusData> = {
+type ModuleKey = 'overview' | 'behavior' | 'staff' | 'groupReply' | 'volume' | 'demand' | 'service' | 'product' | 'timeout'
+const MODULE_KEYS: ModuleKey[] = ['overview', 'behavior', 'staff', 'groupReply', 'volume', 'demand', 'service', 'product', 'timeout']
+// groupReply 无 module-status 信号（报告未生成时端点返回空列表），恒在展开时加载
+const statusKeyOf: Partial<Record<ModuleKey, keyof ModuleStatusData>> = {
   overview: 'overview',
   behavior: 'behavior',
   staff: 'staff_timeliness',
   volume: 'customer_volume',
   demand: 'demand',
-  sentiment: 'sentiment',
   service: 'service_quality',
   product: 'product_issues',
-  risk: 'risk',
-  segmentation: 'segmentation',
   timeout: 'timeout',
 }
-const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, sentiment: false, service: false, product: false, risk: false, segmentation: false, timeout: false })
-const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, volume: false, demand: false, sentiment: false, service: false, product: false, risk: false, segmentation: false, timeout: false })
+const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
+const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const expandedNames = ref<string[]>(['overview'])
 
 const moduleStatus = ref<ModuleStatusData | null>(null)
 const overview = ref<OverviewKpi | null>(null)
 const behavior = ref<BehaviorData | null>(null)
 const staffTimeliness = ref<StaffTimelinessData | null>(null)
+const groupReplyStats = ref<GroupReplyStatsItem[] | null>(null)
 const customerVolume = ref<CustomerVolumeData | null>(null)
 const demand = ref<DemandData | null>(null)
-const sentiment = ref<SentimentData | null>(null)
 const serviceQuality = ref<ServiceQualityData | null>(null)
 const productIssues = ref<ProductIssuesData | null>(null)
-const risk = ref<RiskData | null>(null)
-const segmentation = ref<SegmentationData | null>(null)
 
 // ── 超时分页 ──────────────────────────────────────────
 const timeoutItems = ref<TimeoutConversationItem[]>([])
@@ -127,14 +121,6 @@ const timeoutPagination = reactive({
 })
 
 // ── 标签/类别映射 ──────────────────────────────────────
-const tagLabels: Record<string, string> = {
-  novice: '小白用户', veteran: '资深老客', picky: '挑剔型',
-  fan: '忠实粉丝', bargain_hunter: '薅羊毛', regular: '普通客户',
-}
-const tagType: Record<string, 'info' | 'success' | 'warning' | 'error' | 'default'> = {
-  novice: 'info', veteran: 'success', picky: 'warning',
-  fan: 'success', bargain_hunter: 'warning', regular: 'default',
-}
 const slotLabels: Record<string, string> = {
   morning: '上午(6-12)', afternoon: '下午(12-18)', evening: '晚间(18-24)', night: '夜间(0-6)',
 }
@@ -153,10 +139,6 @@ const productKindLabels: Record<string, string> = {
 const serviceCatLabels: Record<string, string> = {
   unresolved: '未解决', repeat_question: '重复追问', vague_answer: '回答含糊',
   shirk: '推诿', knowledge_gap: '知识盲区', slow_handling: '处理慢',
-}
-const riskKindLabels: Record<string, string> = {
-  advertisement: '广告引流', public_opinion: '舆情',
-  group_complaint: '群体投诉', violation: '违规', competitor: '竞品',
 }
 const severityType: Record<string, 'success' | 'warning' | 'error'> = {
   low: 'success', medium: 'warning', high: 'error',
@@ -195,6 +177,32 @@ function formatRate(rate: number | undefined): string {
   return `${Math.round(rate * 100)}%`
 }
 
+// 一览图 KPI 回复时长分桶分布（总回合口径，与后端 BUCKET_ORDER 对齐）
+interface BucketRow { label: string; count: number; percent: string }
+const OVERVIEW_BUCKET_DEFS: Array<{ key: keyof NonNullable<OverviewKpi['buckets']>; label: string }> = [
+  { key: 'under_1', label: '<1分钟' },
+  { key: '1_5', label: '1-5分钟' },
+  { key: '5_15', label: '5-15分钟' },
+  { key: '15_30', label: '15-30分钟' },
+  { key: 'over_30', label: '>30分钟' },
+  { key: 'unanswered', label: '未回复' },
+]
+const overviewBuckets = computed<BucketRow[]>(() => {
+  const buckets = overview.value?.buckets
+  if (!buckets) return []
+  const total = OVERVIEW_BUCKET_DEFS.reduce((sum, d) => sum + (buckets[d.key] ?? 0), 0) || 1
+  return OVERVIEW_BUCKET_DEFS.map((d) => ({
+    label: d.label,
+    count: buckets[d.key] ?? 0,
+    percent: `${Math.round(((buckets[d.key] ?? 0) / total) * 1000) / 10}%`,
+  }))
+})
+const bucketColumns: DataTableColumns<BucketRow> = [
+  { title: '分桶', key: 'label', width: 120 },
+  { title: '次数', key: 'count', width: 100 },
+  { title: '占比', key: 'percent', width: 100 },
+]
+
 // ── 表格列 ────────────────────────────────────────────
 const exclusiveColumns: DataTableColumns<StaffTimelinessItem> = [
   { title: '员工 / 回复人', key: 'staff_name', width: 150, render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-' },
@@ -217,11 +225,89 @@ const sharedContribColumns: DataTableColumns<SharedIndividualContrib> = [
   { title: '超时数', key: 'timeout_count', width: 80, render: (r) => String(r.timeout_count ?? 0) },
   { title: '超时率', key: 'timeout_rate', width: 80, render: (r) => formatRate(r.timeout_rate) },
 ]
+
+// ── 员工回复时间分桶矩阵（行=员工姓名，列=回复时间段，值=次数）────────
+const REPLY_BUCKET_COLS: Array<{ key: keyof ReplyTimeBuckets; label: string }> = [
+  { key: 'under_5', label: '0-5分' },
+  { key: '5_10', label: '5-10分' },
+  { key: '10_15', label: '10-15分' },
+  { key: '15_30', label: '15-30分' },
+  { key: 'over_30', label: '30分+' },
+]
+const REPLY_BUCKET_TIP = '该员工本时段已回复回合按等待时长细分：0-5 / 5-10 / 10-15 / 15-30 / 30 分钟以上，值为次数'
+interface StaffBucketMatrixRow {
+  rowKey: string
+  department: string
+  staff: string
+  buckets: Partial<ReplyTimeBuckets>
+  total: number
+}
+function bucketTotal(buckets: Partial<ReplyTimeBuckets> | undefined): number {
+  return REPLY_BUCKET_COLS.reduce((sum, b) => sum + (buckets?.[b.key] ?? 0), 0)
+}
+const exclusiveBucketMatrixColumns: DataTableColumns<StaffBucketMatrixRow> = [
+  { title: '部门', key: 'department', width: 120, ellipsis: { tooltip: true } },
+  { title: '员工', key: 'staff', width: 140 },
+  ...REPLY_BUCKET_COLS.map((b) => ({
+    title: renderMetricHeader(b.label, REPLY_BUCKET_TIP),
+    key: b.key,
+    width: 90,
+    render: (r: StaffBucketMatrixRow) => String(r.buckets[b.key] ?? 0),
+  })),
+  { title: '合计', key: 'total', width: 80, render: (r) => String(r.total) },
+]
+const sharedBucketMatrixColumns: DataTableColumns<StaffBucketMatrixRow> = [
+  { title: '员工', key: 'staff', width: 140 },
+  ...REPLY_BUCKET_COLS.map((b) => ({
+    title: renderMetricHeader(b.label, REPLY_BUCKET_TIP),
+    key: b.key,
+    width: 90,
+    render: (r: StaffBucketMatrixRow) => String(r.buckets[b.key] ?? 0),
+  })),
+  { title: '合计', key: 'total', width: 80, render: (r) => String(r.total) },
+]
+function toMatrixRow(
+  rowKey: string,
+  department: string,
+  staff: { staff_id: number | null; staff_name: string | null; responder_wx_user_id?: string | null; reply_time_buckets?: Partial<ReplyTimeBuckets> },
+): StaffBucketMatrixRow {
+  return {
+    rowKey,
+    department,
+    staff: staff.staff_name ?? staff.responder_wx_user_id ?? '-',
+    buckets: staff.reply_time_buckets ?? {},
+    total: bucketTotal(staff.reply_time_buckets),
+  }
+}
+const exclusiveBucketRows = computed<StaffBucketMatrixRow[]>(() => {
+  const exclusive = staffTimeliness.value?.exclusive
+  if (!exclusive) return []
+  const rows: StaffBucketMatrixRow[] = []
+  for (const dept of exclusive.departments) {
+    for (const s of dept.staffs) rows.push(toMatrixRow(`d${dept.department_id}-s${s.staff_id}`, dept.department_name || '未命名部门', s))
+  }
+  for (const s of exclusive.unassigned_department_staffs) {
+    rows.push(toMatrixRow(`u-s${s.staff_id}`, '未分配部门', s))
+  }
+  return rows
+})
+const sharedBucketRows = computed<StaffBucketMatrixRow[]>(() => {
+  const shared = staffTimeliness.value?.shared
+  if (!shared) return []
+  return shared.individual_contrib.map((s) => toMatrixRow(`s-s${s.staff_id}`, '', s))
+})
 const unmatchedColumns: DataTableColumns<UnmatchedResponder> = [
   { title: '回复人企微ID', key: 'responder_wx_user_id', width: 180 },
   { title: '回复量(群)', key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '回合数', key: 'reply_count', width: 90, render: (r) => String(r.reply_count ?? 0) },
   { title: '发送消息量', key: 'message_count', width: 100, render: (r) => String(r.message_count ?? 0) },
+]
+// 员工群回复统计（全群口径，不区分绑定关系）
+const groupReplyColumns: DataTableColumns<GroupReplyStatsItem> = [
+  { title: '企微id', key: 'responder_wx_user_id', width: 200 },
+  { title: '员工名', key: 'staff_name', width: 140, render: (r) => r.staff_name || '-' },
+  { title: '回复量(群)', key: 'replied_room_count', width: 110, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: '发送消息总数', key: 'message_count', width: 120, render: (r) => String(r.message_count ?? 0) },
 ]
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
   { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
@@ -256,6 +342,12 @@ async function loadStaff(): Promise<void> {
   try { staffTimeliness.value = await getStaffTimeliness(selectedDate.value, selectedSlot.value) }
   finally { loading.staff = false }
 }
+async function loadGroupReply(): Promise<void> {
+  if (!selectedDate.value) return
+  loading.groupReply = true
+  try { groupReplyStats.value = (await getGroupReplyStats(selectedDate.value, selectedSlot.value)).items }
+  finally { loading.groupReply = false }
+}
 async function loadVolume(): Promise<void> {
   if (!selectedDate.value) return
   loading.volume = true
@@ -268,12 +360,6 @@ async function loadDemand(): Promise<void> {
   try { demand.value = await getDemand(selectedDate.value, selectedSlot.value) }
   finally { loading.demand = false }
 }
-async function loadSentiment(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.sentiment = true
-  try { sentiment.value = await getSentiment(selectedDate.value, selectedSlot.value) }
-  finally { loading.sentiment = false }
-}
 async function loadService(): Promise<void> {
   if (!selectedDate.value) return
   loading.service = true
@@ -285,18 +371,6 @@ async function loadProduct(): Promise<void> {
   loading.product = true
   try { productIssues.value = await getProductIssues(selectedDate.value, selectedSlot.value) }
   finally { loading.product = false }
-}
-async function loadRisk(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.risk = true
-  try { risk.value = await getRisk(selectedDate.value, selectedSlot.value) }
-  finally { loading.risk = false }
-}
-async function loadSegmentation(): Promise<void> {
-  if (!selectedDate.value) return
-  loading.segmentation = true
-  try { segmentation.value = await getSegmentation(selectedDate.value, selectedSlot.value) }
-  finally { loading.segmentation = false }
 }
 async function loadTimeout(): Promise<void> {
   if (!selectedDate.value) return
@@ -312,9 +386,9 @@ async function loadTimeout(): Promise<void> {
   finally { loading.timeout = false }
 }
 const loaders: Record<ModuleKey, () => Promise<void>> = {
-  overview: loadOverview, behavior: loadBehavior, staff: loadStaff, volume: loadVolume,
-  demand: loadDemand, sentiment: loadSentiment, service: loadService, product: loadProduct,
-  risk: loadRisk, segmentation: loadSegmentation, timeout: loadTimeout,
+  overview: loadOverview, behavior: loadBehavior, staff: loadStaff, groupReply: loadGroupReply, volume: loadVolume,
+  demand: loadDemand, service: loadService, product: loadProduct,
+  timeout: loadTimeout,
 }
 
 // 模块加载统一入口：失败时回退 loaded 标记（折叠后重新展开即可重试）并提示用户
@@ -330,8 +404,9 @@ async function runModule(key: ModuleKey): Promise<void> {
 
 function ensureLoaded(key: ModuleKey): void {
   if (loaded[key]) return
-  // 无数据模块直接标记已加载（展示空态），不发请求
-  if (moduleStatus.value && !moduleStatus.value[statusKeyOf[key]]) { loaded[key] = true; return }
+  // 无数据模块直接标记已加载（展示空态），不发请求；无状态信号的模块（groupReply）恒加载
+  const statusKey = statusKeyOf[key]
+  if (statusKey && moduleStatus.value && !moduleStatus.value[statusKey]) { loaded[key] = true; return }
   void runModule(key)
 }
 
@@ -343,9 +418,8 @@ function onExpand(names: Array<string | number>): void {
 function resetModules(): void {
   for (const k of MODULE_KEYS) { loaded[k] = false; loading[k] = false }
   moduleStatus.value = null
-  overview.value = null; behavior.value = null; staffTimeliness.value = null; customerVolume.value = null
-  demand.value = null; sentiment.value = null; serviceQuality.value = null; productIssues.value = null
-  risk.value = null; segmentation.value = null
+  overview.value = null; behavior.value = null; staffTimeliness.value = null; groupReplyStats.value = null; customerVolume.value = null
+  demand.value = null; serviceQuality.value = null; productIssues.value = null
   timeoutItems.value = []; timeoutPagination.page = 1; timeoutPagination.itemCount = 0
   expandedNames.value = ['overview']
 }
@@ -432,6 +506,22 @@ onMounted(() => {
     if (!selectedDate.value && availableSlots.value.length === 0) message.info('暂无已生成的报告')
   })
 })
+
+// ── 分享推送 ──────────────────────────────────────────
+const sharing = ref(false)
+async function onSharePush(): Promise<void> {
+  if (!selectedDate.value) return
+  sharing.value = true
+  try {
+    const res = await pushReportShare(selectedDate.value, selectedSlot.value)
+    try {
+      await navigator.clipboard.writeText(res.share_url)
+      message.success('分享链接已推送至企微，并复制到剪贴板')
+    } catch {
+      message.success('分享链接已推送至企微（剪贴板不可用，请手动复制）')
+    }
+  } finally { sharing.value = false }
+}
 </script>
 
 <template>
@@ -445,7 +535,10 @@ onMounted(() => {
           <span class="filter-label">时段</span>
           <n-select v-model:value="selectedSlot" :options="slotOptions" :disabled="reloading" placeholder="选择时段" style="width: 220px" />
         </n-space>
-        <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate || reloading" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
+        <n-space align="center" :size="12">
+          <n-button type="primary" ghost :loading="sharing" :disabled="!selectedDate || reloading" @click="onSharePush">分享推送（企微）</n-button>
+          <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate || reloading" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
+        </n-space>
       </n-space>
     </n-card>
 
@@ -466,12 +559,39 @@ onMounted(() => {
                 <n-grid-item><n-statistic label="客户数" :value="overview.customer_count" /></n-grid-item>
                 <n-grid-item><n-statistic label="员工数" :value="overview.staff_count" /></n-grid-item>
               </n-grid>
+              <!-- 回复时长分桶分布（总回合口径，行=分桶；员工级细分见「员工时效分布」区） -->
+              <template v-if="overviewBuckets.length">
+                <div class="dept-title" style="margin-top:16px">回复时长分桶分布（全部回合）</div>
+                <n-data-table :columns="bucketColumns" :data="overviewBuckets" :bordered="false" :single-line="false" :pagination="false" size="small" />
+              </template>
             </template>
           </n-spin>
         </n-collapse-item>
 
-        <!-- 二、员工时效（独占 / 共享 双轨） -->
-        <n-collapse-item title="二、员工时效分布（独占 / 共享双轨）" name="staff">
+        <!-- 二、超时会话清单（按超时阈值） -->
+        <n-collapse-item name="timeout">
+          <template #header>二、超时会话清单（按超时阈值）</template>
+          <template #header-extra>
+            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
+          </template>
+          <n-spin :show="loading.timeout">
+            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
+            <n-data-table
+              v-else
+              remote
+              :columns="timeoutColumns"
+              :data="timeoutItems"
+              :pagination="timeoutPagination"
+              :bordered="false" :single-line="false" :max-height="500"
+              size="small"
+              @update:page="onTimeoutPageChange"
+              @update:page-size="onTimeoutPageSizeChange"
+            />
+          </n-spin>
+        </n-collapse-item>
+
+        <!-- 三、员工时效（独占 / 共享 双轨） -->
+        <n-collapse-item title="三、员工时效分布（独占 / 共享双轨）" name="staff">
           <n-spin :show="loading.staff">
             <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
             <template v-else>
@@ -526,6 +646,20 @@ onMounted(() => {
                 :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
               />
 
+              <!-- 员工回复时间分桶矩阵：行=员工，列=回复时间段，值=次数 -->
+              <div v-if="exclusiveBucketRows.length" class="track-title" style="margin-top:24px">绑定员工回复时间细分（独占组）</div>
+              <n-data-table
+                v-if="exclusiveBucketRows.length"
+                :columns="exclusiveBucketMatrixColumns" :data="exclusiveBucketRows"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+              <div v-if="sharedBucketRows.length" class="track-title" style="margin-top:24px">绑定员工回复时间细分（共享组 · 首响归属）</div>
+              <n-data-table
+                v-if="sharedBucketRows.length"
+                :columns="sharedBucketMatrixColumns" :data="sharedBucketRows"
+                :bordered="false" :single-line="false" :pagination="false" size="small"
+              />
+
               <!-- 未匹配回复人 -->
               <div v-if="staffTimeliness.unmatched_responders.length" class="track-title" style="margin-top:24px">未匹配回复人（待维护绑定/员工主数据）</div>
               <n-data-table
@@ -537,8 +671,20 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 三、行为数据 -->
-        <n-collapse-item title="三、行为数据" name="behavior">
+        <!-- 四、员工群回复统计（全群口径，不区分绑定关系） -->
+        <n-collapse-item title="四、员工群回复统计（全群口径）" name="groupReply">
+          <n-spin :show="loading.groupReply">
+            <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
+            <n-data-table
+              v-else
+              :columns="groupReplyColumns" :data="groupReplyStats"
+              :bordered="false" :single-line="false" :pagination="{ pageSize: 20 }" size="small"
+            />
+          </n-spin>
+        </n-collapse-item>
+
+        <!-- 五、行为数据 -->
+        <n-collapse-item title="五、行为数据" name="behavior">
           <n-spin :show="loading.behavior">
             <n-empty v-if="!behavior" description="暂无数据" />
             <template v-else>
@@ -558,8 +704,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、诉求内容 -->
-        <n-collapse-item title="四、诉求内容分析" name="demand">
+        <!-- 六、诉求内容 -->
+        <n-collapse-item title="六、诉求内容分析" name="demand">
           <n-spin :show="loading.demand">
             <n-empty v-if="!demand || (!demand.topics?.length && !demand.demands?.length)" description="暂无数据" />
             <template v-else>
@@ -590,37 +736,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 五、客户情绪 -->
-        <n-collapse-item title="五、客户情绪分析" name="sentiment">
-          <n-spin :show="loading.sentiment">
-            <n-empty v-if="!sentiment" description="暂无数据" />
-            <template v-else>
-              <n-space :size="24" style="margin-bottom: 12px">
-                <n-statistic label="正向" :value="sentiment.summary?.positive_count ?? 0" />
-                <n-statistic label="中性" :value="sentiment.summary?.neutral_count ?? 0" />
-                <n-statistic label="负向" :value="sentiment.summary?.negative_count ?? 0" />
-                <n-statistic label="高烈度负面" :value="sentiment.summary?.high_intensity_negative ?? 0" />
-              </n-space>
-              <n-data-table
-                v-if="sentiment.items?.length"
-                :columns="([
-                  { title: '极性', key: 'polarity', width: 80, render: (r: Record<string, string>) => h(NTag, { type: r.polarity === 'positive' ? 'success' : (r.polarity === 'negative' ? 'error' : 'default'), size: 'small' }, { default: () => r.polarity }) },
-                  { title: '烈度', key: 'intensity', width: 80 },
-                  { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id || '-' },
-                  { title: '群', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r: Record<string, string>) => r.room_name || r.roomid || '-' },
-                  { title: '对象', key: 'target_staff_name', width: 110, render: (r: Record<string, string>) => r.target_staff_name || r.target_wx_user_id || '-' },
-                  { title: '内容', key: 'content', ellipsis: { tooltip: true } },
-                  { title: '操作', key: 'action', width: 90, render: (r: Record<string, string>) => r.roomid ? h(NButton, { size: 'tiny', quaternary: true, type: 'primary', onClick: () => jumpToChatRecord(r.roomid) }, { default: () => '查看聊天' }) : '-' },
-                ] as any)"
-                :data="sentiment.items"
-                :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
-              />
-            </template>
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 六、服务效果 -->
-        <n-collapse-item title="六、服务效果分析" name="service">
+        <!-- 七、服务效果 -->
+        <n-collapse-item title="七、服务效果分析" name="service">
           <n-spin :show="loading.service">
             <n-empty v-if="!serviceQuality" description="暂无数据" />
             <template v-else>
@@ -657,8 +774,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 七、产品/活动问题 -->
-        <n-collapse-item title="七、产品 / 活动问题" name="product">
+        <!-- 八、产品/活动问题 -->
+        <n-collapse-item title="八、产品 / 活动问题" name="product">
           <n-spin :show="loading.product">
             <n-empty v-if="!productIssues || !productIssues.items?.length" description="暂无数据" />
             <n-data-table
@@ -678,47 +795,8 @@ onMounted(() => {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 八、社群风险 -->
-        <n-collapse-item title="八、社群风险" name="risk">
-          <n-spin :show="loading.risk">
-            <n-empty v-if="!risk" description="暂无数据" />
-            <template v-else>
-              <div v-if="risk.group_atmosphere" class="atmosphere">群氛围：{{ risk.group_atmosphere }}</div>
-              <n-data-table
-                v-if="risk.items?.length"
-                :columns="([
-                  { title: '类别', key: 'kind', width: 110, render: (r: Record<string, string>) => h(NTag, { type: 'warning', size: 'small', round: true }, { default: () => riskKindLabels[r.kind] || r.kind }) },
-                  { title: '描述', key: 'description', ellipsis: { tooltip: true } },
-                  { title: '严重度', key: 'severity', width: 90, render: (r: Record<string, string>) => h(NTag, { type: severityType[r.severity] || 'default', size: 'small' }, { default: () => r.severity }) },
-                ] as any)"
-                :data="risk.items"
-                :bordered="false" :single-line="false" :pagination="{ pageSize: 10 }" size="small"
-              />
-              <div v-else class="muted">未识别到明显风险</div>
-            </template>
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 九、客户分层画像 -->
-        <n-collapse-item title="九、客户分层画像" name="segmentation">
-          <n-spin :show="loading.segmentation">
-            <n-empty v-if="!segmentation || !segmentation.items?.length" description="暂无数据" />
-            <n-data-table
-              v-else
-              :columns="([
-                { title: '客户', key: 'customer_name', render: (r: Record<string, string>) => r.customer_name || r.customer_wx_user_id },
-                { title: '标签', key: 'tag', width: 120, render: (r: Record<string, string>) => h(NTag, { type: tagType[r.tag] || 'default', size: 'small', round: true }, { default: () => tagLabels[r.tag] || r.tag }) },
-                { title: '依据', key: 'reason', ellipsis: { tooltip: true } },
-                { title: '发言数', key: 'message_count', width: 90 },
-              ] as any)"
-              :data="segmentation.items"
-              :bordered="false" :single-line="false" :pagination="{ pageSize: 15 }" size="small"
-            />
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 十、客户咨询量 TOP -->
-        <n-collapse-item title="十、客户咨询量 TOP" name="volume">
+        <!-- 九、客户咨询量 TOP -->
+        <n-collapse-item title="九、客户咨询量 TOP" name="volume">
           <n-spin :show="loading.volume">
             <n-empty v-if="!customerVolume || !customerVolume.items?.length" description="暂无数据" />
             <n-data-table
@@ -730,28 +808,6 @@ onMounted(() => {
               ] as any)"
               :data="customerVolume.items"
               :bordered="false" :single-line="false" :pagination="false" size="small"
-            />
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 十一、超时会话清单 -->
-        <n-collapse-item name="timeout">
-          <template #header>十一、超时会话清单（按超时阈值）</template>
-          <template #header-extra>
-            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
-          </template>
-          <n-spin :show="loading.timeout">
-            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
-            <n-data-table
-              v-else
-              remote
-              :columns="timeoutColumns"
-              :data="timeoutItems"
-              :pagination="timeoutPagination"
-              :bordered="false" :single-line="false" :max-height="500"
-              size="small"
-              @update:page="onTimeoutPageChange"
-              @update:page-size="onTimeoutPageSizeChange"
             />
           </n-spin>
         </n-collapse-item>

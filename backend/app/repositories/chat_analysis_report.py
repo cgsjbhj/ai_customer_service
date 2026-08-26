@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.base import BaseRepository
 
-# 时长分桶固定顺序（遗留字段，仅历史兼容；新评价不再依赖）
+# 时长分桶固定顺序（一览图 KPI 分桶分布 + 员工时效细分的粗分桶口径）
 BUCKET_ORDER: Tuple[str, ...] = (
     "under_1",
     "1_5",
@@ -74,6 +74,22 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         )
         return list(result.scalars().all())
 
+    async def get_group_reply_stats(self, report_date: date, time_slot: str) -> List[Dict[str, Any]]:
+        """
+        读取员工群回复统计（全群口径，不区分绑定关系）。报告不存在或无数据返回空列表。
+
+        :param report_date: 报告日期
+        :type report_date: date
+        :param time_slot: 时段 day/evening/night
+        :type time_slot: str
+        :return: 统计项列表（responder_wx_user_id/staff_name/replied_room_count/message_count）
+        :rtype: List[Dict[str, Any]]
+        """
+        report = await self.get_by_date_and_slot(report_date, time_slot)
+        if report is None or not report.group_reply_stats_json:
+            return []
+        return list(report.group_reply_stats_json.get("items") or [])
+
     async def reclaim_stale_generating(self, before: datetime) -> int:
         """将长期生成中的报告标记为 stale。"""
         result = await self.db.execute(
@@ -127,9 +143,9 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
 
     async def aggregate_overview(self, report_date: date, time_slot: str) -> Dict[str, Any]:
         """
-        聚合一览图 KPI（纯时长口径）。
+        聚合一览图 KPI（纯时长口径 + 回复时长分桶分布）。
 
-        :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数
+        :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数 / buckets 分桶计数
         :rtype: Dict[str, Any]
         """
         base = self._slot_conds(report_date, time_slot)
@@ -181,7 +197,16 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
                 )
             )
         ).scalar() or 0
+        bucket_rows = (
+            await self.db.execute(
+                select(ChatAnalysisReplyEvent.bucket, func.count()).where(*base).group_by(ChatAnalysisReplyEvent.bucket)
+            )
+        ).all()
+        bucket_counts = dict.fromkeys(BUCKET_ORDER, 0)
+        for name, cnt in bucket_rows:
+            bucket_counts[name] = int(cnt)
         return {
+            "buckets": bucket_counts,
             "total_turns": int(total_turns),
             "avg_reply_seconds": (round(float(answered_avg), 1) if answered_avg is not None else 0),
             "answered_count": int(answered_count),

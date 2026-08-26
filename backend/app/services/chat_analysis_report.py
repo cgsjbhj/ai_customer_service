@@ -4,49 +4,44 @@
 # @File: chat_analysis_report.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 6 维 LLM 分析 + 行为聚合
+# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 3 维 LLM 分析 + 行为聚合
 
 import asyncio
 import hashlib
 import json
-import random
 import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from time import monotonic
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.chat_analysis_report.invoker import (
+    UsageTracker,
+    invoke_json,
+    map_invoke,
+    split_transcript,
+)
 from app.agents.chat_analysis_report.prompts import (
     CONSOLIDATION_PROMPT,
-    DEMAND_PROMPT,
+    CUSTOMER_VIEW_BATCH_PROMPT,
     INTENT_CLASSIFY_PROMPT,
-    PRODUCT_ISSUES_PROMPT,
+    ISSUE_VIEW_BATCH_PROMPT,
     PROMPT_VERSION,
-    RISK_PROMPT,
-    SEGMENTATION_PROMPT,
-    SENTIMENT_PROMPT,
-    SERVICE_QUALITY_PROMPT,
     SYSTEM_PROMPT,
 )
 from app.agents.chat_analysis_report.schemas import (
-    CustomerSegment,
-    CustomerSegmentationResult,
+    CustomerViewBatchResult,
     DemandAnalysisResult,
     DemandTopic,
     IntentClassificationResult,
-    ProductIssue,
+    IssueViewBatchResult,
     ProductIssuesResult,
-    RiskAnalysisResult,
-    SentimentAnalysisResult,
     ServiceQualityResult,
 )
 from app.agents.llm import get_llm
 from app.core.config import settings
-from app.core.llm_client import get_llm_client
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.binding_group import ResponderResolution
 from app.repositories.chat_analysis_report import (
@@ -74,58 +69,12 @@ from app.services.wecom_notify_service import send_report_markdown  # noqa: F401
 from utils.logger_setup import logger
 
 MAX_RETRY_COUNT = 3
-# 单块 transcript 字符预算：分小块避免单次 LLM 响应超 max_tokens 被截断；多块并发请求
-MAX_TRANSCRIPT_CHARS = 12000
-# LLM 并发上限：避免 DeepSeek 限流；map_reduce 各 chunk 并发调用
-LLM_CONCURRENCY = 50
-# LLM 瞬态错误重试次数（不含首次调用）
-LLM_MAX_RETRIES = 2
-# 每次重试递增壁钟超时（秒）：首次 60s → 重试 1: 90s → 重试 2: 120s
-# 递增理由：LLM 慢但非宕机时给后续尝试更大窗口，避免「相同超时反复失败」的无效重试
-LLM_PER_ATTEMPT_TIMEOUTS: Tuple[int, ...] = (60, 90, 120)
-# 底层 ChatOpenAI 客户端安全网超时（秒）：略高于最大重试超时，仅在 wait_for 失效时兜底
-LLM_CLIENT_SAFETY_TIMEOUT = max(LLM_PER_ATTEMPT_TIMEOUTS) + 10
-# 重试退避基数（秒）：每次重试按 attempt 倍数递增 + 随机抖动（避免并发重试同步化）
-LLM_RETRY_BACKOFF_BASE = 1.0
-# 二次纠错重试时回灌提示词的 ValidationError 摘要截断长度（字符）
-CORRECTION_ERROR_BUDGET = 500
 # 意图分类单 chunk 最多容纳的客户消息条数。
 # 按消息条数（而非字符数）切分：意图分类输出复杂度随条数线性增长，
 # 每块 ≤50 条可把单次 LLM 输出控制在 ~5KB，显著降低 DeepSeek json_mode
 # 在长输出下漏闭合引号的概率（线上已观测到 100+ 条/块时偶发 JSONDecodeError）。
 INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK = 50
 
-
-def _build_non_retryable_output_errors() -> Tuple[type, ...]:
-    """
-    收集"确定性的 LLM 输出/解析错误"异常类型。
-
-    这些错误的共同特征：给定相同 prompt + seed 时模型输出可复现，
-    重试只是浪费配额；正确处理是把错误上抛，由外层 _invoke_json 的兜底链路
-    （plain ainvoke + 二次纠错）切换 prompt 上下文后再试。
-
-    :return: 已导入的可重试规避异常类型元组（导入失败的类型被跳过）
-    :rtype: Tuple[type, ...]
-    """
-    types: List[type] = []
-    try:
-        from pydantic import ValidationError
-
-        types.append(ValidationError)
-    except ImportError:  # pragma: no cover
-        pass
-    types.append(json.JSONDecodeError)
-    try:
-        from langchain_core.exceptions import OutputParserException
-
-        types.append(OutputParserException)
-    except ImportError:  # pragma: no cover
-        pass
-    return tuple(types)
-
-
-# 模块加载时构造一次，避免每次重试都 import
-_NON_RETRYABLE_OUTPUT_ERRORS: Tuple[type, ...] = _build_non_retryable_output_errors()
 CST = timezone(timedelta(hours=8))
 
 # 时段定义：day=09:00-18:30，evening=18:30-24:00，night=00:00-09:00（上海时区，消息归当天报告）
@@ -153,7 +102,7 @@ def _time_slot(hour: int) -> str:
 
 
 class ChatAnalysisReportService:
-    """聊天分析报告编排：意图分类过滤、配对落库、6 维 LLM 分析、行为聚合。"""
+    """聊天分析报告编排：意图分类过滤、配对落库、3 维 LLM 分析、行为聚合。"""
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
@@ -161,6 +110,7 @@ class ChatAnalysisReportService:
         self.pairing = ReplyPairingService()
         self._report_date: Optional[date] = None
         self._time_slot: Optional[str] = None
+        self._usage_tracker: UsageTracker = UsageTracker()
 
     # ---------------- 源数据 ----------------
 
@@ -259,249 +209,6 @@ class ChatAnalysisReportService:
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    # ---------------- LLM 基础 ----------------
-
-    @staticmethod
-    def _strip_code_fence(content: str) -> str:
-        """
-        剥离单个外层 Markdown 代码围栏（无语言标签或 json/JSON 标签）。
-        :param content: LLM 原始返回内容
-        :type content: str
-        :return: 围栏内部文本；非围栏结构原样返回
-        :rtype: str
-        """
-        text = content.strip()
-        if not text.startswith("```"):
-            return content
-        lines = text.splitlines()
-        if len(lines) < 2:
-            return content
-        if lines[0].strip().lower() not in ("```", "```json"):
-            return content
-        if not lines[-1].strip().startswith("```"):
-            return content
-        return "\n".join(lines[1:-1])
-
-    async def _invoke_with_retry(self, coro_factory: Any) -> Any:
-        """
-        带重试的协程执行器。
-
-        重试策略：
-        - ``asyncio.TimeoutError`` / 网络 / 5xx / 429 → 可重试，按递增超时 + 抖动退避重试 ``LLM_MAX_RETRIES`` 次
-        - ``APIStatusError`` 4xx（非 429）→ 不可恢复，立即上抛
-        - ``_NON_RETRYABLE_OUTPUT_ERRORS``（``OutputParserException`` / ``ValidationError`` /
-          ``JSONDecodeError``）→ **确定性输出错误**，同 prompt 重试必复现，立即上抛；
-          由外层 ``_invoke_json`` 的 plain ainvoke + 二次纠错链路切换上下文后重试
-        - 其它未知 ``Exception`` → 按可重试处理（保守策略，避免漏掉新型瞬态错误）
-
-        每次重试的超时由 ``LLM_PER_ATTEMPT_TIMEOUTS`` 控制（首次 60s → 重试 1: 90s → 重试 2: 120s），
-        用 ``asyncio.wait_for`` 强制；底层客户端 ``request_timeout`` 仅作安全网。
-
-        :param coro_factory: 无参函数，每次调用返回新协程
-        :type coro_factory: Any
-        :return: 协程返回值
-        :rtype: Any
-        """
-        try:
-            from openai import APIStatusError
-        except ImportError:  # pragma: no cover - openai 必装
-            APIStatusError = Exception  # type: ignore
-
-        last_exc: Optional[Exception] = None
-        for attempt in range(LLM_MAX_RETRIES + 1):
-            timeout = LLM_PER_ATTEMPT_TIMEOUTS[min(attempt, len(LLM_PER_ATTEMPT_TIMEOUTS) - 1)]
-            try:
-                return await asyncio.wait_for(coro_factory(), timeout=timeout)
-            except _NON_RETRYABLE_OUTPUT_ERRORS:
-                # 确定性输出错误（JSON/Pydantic 解析失败）：同 prompt 重试必复现，直接上抛
-                # 由外层 _invoke_json 的兜底链路（plain ainvoke + 二次纠错）切换上下文重试
-                raise
-            except asyncio.TimeoutError as exc:
-                # wait_for 超时 = 本次尝试的壁钟超时，按可重试处理
-                last_exc = exc
-            except APIStatusError as exc:
-                status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status", None)
-                if isinstance(status, int) and 400 <= status < 500 and status != 429:
-                    # 4xx (非 429) 不可重试
-                    raise
-                last_exc = exc
-            except Exception as exc:
-                last_exc = exc
-            if attempt < LLM_MAX_RETRIES:
-                # 抖动退避：base * (attempt+1) + random(0, 0.5)，避免 50 并发同时重试同步化
-                backoff = LLM_RETRY_BACKOFF_BASE * (attempt + 1) + random.uniform(0, 0.5)
-                await asyncio.sleep(backoff)
-                logger.warning(
-                    "LLM 调用失败，重试 attempt={}/{} next_timeout={}s: error_type={} error={}",
-                    attempt + 1,
-                    LLM_MAX_RETRIES,
-                    LLM_PER_ATTEMPT_TIMEOUTS[min(attempt + 1, len(LLM_PER_ATTEMPT_TIMEOUTS) - 1)],
-                    type(last_exc).__name__,
-                    str(last_exc),
-                )
-            else:
-                assert last_exc is not None  # noqa: S101 - for type checker
-                raise last_exc
-
-    async def _invoke_json(self, system_prompt: str, user_prompt: str, payload_model: type) -> Any:
-        """
-        调用 LLM 并按 payload_model 返回结构化结果。三层兜底：
-        1. with_structured_output(method='json_mode') — DeepSeek json_mode（response_format=json_object），
-           不发送 tools/tool_choice，规避 thinking mode 不兼容；schema 文本注入 system prompt
-        2. json_mode 不可用或解析失败 → 降级为 plain ainvoke + 围栏归一化 + Pydantic；
-           若 Pydantic 校验失败，触发 1 次纠错重试（把上次 ValidationError 摘要回灌提示词）
-        3. 瞬态错误（限流/超时/5xx）由 _invoke_with_retry 按递增超时 + 抖动退避重试 LLM_MAX_RETRIES 次
-
-        :param system_prompt: 系统提示词
-        :type system_prompt: str
-        :param user_prompt: 用户提示词（含 transcript）
-        :type user_prompt: str
-        :param payload_model: 期望的 Pydantic 模型
-        :type payload_model: type
-        :return: payload_model 实例
-        :rtype: Any
-        """
-        json_system_prompt = self._build_json_mode_system_prompt(system_prompt, payload_model)
-        messages = [
-            SystemMessage(content=json_system_prompt),
-            HumanMessage(content=user_prompt),
-        ]
-        # 局部上调 request_timeout 作为底层安全网（仅作用于本次调用）：
-        # 实际单次超时由 _invoke_with_retry 的 asyncio.wait_for 控制（递增 60/90/120s），
-        # 客户端超时（=max+10s）只在 wait_for 失效时兜底。
-        # 通过 with_request_timeout 获取独立超时的 LLMClient 单例（禁用 .bind(request_timeout=...)）。
-        llm = (await get_llm_client()).with_request_timeout(LLM_CLIENT_SAFETY_TIMEOUT).get_client()
-        # 第 1 层：json_mode 结构化输出（不带 tools/tool_choice）
-        try:
-            structured = llm.with_structured_output(payload_model, method="json_mode")
-            result = await self._invoke_with_retry(lambda: structured.ainvoke(messages))
-            if isinstance(result, payload_model):
-                return result
-            # provider 未走 json_mode → 走围栏兜底 + Pydantic 校验
-            content = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
-            return payload_model.model_validate_json(self._strip_code_fence(content))
-        except Exception as structured_exc:
-            logger.opt(exception=True).warning(
-                "json_mode 结构化输出失败，降级为 plain ainvoke + 围栏兜底: error_type={} error={}",
-                type(structured_exc).__name__,
-                str(structured_exc),
-            )
-        # 第 2 层：plain ainvoke + 围栏归一化 + Pydantic；校验失败触发纠错重试 1 次
-        return await self._plain_ainvoke_with_correction(llm, messages, payload_model)
-
-    @staticmethod
-    def _build_json_mode_system_prompt(system_prompt: str, payload_model: type) -> str:
-        """
-        在原 system prompt 末尾追加目标 JSON Schema 文本与中文强约束。
-
-        DeepSeek / OpenAI 的 json_mode 仅约束"输出是合法 JSON"，不读 tools；
-        需要在 prompt 中显式告知模型目标结构。
-
-        :param system_prompt: 原始 system prompt
-        :type system_prompt: str
-        :param payload_model: Pydantic 模型类
-        :type payload_model: type
-        :return: 拼接了 schema 文本的 system prompt
-        :rtype: str
-        """
-        schema_text = json.dumps(payload_model.model_json_schema(), ensure_ascii=False, sort_keys=True)
-        return (
-            f"{system_prompt}\n\n"
-            f"必须输出符合以下 JSON Schema 的纯 JSON 对象（json_mode），"
-            f"不要 Markdown、不要解释、不要围栏：\n{schema_text}"
-        )
-
-    async def _plain_ainvoke_with_correction(self, llm: Any, messages: List[Any], payload_model: type) -> Any:
-        """
-        第 2 层兜底：plain ainvoke → 围栏归一化 → Pydantic 校验。
-        校验失败时把 ValidationError 摘要回灌提示词，再做 1 次纠错重试。
-
-        纠错重试固定 1 次，不与 _invoke_with_retry 的瞬态错误重试叠加
-        （纠错重试内部仍走 _invoke_with_retry，享受瞬态退避）。
-
-        :param llm: ChatOpenAI 客户端
-        :type llm: Any
-        :param messages: 原始消息列表
-        :type messages: List[Any]
-        :param payload_model: 期望的 Pydantic 模型
-        :type payload_model: type
-        :return: payload_model 实例
-        :rtype: Any
-        """
-        response = await self._invoke_with_retry(lambda: llm.ainvoke(messages))
-        content = (
-            response.content if isinstance(response.content, str) else json.dumps(response.content, ensure_ascii=False)
-        )
-        try:
-            return payload_model.model_validate_json(self._strip_code_fence(content))
-        except Exception as first_exc:
-            logger.opt(exception=True).warning(
-                "plain ainvoke 兜底解析失败 payload_model={} content_head={!r}，触发纠错重试",
-                payload_model.__name__,
-                content[:200],
-            )
-            try:
-                response2 = await self._corrective_reinvoke(llm, messages, payload_model, first_exc)
-            except Exception:
-                # 纠错调用本身失败（瞬态重试耗尽/网络等）→ 抛首次校验异常，保留可定位信息
-                logger.opt(exception=True).warning("纠错重试调用本身失败 payload_model={}", payload_model.__name__)
-                raise first_exc
-            content2 = (
-                response2.content
-                if isinstance(response2.content, str)
-                else json.dumps(response2.content, ensure_ascii=False)
-            )
-            try:
-                validated = payload_model.model_validate_json(self._strip_code_fence(content2))
-                logger.info(
-                    "纠错重试成功 payload_model={} content_head={!r}",
-                    payload_model.__name__,
-                    content2[:200],
-                )
-                return validated
-            except Exception as second_exc:
-                logger.opt(exception=True).warning(
-                    "纠错重试解析仍失败 payload_model={} content_head={!r}",
-                    payload_model.__name__,
-                    content2[:200],
-                )
-                raise second_exc
-
-    async def _corrective_reinvoke(
-        self,
-        llm: Any,
-        messages: List[Any],
-        payload_model: type,
-        validation_error: Exception,
-    ) -> Any:
-        """
-        把上次 ValidationError 摘要回灌提示词，调用 1 次 plain ainvoke。
-        仅触发 1 次（由调用方 _plain_ainvoke_with_correction 控制），不递归。
-
-        :param llm: ChatOpenAI 客户端
-        :type llm: Any
-        :param messages: 原始消息列表
-        :type messages: List[Any]
-        :param payload_model: 期望的 Pydantic 模型
-        :type payload_model: type
-        :param validation_error: 上一次的 Pydantic ValidationError
-        :type validation_error: Exception
-        :return: LLM 响应（AIMessage）
-        :rtype: Any
-        """
-        err_summary = str(validation_error)
-        if len(err_summary) > CORRECTION_ERROR_BUDGET:
-            err_summary = err_summary[:CORRECTION_ERROR_BUDGET]
-        correction_msg = HumanMessage(
-            content=(
-                f"上次返回的 JSON 校验失败，错误摘要：{err_summary}\n"
-                f"请严格按目标 JSON Schema 重新输出纯 JSON 对象"
-                f"（目标类型：{payload_model.__name__}），不要 Markdown、不要解释、不要围栏。"
-            )
-        )
-        new_messages = list(messages) + [correction_msg]
-        return await self._invoke_with_retry(lambda: llm.ainvoke(new_messages))
-
     def _filter_evidence(self, items: List[Any], valid_ids: set) -> List[Any]:
         """移除没有真实证据的条目（就地修改 evidence_message_ids）。"""
         result = []
@@ -529,83 +236,6 @@ class ChatAnalysisReportService:
                 )
             lines.append("")
         return "\n".join(lines), valid
-
-    def _split_transcript(self, text: str) -> List[str]:
-        """
-        用 RecursiveCharacterTextSplitter 把超长 transcript 切成 MAX_TRANSCRIPT_CHARS 内的文本块。
-        单群消息超长时也能按行/空行继续细分，避免单次 LLM 响应超 max_tokens 被截断。
-
-        :param text: 完整多群 transcript（或客户消息文本）
-        :type text: str
-        :return: 文本块列表（顺序与原文一致）
-        :rtype: List[str]
-        """
-        if len(text) <= MAX_TRANSCRIPT_CHARS:
-            return [text]
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=MAX_TRANSCRIPT_CHARS,
-            chunk_overlap=0,
-            separators=["\n\n", "\n", " ", ""],
-        )
-        return splitter.split_text(text)
-
-    async def _map_invoke(
-        self,
-        prompt: str,
-        model: type,
-        chunks_text: List[str],
-        dimension_label: str,
-    ) -> List[Any]:
-        """
-        map_reduce 文档链的 map 阶段：对每个文本块并发调用 _invoke_json（with_structured_output）。
-        单块失败记录日志后丢弃，不影响其他块；asyncio.gather 保证任一异常不阻断其他块。
-
-        :param prompt: 业务 prompt（与 SYSTEM_PROMPT 拼接）
-        :type prompt: str
-        :param model: 期望的 Pydantic 模型
-        :type model: type
-        :param chunks_text: 文本块列表
-        :type chunks_text: List[str]
-        :param dimension_label: 维度标签，仅用于日志
-        :type dimension_label: str
-        :return: 成功的 payload_model 实例列表（顺序与输入一致）
-        :rtype: List[Any]
-        """
-        semaphore = asyncio.Semaphore(LLM_CONCURRENCY)
-
-        async def call_one(idx: int, chunk_text: str) -> Tuple[int, Optional[Any]]:
-            started_at = monotonic()
-            async with semaphore:
-                try:
-                    r = await self._invoke_json(SYSTEM_PROMPT, f"{prompt}\n\n{chunk_text}", model)
-                    logger.info(
-                        "LLM 分块完成 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f}",
-                        self._report_date,
-                        self._time_slot,
-                        dimension_label,
-                        idx + 1,
-                        len(chunks_text),
-                        len(chunk_text),
-                        monotonic() - started_at,
-                    )
-                    return idx, r
-                except Exception as exc:
-                    logger.opt(exception=True).warning(
-                        "LLM 分块失败 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f} error_type={} error={}",
-                        self._report_date,
-                        self._time_slot,
-                        dimension_label,
-                        idx + 1,
-                        len(chunks_text),
-                        len(chunk_text),
-                        monotonic() - started_at,
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                    return idx, None
-
-        pairs = await asyncio.gather(*(call_one(i, c) for i, c in enumerate(chunks_text)))
-        return [r for _, r in pairs if r is not None]
 
     @staticmethod
     def _deterministic_ending_msgids(groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> Set[str]:
@@ -744,11 +374,14 @@ class ChatAnalysisReportService:
         if not chunks_text:
             return set()
         try:
-            results = await self._map_invoke(
+            results = await map_invoke(
                 INTENT_CLASSIFY_PROMPT,
                 IntentClassificationResult,
                 chunks_text,
                 "IntentClassificationResult",
+                report_date=self._report_date,
+                time_slot=self._time_slot,
+                usage_tracker=self._usage_tracker,
             )
         except Exception as exc:
             logger.opt(exception=True).warning(
@@ -769,40 +402,111 @@ class ChatAnalysisReportService:
         )
         return exclude
 
-    # ---------------- 1-6 六维分析 ----------------
+    # ---------------- 1-3 三维分析（两批合并调用）----------------
 
-    async def _analyze_demand(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> DemandAnalysisResult:
+    async def _analyze_dimensions(
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+    ) -> Tuple[
+        DemandAnalysisResult,
+        ServiceQualityResult,
+        ProductIssuesResult,
+    ]:
         """
-        诉求内容分析（主题 + 5 类诉求 + 高频问题）— map_reduce 文档链。
-        transcript → RecursiveCharacterTextSplitter 切块 → 并发结构化输出 → reduce 合并 evidence + 跨块主题去重。
+        三维分析合并执行：同一份 transcript 切块后，对两批各跑一次 map_invoke 并行调用。
+
+        - 批 A（客户视角）：诉求 → CustomerViewBatchResult
+        - 批 B（问题视角）：服务效果 + 产品问题 → IssueViewBatchResult
+        - 各维度沿用原 reduce 逻辑（证据过滤 / 来源反查 / 名称回填 / 跨块主题合并）
+        - 批内全部 chunk 失败时该批输出空模型；两批互不影响
+
+        :param groups: 多群消息列表 (roomid, room_name, msgs)
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :return: (诉求, 服务效果, 产品问题) 三个维度结果
+        :rtype: Tuple[DemandAnalysisResult, ServiceQualityResult, ProductIssuesResult]
         """
         non_empty = [g for g in groups if g[2]]
         if not non_empty:
-            return DemandAnalysisResult()
+            return DemandAnalysisResult(), ServiceQualityResult(), ProductIssuesResult()
         full_transcript, all_valid = self._format_multi_group_transcript(non_empty)
-        chunks_text = self._split_transcript(full_transcript)
+        chunks_text = split_transcript(full_transcript)
         logger.info(
-            "LLM 分块开始 date={} slot={} dimension=DemandAnalysisResult chunks={} input_chars={}",
+            "LLM 分块开始 date={} slot={} dimension=DimensionBatches chunks={} input_chars={}",
             self._report_date,
             self._time_slot,
             len(chunks_text),
             len(full_transcript),
         )
-        results = await self._map_invoke(DEMAND_PROMPT, DemandAnalysisResult, chunks_text, "DemandAnalysisResult")
-        topics_all: List[DemandTopic] = []
-        demands_all: List[Any] = []
-        top_qs_all: List[Any] = []
-        for r in results:
-            topics_all.extend(self._filter_evidence(r.topics, all_valid))
-            demands_all.extend(self._filter_evidence(r.demands, all_valid))
-            top_qs_all.extend(self._filter_evidence(r.top_questions, all_valid))
-        # 跨块主题合并
-        if len(chunks_text) > 1:
-            topics_all = await self._consolidate_topics([[t] for t in topics_all], all_valid)
-        # 诉求分类条目从证据反查群/客户并补名称
-        self._resolve_source_from_evidence(demands_all, non_empty)
-        await self._backfill_source_names(demands_all)
-        return DemandAnalysisResult(topics=topics_all, demands=demands_all, top_questions=top_qs_all)
+        results_a, results_b = await asyncio.gather(
+            map_invoke(
+                CUSTOMER_VIEW_BATCH_PROMPT,
+                CustomerViewBatchResult,
+                chunks_text,
+                "CustomerViewBatchResult",
+                report_date=self._report_date,
+                time_slot=self._time_slot,
+                usage_tracker=self._usage_tracker,
+            ),
+            map_invoke(
+                ISSUE_VIEW_BATCH_PROMPT,
+                IssueViewBatchResult,
+                chunks_text,
+                "IssueViewBatchResult",
+                report_date=self._report_date,
+                time_slot=self._time_slot,
+                usage_tracker=self._usage_tracker,
+            ),
+        )
+        demand_result: DemandAnalysisResult = DemandAnalysisResult()
+        if results_a:
+            try:
+                topics_all: List[DemandTopic] = []
+                demands_all: List[Any] = []
+                top_qs_all: List[Any] = []
+                for r in results_a:
+                    topics_all.extend(self._filter_evidence(r.demand.topics, all_valid))
+                    demands_all.extend(self._filter_evidence(r.demand.demands, all_valid))
+                    top_qs_all.extend(self._filter_evidence(r.demand.top_questions, all_valid))
+                # 跨块主题合并
+                if len(chunks_text) > 1:
+                    topics_all = await self._consolidate_topics([[t] for t in topics_all], all_valid)
+                # 诉求分类条目从证据反查群/客户并补名称
+                self._resolve_source_from_evidence(demands_all, non_empty)
+                await self._backfill_source_names(demands_all)
+                demand_result = DemandAnalysisResult(topics=topics_all, demands=demands_all, top_questions=top_qs_all)
+            except Exception as exc:
+                logger.opt(exception=True).warning(
+                    "客户视角批（诉求）reduce 失败，输出空结果: error_type={} error={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
+                demand_result = DemandAnalysisResult()
+        service_result: ServiceQualityResult = ServiceQualityResult()
+        product_result: ProductIssuesResult = ProductIssuesResult()
+        if results_b:
+            try:
+                service_issues: List[Any] = []
+                product_items: List[Any] = []
+                for r in results_b:
+                    service_issues.extend(self._filter_evidence(r.service_quality.issues, all_valid))
+                    product_items.extend(self._filter_evidence(r.product_issues.items, all_valid))
+                self._resolve_source_from_evidence(product_items, non_empty)
+                await self._backfill_source_names(product_items)
+                # 汇总字段（解决率）取首块，条目列表用全量合并结果
+                service_result = results_b[0].service_quality.model_copy(deep=True)
+                service_result.issues = service_issues
+                product_result = ProductIssuesResult(items=product_items)
+            except Exception as exc:
+                logger.opt(exception=True).warning(
+                    "问题视角批（服务效果/产品问题）reduce 失败，两维度输出空结果: error_type={} error={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
+                service_result, product_result = ServiceQualityResult(), ProductIssuesResult()
+        return (
+            demand_result,
+            service_result,
+            product_result,
+        )
 
     async def _consolidate_topics(
         self, partial_topics: List[List[DemandTopic]], all_valid_ids: set
@@ -818,10 +522,11 @@ class ChatAnalysisReportService:
             ensure_ascii=False,
         )
         try:
-            r = await self._invoke_json(
+            r = await invoke_json(
                 SYSTEM_PROMPT,
                 f"{CONSOLIDATION_PROMPT}\n\n{payload}",
                 DemandAnalysisResult,
+                usage_tracker=self._usage_tracker,
             )
             return self._filter_evidence(r.topics, all_valid_ids)
         except Exception as exc:
@@ -840,99 +545,6 @@ class ChatAnalysisReportService:
                 else:
                     merged[t.topic] = t.model_copy(deep=True)
             return self._filter_evidence(list(merged.values()), all_valid_ids)
-
-    async def _analyze_sentiment(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> SentimentAnalysisResult:
-        """客户情绪分析（LLM 输出 roomid/customer_wx_user_id，共用方法补客户名/群名）。"""
-        result = await self._run_dimension(groups, SENTIMENT_PROMPT, SentimentAnalysisResult, "items")
-        await self._backfill_source_names(result.items)
-        return result
-
-    async def _analyze_service_quality(
-        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
-    ) -> ServiceQualityResult:
-        """服务效果分析。"""
-        return await self._run_dimension(groups, SERVICE_QUALITY_PROMPT, ServiceQualityResult, "issues")
-
-    async def _analyze_product_issues(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> ProductIssuesResult:
-        """产品/活动问题分析。"""
-        result = await self._run_dimension(groups, PRODUCT_ISSUES_PROMPT, ProductIssuesResult, "items")
-        non_empty = [g for g in groups if g[2]]
-        self._resolve_source_from_evidence(result.items, non_empty)
-        await self._backfill_source_names(result.items)
-        return result
-
-    async def _analyze_risk(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> RiskAnalysisResult:
-        """社群风险分析。"""
-        return await self._run_dimension(groups, RISK_PROMPT, RiskAnalysisResult, "items")
-
-    async def _analyze_segmentation(
-        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
-    ) -> CustomerSegmentationResult:
-        """
-        客户分层画像 — map_reduce 文档链（无证据校验，按客户聚合）。
-        transcript → 切块 → 并发结构化输出 → 客户去重合并。
-        """
-        non_empty = [g for g in groups if g[2]]
-        if not non_empty:
-            return CustomerSegmentationResult()
-        full_transcript, _ = self._format_multi_group_transcript(non_empty)
-        chunks_text = self._split_transcript(full_transcript)
-        logger.info(
-            "LLM 分块开始 date={} slot={} dimension=CustomerSegmentationResult chunks={} input_chars={}",
-            self._report_date,
-            self._time_slot,
-            len(chunks_text),
-            len(full_transcript),
-        )
-        results = await self._map_invoke(
-            SEGMENTATION_PROMPT,
-            CustomerSegmentationResult,
-            chunks_text,
-            "CustomerSegmentationResult",
-        )
-        collected: List[CustomerSegment] = []
-        for r in results:
-            collected.extend(r.items)
-        # 同一 customer_wx_user_id 取首次出现的标签
-        seen: Dict[str, CustomerSegment] = {}
-        for seg in collected:
-            if seg.customer_wx_user_id and seg.customer_wx_user_id not in seen:
-                seen[seg.customer_wx_user_id] = seg
-        return CustomerSegmentationResult(items=list(seen.values()))
-
-    async def _run_dimension(
-        self,
-        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
-        prompt: str,
-        model: type,
-        list_field: str,
-    ) -> Any:
-        """
-        通用六维分析执行器（map_reduce 文档链）：transcript → RecursiveCharacterTextSplitter 切块 → 并发结构化输出 → reduce 合并 + 证据校验。
-        """
-        non_empty = [g for g in groups if g[2]]
-        if not non_empty:
-            return model()
-        full_transcript, all_valid = self._format_multi_group_transcript(non_empty)
-        chunks_text = self._split_transcript(full_transcript)
-        logger.info(
-            "LLM 分块开始 date={} slot={} dimension={} chunks={} input_chars={}",
-            self._report_date,
-            self._time_slot,
-            model.__name__,
-            len(chunks_text),
-            len(full_transcript),
-        )
-        results = await self._map_invoke(prompt, model, chunks_text, model.__name__)
-        if not results:
-            return model()
-        base = results[0]
-        merged_items: List[Any] = []
-        for r in results:
-            merged_items.extend(getattr(r, list_field) or [])
-        merged_items = self._filter_evidence(merged_items, all_valid)
-        setattr(base, list_field, merged_items)
-        return base
 
     # ---------------- 行为数据（算法算，非 LLM）----------------
 
@@ -1104,6 +716,8 @@ class ChatAnalysisReportService:
         started_at = monotonic()
         self._report_date = report_date
         self._time_slot = time_slot
+        # 每个时段重置用量累计器（意图分类 + 六维批量分析共用）
+        self._usage_tracker = UsageTracker()
         logger.info("聊天分析报告时段开始 date={} slot={}", report_date, time_slot)
         slot_start_ms, slot_end_ms = self._slot_window_ms(report_date, time_slot)
         scan_start = datetime.fromtimestamp(slot_start_ms / 1000, tz=CST)
@@ -1223,13 +837,10 @@ class ChatAnalysisReportService:
             # 2. 行为数据（算法算，始终全量）
             behavior = self._compute_behavior_analysis(groups_raw)
 
-            # 3. 六维 LLM 分析（每维独立 1 次跨群打包调用；skip_llm 时跳过）
+            # 3. 三维 LLM 分析（两批合并 map_reduce 调用；skip_llm 时跳过）
             demand_result = DemandAnalysisResult()
-            sentiment_result = SentimentAnalysisResult()
             service_result = ServiceQualityResult()
             product_result = ProductIssuesResult()
-            risk_result = RiskAnalysisResult()
-            segmentation_result = CustomerSegmentationResult()
             if skip_llm:
                 logger.info("已跳过 LLM 分析（skip_llm=True）slot={}", time_slot)
             else:
@@ -1242,56 +853,15 @@ class ChatAnalysisReportService:
                         len(groups_raw),
                     )
                 try:
-                    demand_result = await self._analyze_demand(groups_for_llm)
+                    (
+                        demand_result,
+                        service_result,
+                        product_result,
+                    ) = await self._analyze_dimensions(groups_for_llm)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
                     logger.opt(exception=True).warning(
-                        "诉求内容分析失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                try:
-                    sentiment_result = await self._analyze_sentiment(groups_for_llm)
-                except Exception as exc:
-                    last_error = last_error or type(exc).__name__[:200]
-                    logger.opt(exception=True).warning(
-                        "情绪分析失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                try:
-                    service_result = await self._analyze_service_quality(groups_for_llm)
-                except Exception as exc:
-                    last_error = last_error or type(exc).__name__[:200]
-                    logger.opt(exception=True).warning(
-                        "服务效果分析失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                try:
-                    product_result = await self._analyze_product_issues(groups_for_llm)
-                except Exception as exc:
-                    last_error = last_error or type(exc).__name__[:200]
-                    logger.opt(exception=True).warning(
-                        "产品问题分析失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                try:
-                    risk_result = await self._analyze_risk(groups_for_llm)
-                except Exception as exc:
-                    last_error = last_error or type(exc).__name__[:200]
-                    logger.opt(exception=True).warning(
-                        "社群风险分析失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                try:
-                    segmentation_result = await self._analyze_segmentation(groups_for_llm)
-                except Exception as exc:
-                    last_error = last_error or type(exc).__name__[:200]
-                    logger.opt(exception=True).warning(
-                        "客户分层分析失败: error_type={} error={}",
+                        "维度批量分析失败: error_type={} error={}",
                         type(exc).__name__,
                         str(exc),
                     )
@@ -1300,6 +870,9 @@ class ChatAnalysisReportService:
             overview = await self.repository.aggregate_overview(report_date, time_slot)
             customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
             message_count_by_wx = self._compute_staff_message_counts(groups_raw, slot_start_ms, slot_end_ms)
+            bound_message_count_by_wx = self._compute_bound_staff_message_counts(
+                groups_raw, bindings_map, slot_start_ms, slot_end_ms
+            )
             slot_events = await self.repository.list_slot_events(report_date, time_slot)
             attribution_events = [
                 AttributionEvent(
@@ -1316,11 +889,16 @@ class ChatAnalysisReportService:
                 )
                 for e in slot_events
             ]
-            staff_snapshot = await self._aggregate_staff_timeliness(attribution_events, message_count_by_wx)
+            # 员工时效双轨用绑定群口径；群回复统计与未匹配回复人保持全群口径
+            staff_snapshot = await self._aggregate_staff_timeliness(
+                attribution_events, bound_message_count_by_wx, message_count_by_wx
+            )
+            group_reply_stats = self._aggregate_group_reply_stats(attribution_events, message_count_by_wx, groups_raw)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
             report.staff_snapshot_json = staff_snapshot
+            report.group_reply_stats_json = group_reply_stats
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
@@ -1328,10 +906,6 @@ class ChatAnalysisReportService:
                 "topics": [t.model_dump() for t in demand_result.topics],
                 "demands": [d.model_dump() for d in demand_result.demands],
                 "top_questions": [q.model_dump() for q in demand_result.top_questions],
-            }
-            report.sentiment_analysis_json = {
-                "summary": sentiment_result.summary.model_dump(),
-                "items": [s.model_dump() for s in sentiment_result.items],
             }
             report.product_issues_json = {"items": [p.model_dump() for p in product_result.items]}
             report.service_quality_json = {
@@ -1341,13 +915,6 @@ class ChatAnalysisReportService:
                 "issues": [i.model_dump() for i in service_result.issues],
                 "script_shortcomings": service_result.script_shortcomings,
             }
-            report.risk_analysis_json = {
-                "group_atmosphere": risk_result.group_atmosphere,
-                "items": [r.model_dump() for r in risk_result.items],
-            }
-            report.customer_segmentation_json = {
-                "items": [s.model_dump() for s in segmentation_result.items],
-            }
             report.model_name = getattr(get_llm(), "model_name", None)
             report.status = "succeeded"
             report.generated_at = datetime.now(timezone.utc)
@@ -1356,16 +923,13 @@ class ChatAnalysisReportService:
             if markdown:
                 try:
                     timeout_events, timeout_total = await self.repository.list_timeout_conversations(
-                        report_date, time_slot, None, 1, 50
+                        report_date, time_slot, 1, 50
                     )
                     report.report_markdown = self._build_markdown(
                         report=report,
                         demand_result=demand_result,
-                        sentiment_result=sentiment_result,
                         service_result=service_result,
                         product_result=product_result,
-                        risk_result=risk_result,
-                        segmentation_result=segmentation_result,
                         timeout_events=timeout_events,
                         timeout_total=timeout_total,
                     )
@@ -1376,6 +940,29 @@ class ChatAnalysisReportService:
                         str(exc),
                     )
             await self.db.commit()
+            # 报告重生成成功 → 使旧分享 token/文件即时失效（局部 import 规避与 share service 的循环依赖；
+            # 分享功能依赖缺失/失效异常均不阻断报告生成主流程）
+            try:
+                from app.services.chat_report_share_service import ChatReportShareService
+
+                await ChatReportShareService(self.db).invalidate(report_date.isoformat(), time_slot)
+            except Exception as share_exc:  # noqa: BLE001
+                logger.warning(
+                    "报告分享失效处理跳过: date={} slot={} error_type={} error={}",
+                    report_date,
+                    time_slot,
+                    type(share_exc).__name__,
+                    str(share_exc),
+                )
+            logger.info(
+                "聊天分析报告 LLM 用量汇总 date={} slot={} calls={} input_tokens={} output_tokens={} total_tokens={}",
+                report_date,
+                time_slot,
+                self._usage_tracker.calls,
+                self._usage_tracker.input_tokens,
+                self._usage_tracker.output_tokens,
+                self._usage_tracker.total_tokens,
+            )
             logger.info(
                 "聊天分析报告时段完成 date={} slot={} result=succeeded rooms={} events={} excluded={} elapsed_seconds={:.3f}",
                 report_date,
@@ -1452,7 +1039,10 @@ class ChatAnalysisReportService:
         slot_end_ms: int,
     ) -> Dict[str, int]:
         """
-        统计当前时段窗口内每个 wx_user_id 发出的 sender_type=2 消息数（员工活跃度，独立于配对事件）。
+        统计当前时段窗口内每个 wx_user_id 发出的 sender_type=2 消息数（全群口径）。
+
+        全群口径仅用于「员工群回复统计」与「未匹配回复人」；员工时效双轨请用
+        ``_compute_bound_staff_message_counts``（绑定群口径）。
 
         :param groups: 多群消息列表
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
@@ -1474,18 +1064,59 @@ class ChatAnalysisReportService:
                     counts[uid] += 1
         return dict(counts)
 
+    @staticmethod
+    def _compute_bound_staff_message_counts(
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
+        bindings_map: Optional[Dict[str, ResponderResolution]],
+        slot_start_ms: int,
+        slot_end_ms: int,
+    ) -> Dict[str, int]:
+        """
+        绑定群口径的发送消息量：仅统计员工在其绑定群（resolution 有效回复人集合包含该员工）内
+        发出的 sender_type=2 消息；未绑定群、非绑定成员的消息均不计入。
+
+        :param groups: 多群消息列表
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param bindings_map: roomid → 解析结果（有效回复人集合 + 负责模式）
+        :type bindings_map: Optional[Dict[str, ResponderResolution]]
+        :param slot_start_ms: 时段下界（毫秒）
+        :param slot_end_ms: 时段上界（毫秒）
+        :return: wx_user_id → 时段内绑定群消息数
+        :rtype: Dict[str, int]
+        """
+        counts: Counter = Counter()
+        for roomid, _room_name, msgs in groups:
+            resolution = bindings_map.get(roomid) if bindings_map else None
+            if resolution is None:
+                continue
+            bound_set = resolution.responder_wx_user_ids
+            for m in msgs:
+                if int(m.get("sender_type") or 0) != 2:
+                    continue
+                msgtime = int(m.get("msgtime") or 0)
+                if msgtime < slot_start_ms or msgtime >= slot_end_ms:
+                    continue
+                uid = str(m.get("from_user") or "")
+                if uid and uid in bound_set:
+                    counts[uid] += 1
+        return dict(counts)
+
     async def _aggregate_staff_timeliness(
         self,
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
+        unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]] = None,
     ) -> Dict[str, Any]:
         """
         按负责模式双轨聚合员工时效（独占 / 共享 + 未匹配回复人）。
 
         :param events: 时段全部事件（归责投影）
         :type events: List[AttributionEvent]
-        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :param message_count_by_wx: wx_user_id → 时段内绑定群发送消息量（独占/共享轨道口径）
         :type message_count_by_wx: Dict[Optional[str], int]
+        :param unmatched_message_count_by_wx: 未匹配回复人的全群口径消息量（未绑定群无绑定概念）；
+            None 时回退使用 message_count_by_wx
+        :type unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]]
         :return: {exclusive, shared, unmatched_responders}
         :rtype: Dict[str, Any]
         """
@@ -1500,12 +1131,67 @@ class ChatAnalysisReportService:
         shared_track = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(
             shared_events, message_count_by_wx, dept_name_map
         )
-        unmatched_responders = self._aggregate_unmatched(none_events, message_count_by_wx)
+        unmatched_responders = self._aggregate_unmatched(
+            none_events,
+            unmatched_message_count_by_wx if unmatched_message_count_by_wx is not None else message_count_by_wx,
+        )
         return {
             "exclusive": exclusive_track,
             "shared": shared_track,
             "unmatched_responders": unmatched_responders,
         }
+
+    @staticmethod
+    def _aggregate_group_reply_stats(
+        events: List[AttributionEvent],
+        message_count_by_wx: Dict[Optional[str], int],
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
+    ) -> Dict[str, Any]:
+        """
+        全群口径员工群回复统计（不区分绑定关系）：回复量(群)=该员工回复过的去重群数，发送消息总数=时段内消息量。
+
+        与员工时效分析的区别：不按 responsibility_mode 过滤任何群（独占/共享/未绑定全部纳入）。
+        员工名三级兜底：事件 staff_name → 消息 from_user_name → "-"。
+
+        :param events: 时段全部归责事件
+        :type events: List[AttributionEvent]
+        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :type message_count_by_wx: Dict[Optional[str], int]
+        :param groups: 多群消息列表（用于未匹配回复人姓名兜底）
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序）
+        :rtype: Dict[str, Any]
+        """
+        wx_name_map: Dict[str, str] = {}
+        for _roomid, _room_name, msgs in groups:
+            for m in msgs:
+                if int(m.get("sender_type") or 0) != 2:
+                    continue
+                uid = str(m.get("from_user") or "")
+                name = str(m.get("from_user_name") or "").strip()
+                if uid and name and uid not in wx_name_map:
+                    wx_name_map[uid] = name
+
+        by_wx: Dict[str, Dict[str, Any]] = {}
+        for e in events:
+            if e.responder_type != 2 or e.reply_duration_seconds is None or not e.responder_wx_user_id:
+                continue
+            entry = by_wx.setdefault(e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None})
+            entry["replied_rooms"].add(e.roomid)
+            if not entry["staff_name"] and e.staff_name:
+                entry["staff_name"] = e.staff_name
+
+        items = [
+            {
+                "responder_wx_user_id": wx,
+                "staff_name": v["staff_name"] or wx_name_map.get(wx) or "-",
+                "replied_room_count": len(v["replied_rooms"]),
+                "message_count": message_count_by_wx.get(wx, 0),
+            }
+            for wx, v in by_wx.items()
+        ]
+        items.sort(key=lambda item: (-item["replied_room_count"], item["responder_wx_user_id"]))
+        return {"items": items}
 
     @staticmethod
     def _aggregate_unmatched(
@@ -1590,14 +1276,20 @@ class ChatAnalysisReportService:
         "over_30",
         "unanswered",
     )
-    _TAG_LABELS: Dict[str, str] = {
-        "novice": "小白用户",
-        "veteran": "资深老客",
-        "picky": "挑剔型",
-        "fan": "忠实粉丝",
-        "bargain_hunter": "薅羊毛",
-        "regular": "普通客户",
+    _REPLY_BUCKET_LABELS: Dict[str, str] = {
+        "under_5": "0-5分钟",
+        "5_10": "5-10分钟",
+        "10_15": "10-15分钟",
+        "15_30": "15-30分钟",
+        "over_30": "30分钟+",
     }
+    _REPLY_BUCKET_ORDER_MD: Tuple[str, ...] = (
+        "under_5",
+        "5_10",
+        "10_15",
+        "15_30",
+        "over_30",
+    )
     _SLOT_LABELS: Dict[str, str] = {
         "morning": "上午(6-12)",
         "afternoon": "下午(12-18)",
@@ -1605,15 +1297,58 @@ class ChatAnalysisReportService:
         "night": "夜间(0-6)",
     }
 
+    def _render_staff_reply_buckets_md(self, report: ChatAnalysisReport) -> List[str]:
+        """
+        渲染绑定员工回复时间细分表（独占轨按部门 + 共享轨个人首响贡献，各一张分桶明细表）。
+
+        :param report: 报告 ORM（读取 staff_snapshot_json）
+        :type report: ChatAnalysisReport
+        :return: Markdown 行列表（无数据时返回占位行）
+        :rtype: List[str]
+        """
+        snap = report.staff_snapshot_json or {}
+        exclusive = snap.get("exclusive", {}) or {}
+        shared = snap.get("shared", {}) or {}
+        lines: List[str] = []
+        header = ["员工"] + [self._REPLY_BUCKET_LABELS[k] for k in self._REPLY_BUCKET_ORDER_MD] + ["合计已回复"]
+
+        def _table(items: List[Dict[str, Any]]) -> List[str]:
+            rows: List[str] = [
+                "| " + " | ".join(header) + " |",
+                "|" + "---|" * len(header),
+            ]
+            for item in items:
+                buckets = item.get("reply_time_buckets", {}) or {}
+                counts = [int(buckets.get(k, 0)) for k in self._REPLY_BUCKET_ORDER_MD]
+                name = item.get("staff_name") or item.get("responder_wx_user_id") or "-"
+                rows.append("| " + " | ".join([name] + [str(c) for c in counts] + [str(sum(counts))]) + " |")
+            return rows
+
+        exclusive_rows: List[Dict[str, Any]] = []
+        for dept in exclusive.get("departments", []) or []:
+            exclusive_rows.extend(dept.get("staffs", []) or [])
+        exclusive_rows.extend(exclusive.get("unassigned_department_staffs", []) or [])
+        if exclusive_rows:
+            lines.append("### 独占组（个人归责）")
+            lines += _table(exclusive_rows)
+
+        shared_rows = shared.get("individual_contrib", []) or []
+        if shared_rows:
+            if lines:
+                lines.append("")
+            lines.append("### 共享组（首响归属）")
+            lines += _table(shared_rows)
+
+        if not lines:
+            lines.append("_暂无绑定员工回复数据（需先完成群绑定）_")
+        return lines
+
     def _build_markdown(
         self,
         report: ChatAnalysisReport,
         demand_result: DemandAnalysisResult,
-        sentiment_result: SentimentAnalysisResult,
         service_result: ServiceQualityResult,
         product_result: ProductIssuesResult,
-        risk_result: RiskAnalysisResult,
-        segmentation_result: CustomerSegmentationResult,
         timeout_events: List[Any],
         timeout_total: int,
     ) -> str:
@@ -1652,9 +1387,14 @@ class ChatAnalysisReportService:
             lines.append(f"| {self._BUCKET_LABELS[k]} | {cnt} | {round(cnt / total_b * 100, 1)}% |")
         lines.append("")
 
-        # 二、行为数据
+        # 二、绑定员工回复时间细分（每员工细分分桶）
+        lines.append("## 二、绑定员工回复时间细分")
+        lines += self._render_staff_reply_buckets_md(report)
+        lines.append("")
+
+        # 三、行为数据
         beh = report.behavior_analysis_json or {}
-        lines.append("## 二、行为数据")
+        lines.append("## 三、行为数据")
         lines.append(f"- 客户消息总数: **{beh.get('customer_message_count', 0)}**")
         slot_dist = beh.get("slot_distribution", {}) or {}
         if slot_dist:
@@ -1670,8 +1410,8 @@ class ChatAnalysisReportService:
         lines.append(f"- @客服次数: **{beh.get('at_service_count', 0)}**")
         lines.append("")
 
-        # 三、诉求内容
-        lines.append("## 三、诉求内容分析")
+        # 四、诉求内容
+        lines.append("## 四、诉求内容分析")
         topics = demand_result.topics
         if topics:
             lines.append("### 主题分布")
@@ -1698,25 +1438,6 @@ class ChatAnalysisReportService:
                     f"| {cat_labels.get(d.category, d.category)} | {d.title} | {d.detail} | {customer} | {room} |"
                 )
             lines.append("")
-
-        # 四、客户情绪
-        lines.append("## 四、客户情绪分析")
-        summ = sentiment_result.summary
-        lines.append(
-            f"- 正向 **{summ.positive_count}** / 中性 **{summ.neutral_count}** / 负向 **{summ.negative_count}**（高烈度 **{summ.high_intensity_negative}**）"
-        )
-        if sentiment_result.items:
-            lines += [
-                "",
-                "| 极性 | 烈度 | 客户 | 群 | 内容摘要 |",
-                "|---|---|---|---|---|",
-            ]
-            for it in sentiment_result.items[:30]:
-                customer = it.customer_name or it.customer_wx_user_id or "-"
-                room = it.room_name or it.roomid or "-"
-                content = (it.content or "")[:50].replace("|", "/").replace("\n", " ")
-                lines.append(f"| {it.polarity} | {it.intensity} | {customer} | {room} | {content} |")
-        lines.append("")
 
         # 五、服务效果
         lines.append("## 五、服务效果分析")
@@ -1768,39 +1489,8 @@ class ChatAnalysisReportService:
             lines.append("_暂无_")
         lines.append("")
 
-        # 七、社群风险
-        lines.append("## 七、社群风险")
-        if risk_result.group_atmosphere:
-            lines.append(f"- 群氛围: {risk_result.group_atmosphere}")
-        if risk_result.items:
-            kind_labels = {
-                "advertisement": "广告引流",
-                "public_opinion": "舆情",
-                "group_complaint": "群体投诉",
-                "violation": "违规",
-                "competitor": "竞品",
-            }
-            lines += ["", "| 类别 | 描述 | 严重度 |", "|---|---|---|"]
-            for r in risk_result.items:
-                lines.append(f"| {kind_labels.get(r.kind, r.kind)} | {r.description} | {r.severity} |")
-        else:
-            lines.append("- 未识别到明显风险")
-        lines.append("")
-
-        # 八、客户分层画像
-        lines.append("## 八、客户分层画像")
-        if segmentation_result.items:
-            lines += ["| 客户 | 标签 | 依据 | 发言数 |", "|---|---|---|---:|"]
-            for seg in segmentation_result.items:
-                tag = self._TAG_LABELS.get(seg.tag, seg.tag)
-                name = seg.customer_name or seg.customer_wx_user_id
-                lines.append(f"| {name} | {tag} | {seg.reason} | {seg.message_count} |")
-        else:
-            lines.append("_暂无_")
-        lines.append("")
-
-        # 九、超时会话清单
-        lines.append(f"## 九、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
+        # 七、超时会话清单
+        lines.append(f"## 七、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
         if not timeout_events:
             lines.append("_暂无超时会话_")
         else:

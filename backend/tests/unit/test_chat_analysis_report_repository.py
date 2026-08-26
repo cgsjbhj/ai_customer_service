@@ -89,7 +89,7 @@ async def _add_event(
 
 
 async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
-    """overview 为纯时长口径：平均等待/超时数/超时率/未回复数，不再有 buckets。"""
+    """overview 纯时长口径 KPI + 回复时长分桶分布（buckets 按事件 bucket 列 group-by 计数）。"""
     report_date = date(2026, 8, 1)
     department = Department(name="客服部", code="service")
     db_session.add(department)
@@ -102,6 +102,7 @@ async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
         db_session,
         report_date,
         "q1",
+        bucket="1_5",
         responder_type=2,
         staff=staff,
         reply_msgid="m1",
@@ -113,6 +114,7 @@ async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
         db_session,
         report_date,
         "q2",
+        bucket="5_15",
         responder_type=2,
         staff=staff,
         reply_msgid="m2",
@@ -136,7 +138,15 @@ async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
     assert ov["unanswered_count"] == 1
     assert ov["customer_count"] == 4
     assert ov["staff_count"] == 1
-    assert "buckets" not in ov
+    # 分桶分布：q1=1_5、q2=5_15、q3=unanswered、q4 默认 under_1，其余分桶补 0
+    assert ov["buckets"] == {
+        "under_1": 1,
+        "1_5": 1,
+        "5_15": 1,
+        "15_30": 0,
+        "over_30": 0,
+        "unanswered": 1,
+    }
 
 
 async def test_list_timeout_conversations_filters_by_is_timeout_or_unanswered(

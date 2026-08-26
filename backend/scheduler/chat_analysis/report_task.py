@@ -8,6 +8,7 @@
 
 from datetime import datetime, timedelta, timezone
 
+from app.core.config import settings
 from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
 from app.services.chat_analysis_report import ChatAnalysisReportService
 from scheduler.reclaim import reclaim_stale_generating
@@ -28,6 +29,8 @@ async def daily_chat_analysis_report(ctx: TaskContext) -> None:
     """
     每日聊天分析报告批处理：回收僵死 generating，清空并重生成前一日 day + evening 两时段。
     报告生成完成后由 process_date 自动触发企微推送。
+    部署层可通过 ``CHAT_ANALYSIS_LLM_ENABLED=false`` 关闭 LLM 调用（skip_llm 模式，
+    报告仍生成配对/KPI/行为数据，代码能力保留）。
 
     :param ctx: 任务运行上下文（含 db）
     :type ctx: TaskContext
@@ -37,8 +40,11 @@ async def daily_chat_analysis_report(ctx: TaskContext) -> None:
     today = datetime.now(CST).date()
     target = today - timedelta(days=1)
     reclaimed = await reclaim_stale_generating(ctx.db, ChatAnalysisReportRepository)
+    skip_llm = not settings.CHAT_ANALYSIS_LLM_ENABLED
+    if skip_llm:
+        logger.info("聊天分析报告 LLM 调用已被关闭（CHAT_ANALYSIS_LLM_ENABLED=false），以 skip_llm 模式运行")
     service = ChatAnalysisReportService(ctx.db)
-    outcomes = await service.process_date(target, clear_existing=True)
+    outcomes = await service.process_date(target, clear_existing=True, skip_llm=skip_llm)
     logger.info(
         "聊天分析报告批处理完成: date=%s outcomes=%s reclaimed=%s",
         target.isoformat(),

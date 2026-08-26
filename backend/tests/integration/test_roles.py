@@ -68,6 +68,15 @@ class TestCreateRole:
 
     async def test_create_admin_role_twice(self, auth_client: AsyncClient) -> None:
         """验证创建第二个管理员角色返回 400"""
+        first = await auth_client.post(
+            "/roles",
+            json={
+                "name": "管理员0",
+                "code": "admin-0",
+                "is_admin": True,
+            },
+        )
+        assert first.status_code == 200
         resp = await auth_client.post(
             "/roles",
             json={

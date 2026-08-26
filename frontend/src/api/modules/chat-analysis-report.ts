@@ -10,9 +10,18 @@ export interface OverviewKpi {
   unanswered_count: number
   customer_count: number
   staff_count: number
+  buckets?: Partial<Record<'under_1' | '1_5' | '5_15' | '15_30' | 'over_30' | 'unanswered', number>>
 }
 
 // ── 员工时效：独占轨 ──────────────────────────────────
+// 细分回复时长分桶（0-5/5-10/10-15/15-30/30+ 分钟）计数
+export interface ReplyTimeBuckets {
+  under_5: number
+  '5_10': number
+  '10_15': number
+  '15_30': number
+  over_30: number
+}
 export interface StaffTimelinessItem {
   staff_id: number | null
   staff_name: string | null
@@ -23,6 +32,7 @@ export interface StaffTimelinessItem {
   avg_reply_seconds: number
   median_reply_seconds: number | null
   p90_reply_seconds: number | null
+  reply_time_buckets?: Partial<ReplyTimeBuckets>
   timeout_count: number
   timeout_rate: number
   miss_count: number
@@ -56,6 +66,7 @@ export interface SharedIndividualContrib {
   avg_reply_seconds: number
   median_reply_seconds: number | null
   p90_reply_seconds: number | null
+  reply_time_buckets?: Partial<ReplyTimeBuckets>
   timeout_count: number
   timeout_rate: number
 }
@@ -134,27 +145,6 @@ export interface DemandData {
   top_questions?: Array<{ question: string; count: number; evidence_message_ids: string[] }>
 }
 
-// ── 客户情绪 ──────────────────────────────────────────
-export interface SentimentSummary {
-  positive_count: number
-  neutral_count: number
-  negative_count: number
-  high_intensity_negative: number
-}
-export interface SentimentItem {
-  polarity: string
-  intensity: string
-  category: string
-  target_staff_name?: string | null
-  target_wx_user_id?: string | null
-  content: string
-  evidence_message_ids: string[]
-}
-export interface SentimentData {
-  summary?: SentimentSummary
-  items?: SentimentItem[]
-}
-
 // ── 服务效果 ──────────────────────────────────────────
 export interface ServiceIssue {
   category: string
@@ -185,30 +175,6 @@ export interface ProductIssue {
 }
 export interface ProductIssuesData {
   items?: ProductIssue[]
-}
-
-// ── 社群风险 ──────────────────────────────────────────
-export interface RiskEvent {
-  kind: string
-  description: string
-  severity: string
-  evidence_message_ids: string[]
-}
-export interface RiskData {
-  group_atmosphere?: string
-  items?: RiskEvent[]
-}
-
-// ── 客户分层 ──────────────────────────────────────────
-export interface CustomerSegment {
-  customer_wx_user_id: string
-  customer_name?: string | null
-  tag: string
-  reason: string
-  message_count: number
-}
-export interface SegmentationData {
-  items?: CustomerSegment[]
 }
 
 // ── 超时会话 ──────────────────────────────────────────
@@ -246,11 +212,8 @@ export interface ModuleStatusData {
   staff_timeliness: boolean
   customer_volume: boolean
   demand: boolean
-  sentiment: boolean
   service_quality: boolean
   product_issues: boolean
-  risk: boolean
-  segmentation: boolean
   timeout: boolean
 }
 
@@ -295,20 +258,11 @@ export function getCustomerVolume(report_date: string, time_slot: TimeSlot, top_
 export function getDemand(report_date: string, time_slot: TimeSlot): Promise<DemandData> {
   return request.post('/chat-analysis/demand', { report_date, time_slot }) as unknown as Promise<DemandData>
 }
-export function getSentiment(report_date: string, time_slot: TimeSlot): Promise<SentimentData> {
-  return request.post('/chat-analysis/sentiment', { report_date, time_slot }) as unknown as Promise<SentimentData>
-}
 export function getServiceQuality(report_date: string, time_slot: TimeSlot): Promise<ServiceQualityData> {
   return request.post('/chat-analysis/service-quality', { report_date, time_slot }) as unknown as Promise<ServiceQualityData>
 }
 export function getProductIssues(report_date: string, time_slot: TimeSlot): Promise<ProductIssuesData> {
   return request.post('/chat-analysis/product-issues', { report_date, time_slot }) as unknown as Promise<ProductIssuesData>
-}
-export function getRisk(report_date: string, time_slot: TimeSlot): Promise<RiskData> {
-  return request.post('/chat-analysis/risk', { report_date, time_slot }) as unknown as Promise<RiskData>
-}
-export function getSegmentation(report_date: string, time_slot: TimeSlot): Promise<SegmentationData> {
-  return request.post('/chat-analysis/segmentation', { report_date, time_slot }) as unknown as Promise<SegmentationData>
 }
 export interface ReportMarkdown {
   markdown: string
@@ -335,4 +289,30 @@ export function exportTimeoutConversations(requestData: {
   time_slot: TimeSlot
 }): Promise<TimeoutConversationExportData> {
   return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
+}
+
+// ── 员工群回复统计（全群口径，不区分绑定关系） ──────────
+export interface GroupReplyStatsItem {
+  responder_wx_user_id: string
+  staff_name: string
+  replied_room_count: number
+  message_count: number
+}
+export interface GroupReplyStatsData {
+  items: GroupReplyStatsItem[]
+}
+export function getGroupReplyStats(report_date: string, time_slot: TimeSlot): Promise<GroupReplyStatsData> {
+  return request.post('/chat-analysis/group-reply-stats', { report_date, time_slot }) as unknown as Promise<GroupReplyStatsData>
+}
+
+// ── 报告分享（静态 HTML 链接 + 企微推送） ────────────────
+export interface ReportShareData {
+  share_url: string
+  reused: boolean
+}
+export function shareReport(report_date: string, time_slot: TimeSlot): Promise<ReportShareData> {
+  return request.post('/chat-analysis/share', { report_date, time_slot }) as unknown as Promise<ReportShareData>
+}
+export function pushReportShare(report_date: string, time_slot: TimeSlot): Promise<ReportShareData> {
+  return request.post('/chat-analysis/share/push', { report_date, time_slot }) as unknown as Promise<ReportShareData>
 }

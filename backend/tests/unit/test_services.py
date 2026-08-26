@@ -61,6 +61,14 @@ class TestRoleService:
 
     async def test_create_admin_role_twice(self, db_session: AsyncSession) -> None:
         """验证创建第二个管理员角色抛 ADMIN_ROLE_EXISTS"""
+        await role_service.create_role(
+            db_session,
+            RoleCreate(
+                name="Admin First",
+                code="admin-first",
+                is_admin=True,
+            ),
+        )
         with pytest.raises(AppException) as exc:
             await role_service.create_role(
                 db_session,

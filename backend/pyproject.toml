@@ -32,6 +32,9 @@ dependencies = [
     "httpx>=0.28.1",
     "jieba>=0.42.1",
     "cos-python-sdk-v5>=1.9.0",
+    "markdown>=3.5",
+    # Windows 无系统时区库, zoneinfo("Asia/Shanghai") 依赖 tzdata 包
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [dependency-groups]

@@ -111,7 +111,7 @@ class TestRefreshToken:
 
     def test_create_and_decode(self) -> None:
         """验证 refresh_token 签发后能正确解析"""
-        created_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
+        created_at = datetime.now(timezone.utc)
         token = create_refresh_token(subject="42", device_id="dev-42", session_created_at=created_at)
         payload = decode_refresh_token(token)
         assert payload["sub"] == "42"
@@ -124,7 +124,7 @@ class TestRefreshToken:
 
     def test_jti_unique(self) -> None:
         """验证每次签发 jti 唯一"""
-        created_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
+        created_at = datetime.now(timezone.utc)
         t1 = create_refresh_token(subject="42", device_id="dev-42", session_created_at=created_at)
         t2 = create_refresh_token(subject="42", device_id="dev-42", session_created_at=created_at)
         p1 = decode_refresh_token(t1)
@@ -133,7 +133,7 @@ class TestRefreshToken:
 
     def test_exp_is_session_created_at_plus_7d(self) -> None:
         """验证 exp 绝对超时 = session_created_at + 7d, 不随签发时刻漂移 (D4)"""
-        created_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
+        created_at = datetime.now(timezone.utc)
         token = create_refresh_token(subject="42", device_id="dev-42", session_created_at=created_at)
         payload = decode_refresh_token(token)
         expected_exp = int((created_at + timedelta(days=7)).timestamp())
@@ -141,15 +141,15 @@ class TestRefreshToken:
 
     def test_session_created_at_serialized_as_unix_ts(self) -> None:
         """验证 session_created_at 序列化为 unix 时间戳 (UTC 整数秒)"""
-        created_at = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
+        created_at = datetime.now(timezone.utc)
         token = create_refresh_token(subject="42", device_id="dev-42", session_created_at=created_at)
         payload = decode_refresh_token(token)
         assert payload["session_created_at"] == int(created_at.timestamp())
 
     def test_naive_session_created_at_treated_as_utc(self) -> None:
         """验证 naive datetime 按 UTC 解释, 与 aware 等价"""
-        naive = datetime(2026, 8, 1, 12, 0, 0)
-        aware = datetime(2026, 8, 1, 12, 0, 0, tzinfo=timezone.utc)
+        naive = datetime.now()
+        aware = naive.replace(tzinfo=timezone.utc)
         t_naive = create_refresh_token(subject="1", device_id="dev-1", session_created_at=naive)
         t_aware = create_refresh_token(subject="1", device_id="dev-1", session_created_at=aware)
         assert decode_refresh_token(t_naive)["exp"] == decode_refresh_token(t_aware)["exp"]

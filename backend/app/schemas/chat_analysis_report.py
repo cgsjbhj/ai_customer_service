@@ -41,6 +41,10 @@ class StaffTimelinessItem(CSTBaseModel):
     avg_reply_seconds: float = 0
     median_reply_seconds: Optional[float] = None
     p90_reply_seconds: Optional[float] = None
+    reply_time_buckets: Dict[str, int] = Field(
+        default_factory=dict,
+        description="细分回复时长分桶计数 0-5/5-10/10-15/15-30/30+ 分钟",
+    )
     timeout_count: int = 0
     timeout_rate: float = 0.0
     miss_count: int = 0
@@ -85,6 +89,10 @@ class SharedIndividualContrib(CSTBaseModel):
     avg_reply_seconds: float = 0
     median_reply_seconds: Optional[float] = None
     p90_reply_seconds: Optional[float] = None
+    reply_time_buckets: Dict[str, int] = Field(
+        default_factory=dict,
+        description="细分回复时长分桶计数 0-5/5-10/10-15/15-30/30+ 分钟",
+    )
     timeout_count: int = 0
     timeout_rate: float = 0.0
 
@@ -210,9 +218,38 @@ class ModuleStatusResponse(CSTBaseModel):
     staff_timeliness: bool = False
     customer_volume: bool = False
     demand: bool = False
-    sentiment: bool = False
     service_quality: bool = False
     product_issues: bool = False
-    risk: bool = False
-    segmentation: bool = False
     timeout: bool = False
+
+
+# ── 员工群回复统计（全群口径，不区分绑定关系） ─────────────
+class GroupReplyStatsRequest(ReportDateRequest):
+    """员工群回复统计请求。"""
+
+
+class GroupReplyStatsItem(CSTBaseModel):
+    """员工群回复统计单项：回复量(群)=去重回复群数，发送消息总数=时段内员工消息量。"""
+
+    responder_wx_user_id: str
+    staff_name: str = "-"
+    replied_room_count: int = 0
+    message_count: int = 0
+
+
+class GroupReplyStatsResponse(CSTBaseModel):
+    """员工群回复统计响应（按回复量(群)降序）。"""
+
+    items: List[GroupReplyStatsItem] = []
+
+
+# ── 报告分享（静态 HTML + COS + Redis token） ─────────────
+class ReportShareRequest(ReportDateRequest):
+    """报告分享签发/推送请求。"""
+
+
+class ReportShareResponse(CSTBaseModel):
+    """报告分享响应（COS 静态 HTML 访问链接）。"""
+
+    share_url: str
+    reused: bool = Field(default=False, description="是否复用既有未过期 token")

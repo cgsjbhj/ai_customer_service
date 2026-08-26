@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     CHAT_ANALYSIS_TIMEOUT_SECONDS: int = 900
     # 聊天分析连续重复消息爆发阈值：同一 (sender_type, from_user, content) 连续重复 >= 此值则整段丢弃（不进入分析）
     CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD: int = 5
+    # 聊天分析报告 LLM 总开关（部署层注入）：False 时定时任务以 skip_llm=True 运行，
+    # 跳过意图分类与三维 LLM 分析（配对/KPI/行为数据照常生成），不改代码即可启停大模型调用
+    # 默认关闭：定时任务报告当前仅需时效统计，避免无谓的大模型消耗；需要分析维度时置 True
+    CHAT_ANALYSIS_LLM_ENABLED: bool = False
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]
@@ -125,6 +129,12 @@ class Settings(BaseSettings):
     WEWORK_BOT_RECEIVERS: List[str] = ["wansilei"]
     # 接收标签 tagid 列表（JSON 字符串，与 RECEIVERS 可同时生效，totag 寻址）
     WEWORK_BOT_TAGS: List[int] = []
+
+    # ---- 报告分享（静态 HTML + COS + Redis token）----
+    # 分享 token / COS 文件有效期（天）：Redis 双向键 TTL 与过期清理任务共用此口径
+    REPORT_SHARE_TOKEN_TTL_DAYS: int = 30
+    # 每日报告批处理完成后自动签发分享链接并企微推送（默认关闭，IP 白名单就绪后开启）
+    REPORT_SHARE_AUTO_PUSH: bool = True
 
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"

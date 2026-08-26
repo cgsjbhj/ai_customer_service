@@ -7,9 +7,8 @@
 # @Desc: 有机云适配器 — login 鉴权 + token Redis 缓存 + 发送文本/图片消息 + 401 重试
 import json
 import time
-from typing import Any, Dict, Union
-import uu
 import uuid
+from typing import Any, Dict, Union
 
 import httpx
 

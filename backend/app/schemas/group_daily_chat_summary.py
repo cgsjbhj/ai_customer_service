@@ -11,7 +11,7 @@ from typing import List, Optional
 
 from pydantic import Field
 
-from app.schemas.chat_record import ALLOWED_PAGE_SIZES, ChatMessageItem
+from app.schemas.chat_record import ALLOWED_PAGE_SIZES
 from app.schemas.common import CSTBaseModel
 
 

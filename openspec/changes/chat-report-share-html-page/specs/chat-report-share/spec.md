@@ -1,0 +1,84 @@
+## MODIFIED Requirements
+
+### Requirement: 分享链接签发与复用
+
+系统 SHALL 为已生成（status=succeeded）的报告签发分享链接：token 为加密安全随机串，静态 HTML 由报告结构化数据（JSON 列 + 群回复/咨询量/超时会话聚合查询）渲染后上传 COS，返回的分享链接 SHALL 指向后端渲染接口（`{REPORT_SHARE_PAGE_BASE_URL}/share/report/{token}`）而非 COS 直链。同一报告在 token 有效期内重复请求分享 MUST 复用既有 token 与链接，不重复上传。基础 URL 未配置时系统 MUST 返回明确的业务错误。
+
+#### Scenario: 首次分享签发新链接
+
+- **WHEN** 对某日某时段已生成的报告请求分享
+- **THEN** 系统生成新 token、从结构化数据渲染 HTML 上传 COS、写入 Redis 记录（有效期 30 天）并返回渲染接口 URL
+
+#### Scenario: 有效期内重复分享复用链接
+
+- **WHEN** 报告已有未过期的分享 token 时再次请求分享
+- **THEN** 系统直接返回既有链接，不生成新 token、不重新上传
+
+#### Scenario: 报告未生成不可分享
+
+- **WHEN** 对不存在或未成功生成的报告请求分享
+- **THEN** 系统返回业务错误提示，不签发 token
+
+#### Scenario: 基础 URL 未配置
+
+- **WHEN** REPORT_SHARE_PAGE_BASE_URL 为空时请求签发分享
+- **THEN** 系统返回提示配置缺失的业务错误，不上传文件
+
+### Requirement: 分享页面静态可访问
+
+分享链接 SHALL 指向免登录的后端渲染接口：接口校验 token 后从 COS 读取静态 HTML 并以 `text/html; charset=utf-8` 返回，浏览器（含企微内置浏览器）MUST 直接渲染页面而非触发文件下载。token 失效或不存在时接口 SHALL 返回友好的失效提示页。
+
+#### Scenario: 免登录打开报告
+
+- **WHEN** 接收人在企微中点击分享链接
+- **THEN** 浏览器直接渲染静态 HTML 报告页，无需登录系统、无需下载文件
+
+#### Scenario: 链接失效
+
+- **WHEN** 打开的链接 token 已过期或不存在
+- **THEN** 接口返回提示"链接已失效或过期"的页面
+
+## ADDED Requirements
+
+### Requirement: 静态报告页内容与样式
+
+系统生成的分享 HTML SHALL 为单文件自包含页面（内联 CSS 与原生 JS，不依赖前端应用资源），按系统页面九大模块（一览图 KPI、超时会话清单、员工时效分布、员工群回复统计、行为数据、诉求内容分析、服务效果分析、产品/活动问题、客户咨询量 TOP）组织内容，视觉样式（配色、卡片、统计卡、表格、标签、区块标题）SHALL 与系统内报告页面保持一致，并适配移动端窄屏（viewport、表格横向滚动、响应式栅格）。页面头部 SHALL 仅展示"聊天分析报告、报告日期、时段"，MUST NOT 出现模型名称与提示词版本等实现细节。无数据的模块 SHALL 整块省略。所有来自用户会话内容的自由文本 MUST 经 HTML 转义以防止 XSS。
+
+#### Scenario: 页面样式与系统一致
+
+- **WHEN** 分享 HTML 在手机浏览器打开
+- **THEN** 九大模块以与系统页面一致的卡片、统计卡、表格、标签样式呈现，窄屏下表格可横向滚动
+
+#### Scenario: 头部不含实现细节
+
+- **WHEN** 渲染分享页头部
+- **THEN** 仅展示报告标题、日期与时段，不出现"模型"与"提示词版本"字样
+
+#### Scenario: 内容转义防注入
+
+- **WHEN** 报告数据中的文本字段包含 HTML 或 script 标签
+- **THEN** 渲染输出对其转义，页面不执行任何注入脚本
+
+#### Scenario: 空模块省略
+
+- **WHEN** 某模块对应数据为空（与 module-status 同口径）
+- **THEN** 分享页不渲染该模块区块
+
+### Requirement: 分享链接渲染接口
+
+系统 SHALL 提供免登录的分享页渲染接口 `GET /share/report/{token}`（浏览器链接直开场景，属页面型 GET 例外）：以 token 查 Redis 分享记录定位 COS 对象并代理返回静态 HTML；token 无效返回 404 提示页，COS 读取异常返回 500 提示页并记录告警日志。该接口 MUST 挂载于全局认证之外，且响应 MUST NOT 缓存（Cache-Control: no-cache）。
+
+#### Scenario: 有效 token 返回报告页
+
+- **WHEN** 携带有效 token 请求 GET /share/report/{token}（无登录态）
+- **THEN** 接口返回 200 与 text/html 报告页
+
+#### Scenario: 无效 token 返回失效页
+
+- **WHEN** 携带过期或不存在的 token 请求
+- **THEN** 接口返回 404 与"链接已失效或过期"提示页
+
+#### Scenario: COS 读取失败
+
+- **WHEN** token 有效但 COS 对象读取抛异常
+- **THEN** 接口返回 500 提示页并记录异常日志

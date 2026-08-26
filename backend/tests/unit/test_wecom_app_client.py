@@ -14,7 +14,6 @@ import pytest
 from app.core import wecom_app_client as mod
 from app.core.wecom_app_client import (
     WecomAppClient,
-    WecomSendResult,
     _truncate,
     get_wecom_client,
     reset_wecom_client_for_test,
@@ -236,45 +235,3 @@ class TestConfiguredEntry:
         body = http.post.await_args.kwargs["json"]
         assert body["touser"] == "jinsong" and body["totag"] == "24"
         assert result.ok and result.msgid == "m4"
-
-
-class TestNotifyService:
-    async def test_send_report_failure_not_raise(self) -> None:
-        from unittest.mock import MagicMock as MM
-
-        from app.services import wecom_notify_service
-
-        report = MM()
-        report.report_markdown = "# r"
-        report.report_date = "2026-08-25"
-        report.time_slot = "slot1"
-        fail = WecomSendResult(ok=False, errcode=-1, errmsg="no receivers")
-        with patch.object(wecom_notify_service, "send_markdown_to_configured", new=AsyncMock(return_value=fail)):
-            out = await wecom_notify_service.send_report_markdown(report)
-        assert out == {}  # 失败返回空 dict 不抛
-
-    async def test_send_report_success_shape(self) -> None:
-        from unittest.mock import MagicMock as MM
-
-        from app.services import wecom_notify_service
-
-        report = MM()
-        report.report_markdown = "# r"
-        report.report_date = "2026-08-25"
-        report.time_slot = "slot1"
-        ok = WecomSendResult(ok=True, errcode=0, errmsg="ok", msgid="m5")
-        with patch.object(wecom_notify_service, "send_markdown_to_configured", new=AsyncMock(return_value=ok)):
-            out = await wecom_notify_service.send_report_markdown(report)
-        assert out == {"errcode": 0, "errmsg": "ok", "msgid": "m5"}
-
-    async def test_send_report_empty_markdown_skips(self) -> None:
-        from unittest.mock import MagicMock as MM
-
-        from app.services import wecom_notify_service
-
-        report = MM()
-        report.report_markdown = ""
-        with patch.object(wecom_notify_service, "send_markdown_to_configured", new=AsyncMock()) as mocked:
-            out = await wecom_notify_service.send_report_markdown(report)
-        assert out == {}
-        mocked.assert_not_awaited()

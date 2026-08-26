@@ -36,7 +36,6 @@ vi.mock('@/api/modules/chat-analysis-report', () => ({
   getSegmentation: vi.fn().mockResolvedValue(null),
   getTimeoutConversations: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   exportTimeoutConversations: vi.fn().mockResolvedValue({ filename: 'x.xlsx', content_base64: '' }),
-  getReportMarkdown: vi.fn(),
   getGroupReplyStats: vi.fn().mockResolvedValue({ items: [] }),
   pushReportShare: vi.fn().mockResolvedValue({ share_url: 'https://cos.example.com/report.html', reused: false }),
 }))
@@ -285,7 +284,9 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const btn = wrapper.findAll('div').find((d) => d.text() === '分享推送（企微）')
+    // 按钮组只剩分享按钮后，外层 Space stub div 的文本也与按钮一致；取最后一个（最内层按钮）匹配
+    const matches = wrapper.findAll('div').filter((d) => d.text() === '分享推送（企微）')
+    const btn = matches[matches.length - 1]
     expect(btn).toBeTruthy()
     await btn!.trigger('click')
     await flushPromises()
@@ -294,6 +295,15 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(api.pushReportShare).toHaveBeenCalledWith('2026-08-01', 'day')
     expect(writeText).toHaveBeenCalledWith('https://cos.example.com/report.html')
     expect(message.success).toHaveBeenCalledWith('分享链接已推送至企微，并复制到剪贴板')
+    wrapper.unmount()
+  })
+
+  it('no markdown download button in the filter card', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('下载报告')
+    expect(wrapper.text()).not.toContain('(.md)')
     wrapper.unmount()
   })
 })

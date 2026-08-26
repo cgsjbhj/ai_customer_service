@@ -44,7 +44,6 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--skip-llm", action="store_true", help="跳过 LLM 分析，仅算配对+KPI")
     parser.add_argument("--max-rooms", type=int, default=None, help="LLM 只分析消息最多的前 N 个群")
-    parser.add_argument("--no-markdown", action="store_true", help="不生成 Markdown 全文")
     parser.add_argument(
         "--clear",
         action="store_true",
@@ -80,7 +79,6 @@ async def run(
     time_slots: Optional[List[str]],
     skip_llm: bool,
     max_llm_rooms: Optional[int],
-    markdown: bool,
     clear_existing: bool,
 ) -> Dict[str, Dict[str, str]]:
     """
@@ -97,14 +95,13 @@ async def run(
                 report_date,
                 skip_llm=skip_llm,
                 max_llm_rooms=max_llm_rooms,
-                markdown=markdown,
                 time_slots=time_slots,
                 clear_existing=clear_existing,
             )
             overall[report_date.isoformat()] = outcomes
             print(
                 f"date={report_date.isoformat()} outcomes={outcomes} "
-                f"skip_llm={skip_llm} max_llm_rooms={max_llm_rooms} markdown={markdown} clear={clear_existing}"
+                f"skip_llm={skip_llm} max_llm_rooms={max_llm_rooms} clear={clear_existing}"
             )
     return overall
 
@@ -120,7 +117,6 @@ def main() -> None:
             time_slots,
             args.skip_llm,
             args.max_rooms,
-            not args.no_markdown,
             args.clear,
         )
     )

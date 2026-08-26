@@ -7,10 +7,10 @@
 # @Desc: 归责策略单测 — 独占个人归责 / 共享首响归属+团队漏接 / 去重群数 / 时长统计
 
 from app.services.attribution_strategy import (
-    AttributionEvent,
-    AttributionStrategyFactory,
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    AttributionEvent,
+    AttributionStrategyFactory,
     _reply_time_bucket,
 )
 

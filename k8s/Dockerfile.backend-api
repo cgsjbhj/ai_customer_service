@@ -24,18 +24,18 @@ ENV DEBIAN_FRONTEND=noninteractive \
     LC_ALL=C.UTF-8 \
     TZ=Asia/Shanghai \
     UV_PYTHON=/usr/local/bin/python3.12 \
-    UV_INDEX_URL="http://mirrors.tencentyun.com/pypi/simple/" \
+    UV_INDEX_URL="https://mirrors.tencentyun.com/pypi/simple/" \
     UV_HTTP_TIMEOUT=300
 
 # 覆写 apt 源为腾讯云镜像（DEB822 格式），加速国内构建
 RUN echo "Types: deb" > /etc/apt/sources.list.d/debian.sources \
-    && echo "URIs: http://mirrors.tencentyun.com/debian" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: https://mirrors.tencentyun.com/debian" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Suites: trixie trixie-updates" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources \
     && echo "" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Types: deb" >> /etc/apt/sources.list.d/debian.sources \
-    && echo "URIs: http://mirrors.tencentyun.com/debian-security" >> /etc/apt/sources.list.d/debian.sources \
+    && echo "URIs: https://mirrors.tencentyun.com/debian-security" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Suites: trixie-security" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Components: main" >> /etc/apt/sources.list.d/debian.sources \
     && echo "Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp" >> /etc/apt/sources.list.d/debian.sources
@@ -48,17 +48,26 @@ RUN apt update && apt install -y --no-install-recommends \
     && echo $TZ > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
-# ── 2. 安装 uv ───────────────────────────────────────────────────────
-RUN pip install --no-cache-dir 'uv==0.6.*' \
-    --index-url http://mirrors.tencentyun.com/pypi/simple/ \
-    --trusted-host mirrors.tencentyun.com
+# ── 2. 安装 uv（与开发者本机版本对齐，重解析行为才可复现）─────────────
+RUN pip install --no-cache-dir 'uv==0.10.*' \
+    --index-url "$UV_INDEX_URL"
 
 # ── 3. 工作目录 ──────────────────────────────────────────────────────
 WORKDIR /app
 
 # ── 4. 安装项目依赖 ──────────────────────────────────────────────────
+# uv sync --frozen 严格按 uv.lock 锁死的 URL 下载（UV_INDEX_URL 对其不生效），
+# 而 git 的 uv.lock 锁的是官方 files.pythonhosted.org，构建时走公网极慢。
+# 故先用镜像重解析换 URL（版本集不变），护栏 diff 确保 name+version 集合与
+# git lock 完全一致（镜像同步滞后导致解析漂移时构建立即失败），再 frozen sync。
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN cp uv.lock uv.lock.git \
+    && uv lock --index-url "$UV_INDEX_URL" \
+    && grep -E '^(name|version) = ' uv.lock.git | sort > /tmp/pairs.git \
+    && grep -E '^(name|version) = ' uv.lock | sort > /tmp/pairs.new \
+    && diff /tmp/pairs.git /tmp/pairs.new \
+    && rm -f uv.lock.git /tmp/pairs.* \
+    && uv sync --frozen --no-dev --no-install-project
 
 # ── 5. 复制源码 ──────────────────────────────────────────────────────
 COPY app/           app/

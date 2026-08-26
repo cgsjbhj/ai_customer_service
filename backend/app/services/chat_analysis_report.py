@@ -45,8 +45,8 @@ from app.core.config import settings
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 from app.repositories.binding_group import ResponderResolution
 from app.repositories.chat_analysis_report import (
-    ChatAnalysisReportRepository,
     DEFAULT_TOP_N,
+    ChatAnalysisReportRepository,
 )
 from app.repositories.chat_record import ChatRecordRepository
 from app.repositories.department import DepartmentRepository
@@ -54,18 +54,15 @@ from app.repositories.room import RoomRepository
 from app.repositories.staff import StaffRepository
 from app.repositories.wecom_user import WecomExternalUserRepository
 from app.services.attribution_strategy import (
-    AttributionEvent,
-    AttributionStrategyFactory,
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    AttributionEvent,
+    AttributionStrategyFactory,
 )
 from app.services.chat_analysis_pairing import PairingEvent, ReplyPairingService
 from app.services.message_filters import drop_notice_messages, is_notice_message
 from app.services.room_service import map_roomid_to_bound_responders
 from app.services.timeout_specification import TimeoutSpecification
-
-# 企微推送暂未启用，保留 import 以便快速恢复（取消 process_date 内注释即可）
-from app.services.wecom_notify_service import send_report_markdown  # noqa: F401
 from utils.logger_setup import logger
 
 MAX_RETRY_COUNT = 3
@@ -701,7 +698,6 @@ class ChatAnalysisReportService:
         time_slot: str,
         skip_llm: bool = False,
         max_llm_rooms: Optional[int] = None,
-        markdown: bool = True,
     ) -> str:
         """
         处理某日某时段的跨群聊天分析报告。
@@ -709,7 +705,6 @@ class ChatAnalysisReportService:
         :param time_slot: day / evening / night
         :param skip_llm: True 时跳过 LLM 分析
         :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
-        :param markdown: True 时生成 Markdown 全文
         :return: succeeded / skipped / failed
         :rtype: str
         """
@@ -919,26 +914,6 @@ class ChatAnalysisReportService:
             report.status = "succeeded"
             report.generated_at = datetime.now(timezone.utc)
             report.last_error = last_error
-            # Markdown 全文
-            if markdown:
-                try:
-                    timeout_events, timeout_total = await self.repository.list_timeout_conversations(
-                        report_date, time_slot, 1, 50
-                    )
-                    report.report_markdown = self._build_markdown(
-                        report=report,
-                        demand_result=demand_result,
-                        service_result=service_result,
-                        product_result=product_result,
-                        timeout_events=timeout_events,
-                        timeout_total=timeout_total,
-                    )
-                except Exception as exc:
-                    logger.opt(exception=True).warning(
-                        "Markdown 生成失败: error_type={} error={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
             await self.db.commit()
             # 报告重生成成功 → 使旧分享 token/文件即时失效（局部 import 规避与 share service 的循环依赖；
             # 分享功能依赖缺失/失效异常均不阻断报告生成主流程）
@@ -997,7 +972,6 @@ class ChatAnalysisReportService:
         report_date: date,
         skip_llm: bool = False,
         max_llm_rooms: Optional[int] = None,
-        markdown: bool = True,
         time_slots: Optional[List[str]] = None,
         clear_existing: bool = False,
     ) -> Dict[str, str]:
@@ -1020,12 +994,7 @@ class ChatAnalysisReportService:
                 slot,
                 skip_llm=skip_llm,
                 max_llm_rooms=max_llm_rooms,
-                markdown=markdown,
             )
-        # 企微机器人推送（暂未启用：需先在企微后台配置「企业可信 IP」+ 校验 Secret）
-        # 待 IP 白名单与 Secret 就绪后，取消下方注释即可自动推送成功的报告
-        # for report in await self.repository.list_succeeded_by_date(report_date):
-        #     await send_report_markdown(report)
         return results
 
     async def _map_department_names(self, department_ids: List[int]) -> Dict[int, str]:
@@ -1257,267 +1226,3 @@ class ChatAnalysisReportService:
             sorted(grouped.values(), key=lambda department: department["department_id"]),
             unassigned_department_staffs,
         )
-
-    # ---------------- Markdown 生成 ----------------
-
-    _BUCKET_LABELS: Dict[str, str] = {
-        "under_1": "<1分钟",
-        "1_5": "1-5分钟",
-        "5_15": "5-15分钟",
-        "15_30": "15-30分钟",
-        "over_30": ">30分钟",
-        "unanswered": "未回复",
-    }
-    _BUCKET_ORDER_MD: Tuple[str, ...] = (
-        "under_1",
-        "1_5",
-        "5_15",
-        "15_30",
-        "over_30",
-        "unanswered",
-    )
-    _REPLY_BUCKET_LABELS: Dict[str, str] = {
-        "under_5": "0-5分钟",
-        "5_10": "5-10分钟",
-        "10_15": "10-15分钟",
-        "15_30": "15-30分钟",
-        "over_30": "30分钟+",
-    }
-    _REPLY_BUCKET_ORDER_MD: Tuple[str, ...] = (
-        "under_5",
-        "5_10",
-        "10_15",
-        "15_30",
-        "over_30",
-    )
-    _SLOT_LABELS: Dict[str, str] = {
-        "morning": "上午(6-12)",
-        "afternoon": "下午(12-18)",
-        "evening": "晚间(18-24)",
-        "night": "夜间(0-6)",
-    }
-
-    def _render_staff_reply_buckets_md(self, report: ChatAnalysisReport) -> List[str]:
-        """
-        渲染绑定员工回复时间细分表（独占轨按部门 + 共享轨个人首响贡献，各一张分桶明细表）。
-
-        :param report: 报告 ORM（读取 staff_snapshot_json）
-        :type report: ChatAnalysisReport
-        :return: Markdown 行列表（无数据时返回占位行）
-        :rtype: List[str]
-        """
-        snap = report.staff_snapshot_json or {}
-        exclusive = snap.get("exclusive", {}) or {}
-        shared = snap.get("shared", {}) or {}
-        lines: List[str] = []
-        header = ["员工"] + [self._REPLY_BUCKET_LABELS[k] for k in self._REPLY_BUCKET_ORDER_MD] + ["合计已回复"]
-
-        def _table(items: List[Dict[str, Any]]) -> List[str]:
-            rows: List[str] = [
-                "| " + " | ".join(header) + " |",
-                "|" + "---|" * len(header),
-            ]
-            for item in items:
-                buckets = item.get("reply_time_buckets", {}) or {}
-                counts = [int(buckets.get(k, 0)) for k in self._REPLY_BUCKET_ORDER_MD]
-                name = item.get("staff_name") or item.get("responder_wx_user_id") or "-"
-                rows.append("| " + " | ".join([name] + [str(c) for c in counts] + [str(sum(counts))]) + " |")
-            return rows
-
-        exclusive_rows: List[Dict[str, Any]] = []
-        for dept in exclusive.get("departments", []) or []:
-            exclusive_rows.extend(dept.get("staffs", []) or [])
-        exclusive_rows.extend(exclusive.get("unassigned_department_staffs", []) or [])
-        if exclusive_rows:
-            lines.append("### 独占组（个人归责）")
-            lines += _table(exclusive_rows)
-
-        shared_rows = shared.get("individual_contrib", []) or []
-        if shared_rows:
-            if lines:
-                lines.append("")
-            lines.append("### 共享组（首响归属）")
-            lines += _table(shared_rows)
-
-        if not lines:
-            lines.append("_暂无绑定员工回复数据（需先完成群绑定）_")
-        return lines
-
-    def _build_markdown(
-        self,
-        report: ChatAnalysisReport,
-        demand_result: DemandAnalysisResult,
-        service_result: ServiceQualityResult,
-        product_result: ProductIssuesResult,
-        timeout_events: List[Any],
-        timeout_total: int,
-    ) -> str:
-        """把全部维度结果拼装成管理层日报 Markdown 全文。"""
-        rd = report.report_date.isoformat()
-        slot_label = SLOT_LABELS.get(report.time_slot, report.time_slot)
-        lines: List[str] = [f"# {rd} 聊天分析报告（{slot_label}）", ""]
-        gen_at = report.generated_at.strftime("%Y-%m-%d %H:%M:%S") if report.generated_at else "-"
-        lines += [
-            f"> 时段: {slot_label}",
-            f"> 生成时间: {gen_at}",
-            f"> 数据范围: {report.scan_window_start.strftime('%Y-%m-%d %H:%M')} ~ "
-            f"{report.scan_window_end.strftime('%Y-%m-%d %H:%M')}",
-            f"> 模型: {report.model_name or '-'} | 提示词版本: {report.prompt_version}",
-            "",
-        ]
-
-        # 一、一览图 KPI
-        ov = report.overview_json or {}
-        buckets = ov.get("buckets", {}) or {}
-        lines.append("## 一、一览图 KPI")
-        lines += [
-            f"- 总回合数: **{ov.get('total_turns', 0)}**（已过滤收尾话术）",
-            f"- 平均回复时长: **{ov.get('avg_reply_seconds', 0)} 秒**",
-            f"- 未回复数: **{ov.get('unanswered_count', 0)}**",
-            f"- 参与客户数: **{ov.get('customer_count', 0)}**",
-            f"- 活跃员工数: **{ov.get('staff_count', 0)}**",
-            "",
-            "### 回复时长分桶分布",
-            "| 分桶 | 次数 | 占比 |",
-            "|---|---:|---:|",
-        ]
-        total_b = sum(int(buckets.get(k, 0)) for k in self._BUCKET_ORDER_MD) or 1
-        for k in self._BUCKET_ORDER_MD:
-            cnt = int(buckets.get(k, 0))
-            lines.append(f"| {self._BUCKET_LABELS[k]} | {cnt} | {round(cnt / total_b * 100, 1)}% |")
-        lines.append("")
-
-        # 二、绑定员工回复时间细分（每员工细分分桶）
-        lines.append("## 二、绑定员工回复时间细分")
-        lines += self._render_staff_reply_buckets_md(report)
-        lines.append("")
-
-        # 三、行为数据
-        beh = report.behavior_analysis_json or {}
-        lines.append("## 三、行为数据")
-        lines.append(f"- 客户消息总数: **{beh.get('customer_message_count', 0)}**")
-        slot_dist = beh.get("slot_distribution", {}) or {}
-        if slot_dist:
-            lines.append("- 发言时段分布:")
-            for k in ("morning", "afternoon", "evening", "night"):
-                if k in slot_dist:
-                    v = slot_dist[k]
-                    lines.append(f"  - {self._SLOT_LABELS.get(k, k)}: {v.get('count', 0)} ({v.get('percent', 0)}%)")
-        layers = beh.get("customer_active_layers", {}) or {}
-        lines.append(
-            f"- 客户活跃分层: 活跃(≥10条) **{layers.get('active', 0)}** / 普通(3-9条) **{layers.get('regular', 0)}** / 潜水(<3条) **{layers.get('lurker', 0)}**"
-        )
-        lines.append(f"- @客服次数: **{beh.get('at_service_count', 0)}**")
-        lines.append("")
-
-        # 四、诉求内容
-        lines.append("## 四、诉求内容分析")
-        topics = demand_result.topics
-        if topics:
-            lines.append("### 主题分布")
-            for idx, t in enumerate(topics, 1):
-                sample = f" — 代表问题: {t.sample_question}" if t.sample_question else ""
-                lines.append(f"{idx}. **{t.topic}** ({t.count} 次){sample}")
-            lines.append("")
-        demands = demand_result.demands
-        if demands:
-            cat_labels = {
-                "consultation": "咨询",
-                "feedback": "反馈",
-                "complaint": "投诉",
-                "suggestion": "建议",
-                "order": "成交",
-                "irrelevant": "无关",
-            }
-            lines.append("### 诉求分类")
-            lines += ["| 类别 | 诉求 | 说明 | 客户 | 群 |", "|---|---|---|---|---|"]
-            for d in demands:
-                customer = d.customer_name or d.customer_wx_user_id or "-"
-                room = d.room_name or d.roomid or "-"
-                lines.append(
-                    f"| {cat_labels.get(d.category, d.category)} | {d.title} | {d.detail} | {customer} | {room} |"
-                )
-            lines.append("")
-
-        # 五、服务效果
-        lines.append("## 五、服务效果分析")
-        rr = service_result.resolution_rate
-        rr_str = f"{round(rr * 100, 1)}%" if rr is not None else "-"
-        lines.append(
-            f"- 一次性解决率: **{rr_str}** | 闭环 {service_result.closed_loop_count} / 未闭环 {service_result.unresolved_count}"
-        )
-        if service_result.script_shortcomings:
-            lines.append("- 话术短板:")
-            for sc in service_result.script_shortcomings:
-                lines.append(f"  - {sc}")
-        if service_result.issues:
-            lines += ["", "### 服务质量问题", "| 类别 | 描述 | 员工 |", "|---|---|---|"]
-            cat_labels = {
-                "unresolved": "未解决",
-                "repeat_question": "重复追问",
-                "vague_answer": "回答含糊",
-                "shirk": "推诿",
-                "knowledge_gap": "知识盲区",
-                "slow_handling": "处理慢",
-            }
-            for it in service_result.issues[:20]:
-                lines.append(
-                    f"| {cat_labels.get(it.category, it.category)} | {it.description} | {it.staff_name or '-'} |"
-                )
-        lines.append("")
-
-        # 六、产品/活动问题
-        lines.append("## 六、产品 / 活动问题")
-        if product_result.items:
-            kind_labels = {
-                "product_pain": "产品痛点",
-                "activity_bug": "活动bug",
-                "copy_ambiguity": "文案歧义",
-                "feature_gap": "功能缺失",
-            }
-            lines += [
-                "| 类别 | 问题 | 建议 | 严重度 | 客户 | 群 |",
-                "|---|---|---|---|---|---|",
-            ]
-            for p in product_result.items:
-                customer = p.customer_name or p.customer_wx_user_id or "-"
-                room = p.room_name or p.roomid or "-"
-                lines.append(
-                    f"| {kind_labels.get(p.kind, p.kind)} | {p.title} | {p.detail} | {p.severity} | {customer} | {room} |"
-                )
-        else:
-            lines.append("_暂无_")
-        lines.append("")
-
-        # 七、超时会话清单
-        lines.append(f"## 七、超 15 分钟未回复会话清单（共 {timeout_total} 条，下表为等待时长 TOP）")
-        if not timeout_events:
-            lines.append("_暂无超时会话_")
-        else:
-            lines += [
-                "| 群名 | 客户 | 问题摘要 | 提问时间 | 回复人 | 等待时长 | 分桶 |",
-                "|---|---|---|---|---|---|---|",
-            ]
-            for e in timeout_events:
-                qtime = (
-                    datetime.fromtimestamp((e.question_msgtime or 0) / 1000, tz=CST).strftime("%H:%M:%S")
-                    if e.question_msgtime
-                    else "-"
-                )
-                responder = "机器人" if e.responder_type == 1 else (e.staff_name or "-")
-                if e.reply_duration_seconds is None:
-                    duration = "未回复"
-                elif e.reply_duration_seconds < 3600:
-                    duration = f"{e.reply_duration_seconds // 60}分{e.reply_duration_seconds % 60}秒"
-                else:
-                    duration = f"{e.reply_duration_seconds // 3600}时{(e.reply_duration_seconds % 3600) // 60}分"
-                question = (e.question_content or "")[:40].replace("|", "/").replace("\n", " ")
-                lines.append(
-                    f"| {e.room_name or e.roomid} | {e.customer_name or e.customer_wx_user_id} | "
-                    f"{question} | {qtime} | {responder} | {duration} | {self._BUCKET_LABELS.get(e.bucket, e.bucket)} |"
-                )
-            if timeout_total > len(timeout_events):
-                lines.append(f"\n_...及其余 {timeout_total - len(timeout_events)} 条，详见前端页面_")
-        lines.append("")
-
-        return "\n".join(lines)

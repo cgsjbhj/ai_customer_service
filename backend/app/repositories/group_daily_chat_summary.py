@@ -6,7 +6,7 @@
 # @Date: 2026/7/29
 # @Desc: 群日聊天运营摘要 Repository
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func, select

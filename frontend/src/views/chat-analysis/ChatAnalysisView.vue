@@ -41,7 +41,6 @@ import {
   getModuleStatus,
   getOverview,
   getProductIssues,
-  getReportMarkdown,
   getServiceQuality,
   getStaffTimeliness,
   getTimeoutConversations,
@@ -464,24 +463,7 @@ watch([selectedDate, selectedSlot], () => {
   if (selectedDate.value) void reloadAll()
 })
 
-// ── 下载 ──────────────────────────────────────────────
-const downloading = ref(false)
-async function onDownloadMarkdown(): Promise<void> {
-  if (!selectedDate.value) return
-  downloading.value = true
-  try {
-    const res = await getReportMarkdown(selectedDate.value, selectedSlot.value)
-    if (!res.markdown) { message.warning('该报告尚未生成 Markdown 内容'); return }
-    const blob = new Blob([res.markdown], { type: 'text/markdown;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url; a.download = res.filename
-    document.body.appendChild(a); a.click(); document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-    message.success('已开始下载')
-  } finally { downloading.value = false }
-}
-
+// ── 导出 ──────────────────────────────────────────────
 const exportingTimeout = ref(false)
 async function onExportTimeout(): Promise<void> {
   if (!selectedDate.value) return
@@ -526,7 +508,7 @@ async function onSharePush(): Promise<void> {
 
 <template>
   <div class="chat-analysis-view">
-    <!-- 顶部日期 + 时段 + 下载 -->
+    <!-- 顶部日期 + 时段 + 分享推送 -->
     <n-card title="聊天分析报告" :bordered="false" class="filter-card">
       <n-space align="center" justify="space-between" wrap>
         <n-space align="center" :size="12">
@@ -537,7 +519,6 @@ async function onSharePush(): Promise<void> {
         </n-space>
         <n-space align="center" :size="12">
           <n-button type="primary" ghost :loading="sharing" :disabled="!selectedDate || reloading" @click="onSharePush">分享推送（企微）</n-button>
-          <n-button type="primary" ghost :loading="downloading" :disabled="!selectedDate || reloading" @click="onDownloadMarkdown">下载报告 (.md)</n-button>
         </n-space>
       </n-space>
     </n-card>

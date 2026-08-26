@@ -15,7 +15,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
-from app.models.chat_record import ChatRecordDay
 from app.repositories.chat_record import ChatRecordRepository
 from app.repositories.group_daily_chat_summary import GroupDailyChatSummaryRepository
 from app.schemas.chat_record import ALLOWED_PAGE_SIZES

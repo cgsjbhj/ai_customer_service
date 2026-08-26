@@ -10,13 +10,13 @@ from datetime import date, datetime
 from typing import Any, Dict, Optional
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     Boolean,
     Date,
     DateTime,
     ForeignKey,
     Integer,
-    JSON,
     SmallInteger,
     String,
     Text,

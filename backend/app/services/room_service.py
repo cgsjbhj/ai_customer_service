@@ -6,12 +6,11 @@
 # @Date: 2026/7/31
 # @Desc: 群主数据业务逻辑（列表/绑定负责人/从聊天记录同步）
 
-from typing import Any, Dict, List, Optional, Set, Tuple
-
 import base64
 import binascii
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from typing import Any, Dict, List, Optional, Set, Tuple
 from zipfile import BadZipFile
 
 from fastapi import status

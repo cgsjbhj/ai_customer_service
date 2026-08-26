@@ -6,15 +6,13 @@
 # @Date: 2026/8/3
 # @Desc: 聊天分析报告服务的确定性收尾消息过滤 + map_reduce 文档链测试
 
-import asyncio
-from datetime import date, datetime, timedelta, timezone as tz
+from datetime import date
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.chat_analysis_report.invoker import MAX_TRANSCRIPT_CHARS
 from app.agents.chat_analysis_report.prompts import (
     CUSTOMER_VIEW_BATCH_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
@@ -33,13 +31,11 @@ from app.agents.chat_analysis_report.schemas import (
 )
 from app.repositories.binding_group import ResponderResolution
 from app.services.chat_analysis_report import (
-    ChatAnalysisReportService,
     CST,
     SLOT_LABELS,
     TIME_SLOTS,
+    ChatAnalysisReportService,
 )
-from utils.logger_setup import logger
-
 
 Groups = List[Tuple[str, str, List[Dict[str, Any]]]]
 
@@ -117,7 +113,7 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
     service._classify_message_intents = AsyncMock(side_effect=AssertionError("不得调用 LLM 意图分类"))
     service._analyze_dimensions = AsyncMock(side_effect=AssertionError("不得调用 LLM"))
 
-    result = await service.process_slot(date(2026, 8, 1), "day", skip_llm=True, markdown=False)
+    result = await service.process_slot(date(2026, 8, 1), "day", skip_llm=True)
 
     assert result == "succeeded"
     assert service._build_events.await_args.args[3] == {"ending"}
@@ -389,10 +385,11 @@ def test_build_timeout_xlsx_roundtrip() -> None:
 
 def test_build_timeout_xlsx_empty_only_header() -> None:
     """空数据仅输出表头一行。"""
+    from io import BytesIO
+
     from openpyxl import load_workbook
 
     from app.services.chat_analysis_export import build_timeout_xlsx
-    from io import BytesIO
 
     wb = load_workbook(BytesIO(build_timeout_xlsx([])))
     rows = list(wb.active.iter_rows(values_only=True))
@@ -797,106 +794,6 @@ class TestAnalyzeDimensions:
             ServiceQualityResult(),
             ProductIssuesResult(),
         )
-
-
-def test_build_markdown_sections_renumbered_without_removed() -> None:
-    """
-    Markdown 报告不再包含情绪/社群风险/客户分层章节，且剩余章节编号连续。
-    :return: None
-    :rtype: None
-    """
-    cst = tz(timedelta(hours=8))
-    report = SimpleNamespace(
-        report_date=date(2026, 8, 1),
-        time_slot="day",
-        generated_at=None,
-        model_name="test-model",
-        prompt_version="v3",
-        overview_json={},
-        behavior_analysis_json={},
-        staff_snapshot_json={},
-        scan_window_start=datetime(2026, 8, 1, 9, 0, tzinfo=cst),
-        scan_window_end=datetime(2026, 8, 1, 18, 30, tzinfo=cst),
-    )
-    service = ChatAnalysisReportService(AsyncMock())
-    markdown = service._build_markdown(
-        report=report,
-        demand_result=DemandAnalysisResult(),
-        service_result=ServiceQualityResult(),
-        product_result=ProductIssuesResult(),
-        timeout_events=[],
-        timeout_total=0,
-    )
-
-    assert "客户情绪" not in markdown
-    assert "社群风险" not in markdown
-    assert "分层画像" not in markdown
-    headings = [line for line in markdown.splitlines() if line.startswith("## ")]
-    assert headings == [
-        "## 一、一览图 KPI",
-        "## 二、绑定员工回复时间细分",
-        "## 三、行为数据",
-        "## 四、诉求内容分析",
-        "## 五、服务效果分析",
-        "## 六、产品 / 活动问题",
-        "## 七、超 15 分钟未回复会话清单（共 0 条，下表为等待时长 TOP）",
-    ]
-
-
-def test_render_staff_reply_buckets_md() -> None:
-    """
-    员工细分分桶 Markdown：独占轨按部门平铺 + 共享轨个人首响贡献，双表渲染。
-    :return: None
-    :rtype: None
-    """
-    report = SimpleNamespace(
-        staff_snapshot_json={
-            "exclusive": {
-                "departments": [
-                    {
-                        "department_id": 10,
-                        "department_name": "售前",
-                        "staffs": [
-                            {
-                                "staff_id": 1,
-                                "staff_name": "张三",
-                                "responder_wx_user_id": "wx_zs",
-                                "reply_time_buckets": {"under_5": 3, "5_10": 1, "10_15": 0, "15_30": 2, "over_30": 0},
-                            }
-                        ],
-                    }
-                ],
-                "unassigned_department_staffs": [],
-            },
-            "shared": {
-                "individual_contrib": [
-                    {
-                        "staff_id": 2,
-                        "staff_name": "李四",
-                        "responder_wx_user_id": "wx_ls",
-                        "reply_time_buckets": {"under_5": 0, "5_10": 0, "10_15": 1, "15_30": 0, "over_30": 1},
-                    }
-                ],
-            },
-        }
-    )
-    service = ChatAnalysisReportService(AsyncMock())
-    lines = service._render_staff_reply_buckets_md(report)
-    text = "\n".join(lines)
-
-    assert "### 独占组（个人归责）" in text
-    assert "### 共享组（首响归属）" in text
-    assert "| 员工 | 0-5分钟 | 5-10分钟 | 10-15分钟 | 15-30分钟 | 30分钟+ | 合计已回复 |" in text
-    assert "| 张三 | 3 | 1 | 0 | 2 | 0 | 6 |" in text
-    assert "| 李四 | 0 | 0 | 1 | 0 | 1 | 2 |" in text
-
-
-def test_render_staff_reply_buckets_md_empty() -> None:
-    """无绑定员工数据时输出占位行。"""
-    report = SimpleNamespace(staff_snapshot_json={})
-    service = ChatAnalysisReportService(AsyncMock())
-    lines = service._render_staff_reply_buckets_md(report)
-    assert lines == ["_暂无绑定员工回复数据（需先完成群绑定）_"]
 
 
 def _reply_event(wx: str, roomid: str, staff_name: Any = None, duration: Any = 30, responder_type: int = 2) -> Any:

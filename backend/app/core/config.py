@@ -135,6 +135,9 @@ class Settings(BaseSettings):
     REPORT_SHARE_TOKEN_TTL_DAYS: int = 30
     # 每日报告批处理完成后自动签发分享链接并企微推送（默认关闭，IP 白名单就绪后开启）
     REPORT_SHARE_AUTO_PUSH: bool = True
+    # 分享页渲染接口对外基础 URL（如 https://gmcs.xxx.com）：分享链接 = {此值}/share/report/{token}；
+    # 为空时签发分享报业务错误（拼出的链接无法被企微浏览器访问）
+    REPORT_SHARE_PAGE_BASE_URL: str = ""
 
     # ---- 知识库 (Qdrant) ----
     QDRANT_URL: str = "http://localhost:6333"

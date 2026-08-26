@@ -1,0 +1,277 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: test_chat_report_share_html.py
+# @Author: 万思磊
+# @Date: 2026/8/26
+# @Desc: 分享页 HTML 渲染单测 — 九模块渲染、空模块省略、头部对齐页面、XSS 转义、自包含单文件
+
+from typing import Any, Dict
+
+from app.services.chat_report_share_html import render_share_html
+
+
+def _full_context() -> Dict[str, Any]:
+    """构造九模块齐备的分享上下文。"""
+    return {
+        "report_date": "2026-08-24",
+        "slot_label": "白天 (09:00-18:30)",
+        "modules": {
+            "overview": {
+                "total_turns": 120,
+                "avg_reply_seconds": 145.6,
+                "answered_count": 100,
+                "timeout_count": 12,
+                "timeout_rate": 0.12,
+                "unanswered_count": 8,
+                "customer_count": 30,
+                "staff_count": 6,
+                "buckets": {"under_1": 40, "1_5": 30, "5_15": 20, "15_30": 8, "over_30": 2, "unanswered": 8},
+            },
+            "timeout": {
+                "items": [
+                    {
+                        "roomid": "r1",
+                        "room_name": "观麦1群",
+                        "customer_wx_user_id": "c1",
+                        "customer_name": "张三",
+                        "question_content": "怎么下单",
+                        "question_msgtime": 1756080000000,
+                        "reply_duration_seconds": 960,
+                        "responder_type": 2,
+                        "staff_name": "李四",
+                        "is_timeout": True,
+                    },
+                    {
+                        "roomid": "r2",
+                        "room_name": "观麦2群",
+                        "customer_wx_user_id": "c2",
+                        "customer_name": None,
+                        "question_content": None,
+                        "question_msgtime": None,
+                        "reply_duration_seconds": None,
+                        "responder_type": None,
+                        "staff_name": None,
+                        "is_timeout": None,
+                    },
+                    {
+                        "roomid": "r3",
+                        "room_name": "观麦3群",
+                        "customer_wx_user_id": "c3",
+                        "customer_name": "王二",
+                        "question_content": "退款流程",
+                        "question_msgtime": 1756080600000,
+                        "reply_duration_seconds": 200,
+                        "responder_type": 1,
+                        "staff_name": None,
+                        "is_timeout": False,
+                    },
+                ],
+                "total": 3,
+                "truncated": False,
+            },
+            "staff": {
+                "exclusive": {
+                    "coverage": {
+                        "total_event_count": 80,
+                        "answered_count": 70,
+                        "miss_count": 5,
+                        "bot_event_count": 6,
+                        "unmatched_staff_event_count": 2,
+                    },
+                    "departments": [
+                        {
+                            "department_id": 1,
+                            "department_name": "客服一部",
+                            "staffs": [
+                                {
+                                    "staff_id": 11,
+                                    "staff_name": "王五",
+                                    "responder_wx_user_id": None,
+                                    "replied_room_count": 9,
+                                    "message_count": 50,
+                                    "avg_reply_seconds": 120,
+                                    "median_reply_seconds": 90,
+                                    "p90_reply_seconds": 600,
+                                    "timeout_count": 2,
+                                    "timeout_rate": 0.05,
+                                    "miss_count": 1,
+                                    "reply_time_buckets": {
+                                        "under_5": 20,
+                                        "5_10": 10,
+                                        "10_15": 5,
+                                        "15_30": 3,
+                                        "over_30": 1,
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                    "unassigned_department_staffs": [],
+                },
+                "shared": {
+                    "team": {
+                        "first_response_p50_seconds": 100,
+                        "first_response_p90_seconds": 900,
+                        "team_miss_count": 3,
+                        "team_miss_rate": 0.04,
+                    },
+                    "individual_contrib": [
+                        {
+                            "staff_id": 21,
+                            "staff_name": "赵六",
+                            "responder_wx_user_id": None,
+                            "replied_room_count": 4,
+                            "first_response_count": 15,
+                            "message_count": 30,
+                            "avg_reply_seconds": 80,
+                            "p90_reply_seconds": 400,
+                            "timeout_count": 1,
+                            "timeout_rate": 0.03,
+                            "reply_time_buckets": {"under_5": 12, "5_10": 3},
+                        }
+                    ],
+                },
+                "unmatched_responders": [
+                    {"responder_wx_user_id": "wx_999", "replied_room_count": 2, "reply_count": 5, "message_count": 9}
+                ],
+            },
+            "group_reply": [
+                {"responder_wx_user_id": "wx_001", "staff_name": "王五", "replied_room_count": 9, "message_count": 50}
+            ],
+            "behavior": {
+                "customer_message_count": 300,
+                "at_service_count": 12,
+                "customer_active_layers": {"active": 5, "regular": 10, "lurker": 15},
+                "slot_distribution": {
+                    "morning": {"count": 100, "percent": 33},
+                    "evening": {"count": 200, "percent": 67},
+                },
+            },
+            "demand": {
+                "topics": [{"topic": "下单咨询", "count": 20, "sample_question": "怎么批量下单"}],
+                "demands": [
+                    {
+                        "category": "consultation",
+                        "title": "如何开通账户",
+                        "detail": "客户询问开户流程",
+                        "customer_name": "张三",
+                        "customer_wx_user_id": "c1",
+                        "roomid": "r1",
+                        "room_name": "观麦1群",
+                    }
+                ],
+            },
+            "service": {
+                "resolution_rate": 0.85,
+                "closed_loop_count": 60,
+                "unresolved_count": 10,
+                "script_shortcomings": ["开头语缺少问候"],
+                "issues": [{"category": "unresolved", "description": "问题未闭环", "staff_name": "王五"}],
+            },
+            "product": {
+                "items": [
+                    {
+                        "kind": "product_pain",
+                        "title": "批量导入慢",
+                        "detail": "建议优化",
+                        "severity": "medium",
+                        "customer_name": "李四",
+                        "customer_wx_user_id": "c2",
+                        "roomid": "r2",
+                        "room_name": "观麦2群",
+                    }
+                ]
+            },
+            "volume": [{"customer_wx_user_id": "c1", "customer_name": "张三", "turn_count": 18}],
+        },
+    }
+
+
+_SECTION_TITLES = [
+    "一、一览图 KPI",
+    "二、超时会话清单（按超时阈值）",
+    "三、员工时效分布（独占 / 共享双轨）",
+    "四、员工群回复统计（全群口径）",
+    "五、行为数据",
+    "六、诉求内容分析",
+    "七、服务效果分析",
+    "八、产品 / 活动问题",
+    "九、客户咨询量 TOP",
+]
+
+
+class TestRenderShareHtml:
+    """render_share_html 渲染断言。"""
+
+    def test_full_context_renders_all_sections(self):
+        doc = render_share_html(_full_context())
+        for title in _SECTION_TITLES:
+            assert title in doc
+        # 关键内容透出
+        assert "总回合数" in doc and "120" in doc
+        assert "客服一部" in doc
+        assert "wx_999" in doc
+        assert "下单咨询" in doc
+        assert "批量导入慢" in doc
+
+    def test_header_matches_page_without_model_info(self):
+        doc = render_share_html(_full_context())
+        assert "聊天分析报告" in doc
+        assert "2026-08-24" in doc
+        assert "白天 (09:00-18:30)" in doc
+        assert "模型" not in doc
+        assert "提示词" not in doc
+
+    def test_self_contained_single_file(self):
+        doc = render_share_html(_full_context())
+        assert "<style>" in doc
+        assert "<script>" in doc
+        assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in doc
+        assert 'charset="utf-8"' in doc
+        assert "<title>聊天分析报告 2026-08-24" in doc
+
+    def test_none_modules_are_omitted(self):
+        context = _full_context()
+        context["modules"] = dict.fromkeys(context["modules"])
+        context["modules"]["overview"] = _full_context()["modules"]["overview"]
+        doc = render_share_html(context)
+        assert "一、一览图 KPI" in doc
+        for title in _SECTION_TITLES[1:]:
+            assert title not in doc
+
+    def test_all_modules_empty_renders_placeholder(self):
+        context = {"report_date": "2026-08-24", "slot_label": "白天", "modules": {}}
+        doc = render_share_html(context)
+        assert "暂无数据" in doc
+        assert "一、一览图 KPI" not in doc
+
+    def test_raw_html_escaped_against_xss(self):
+        context = _full_context()
+        context["modules"]["demand"]["topics"][0]["topic"] = "<script>alert(1)</script>"
+        context["modules"]["demand"]["demands"][0]["title"] = "<img src=x onerror=alert(2)>"
+        doc = render_share_html(context)
+        assert "<script>alert(1)</script>" not in doc
+        assert "&lt;script&gt;" in doc
+        assert "<img src=x onerror=alert(2)>" not in doc
+        assert "&lt;img src=x onerror=alert(2)&gt;" in doc
+
+    def test_duration_and_rate_formatting_align_with_page(self):
+        doc = render_share_html(_full_context())
+        assert "2分26秒" in doc  # overview 平均回复 145.6s → 2分26秒
+        assert "12%" in doc  # 超时率 0.12 → 12%
+        assert "85%" in doc  # 服务效果解决率 0.85 → 85%
+
+    def test_timeout_table_renders_unreplied_and_robot(self):
+        doc = render_share_html(_full_context())
+        assert "未回复" in doc  # 第二条未回复
+        assert "机器人" in doc  # 第三条机器人回复
+        assert "李四" in doc  # 第一条人工回复
+
+    def test_truncated_hint_rendered(self):
+        context = _full_context()
+        context["modules"]["timeout"]["truncated"] = True
+        context["modules"]["timeout"]["total"] = 1500
+        doc = render_share_html(context)
+        assert "共 1500 条" in doc
+        assert "仅展示前 3 条" in doc

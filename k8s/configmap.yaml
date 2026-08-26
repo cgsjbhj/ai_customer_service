@@ -51,6 +51,10 @@ data:
   WEWORK_TARGET_USERID: "maiyun"
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"
 
+  # ── 报告分享 ──
+  # 分享页渲染接口对外基础 URL (推送链接 = {此值}/share/report/{token})
+  REPORT_SHARE_PAGE_BASE_URL: "https://gmcs.guanmai.cn"
+
   # ── COS (腾讯云对象存储) ──
   COS_REGION: "ap-guangzhou"
   COS_BUCKET: "ai-application-1251112841"

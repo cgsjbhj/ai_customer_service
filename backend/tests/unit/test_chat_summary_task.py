@@ -9,8 +9,6 @@
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from scheduler.chat_summary.summary_task import daily_chat_summary
 from scheduler.runner import TaskContext
 

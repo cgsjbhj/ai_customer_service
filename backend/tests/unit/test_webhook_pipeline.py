@@ -12,7 +12,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.schemas.webhook import WebhookRequest
-from app.services.webhook_pipeline import StageResult, WebhookContext, WebhookPipeline, WebhookStage
+from app.services.webhook_pipeline import (
+    StageResult,
+    WebhookContext,
+    WebhookPipeline,
+    WebhookStage,
+)
 
 
 class _OrderedStage(WebhookStage):
@@ -116,9 +121,21 @@ class TestEndpointDeferred:
         mock_request.client = None
 
         with (
-            patch.object(conv_mod.webhook_config, "resolve", return_value={"agent_id": "cs", "send_source": 1}),
-            patch.object(conv_mod.WebhookService, "resolve_session", new=AsyncMock(return_value="session-1")),
-            patch.object(conv_mod.WebhookPipeline, "run", new=AsyncMock(return_value=StageResult.DEFERRED)),
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ),
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.DEFERRED),
+            ),
         ):
             result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
 

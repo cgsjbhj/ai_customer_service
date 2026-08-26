@@ -20,7 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.core.database import AsyncSessionLocal  # noqa: E402
 from app.core.exceptions import AppException  # noqa: E402
 from app.core.wecom_app_client import send_markdown_to_configured  # noqa: E402
-from app.repositories.chat_analysis_report import ChatAnalysisReportRepository  # noqa: E402
+from app.repositories.chat_analysis_report import (
+    ChatAnalysisReportRepository,
+)  # noqa: E402
 from app.services.chat_report_share_service import (  # noqa: E402
     ChatReportShareService,
     build_aggregate_push_content,

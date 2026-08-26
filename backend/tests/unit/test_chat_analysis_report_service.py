@@ -129,7 +129,9 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
 
 
 @pytest.mark.asyncio
-async def test_classify_message_intents_merges_items_across_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_classify_message_intents_merges_items_across_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     意图分类在多块场景下应合并 items，正确过滤 ack/noise。
     """
@@ -167,7 +169,13 @@ async def test_classify_message_intents_merges_items_across_chunks(monkeypatch: 
     ]
 
     async def fake_map_invoke(
-        prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+        prompt,
+        model,
+        chunks_text,
+        dimension_label,
+        report_date=None,
+        time_slot=None,
+        usage_tracker=None,
     ):  # type: ignore[no-untyped-def]
         assert dimension_label == "IntentClassificationResult"
         return [
@@ -296,10 +304,14 @@ async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
         captured["time_slot"] = time_slot
         return {
             "r_exclusive": ResponderResolution(
-                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+                responder_wx_user_ids={"wx_a"},
+                mode="exclusive",
+                responder_staff_ids={1},
             ),
             "r_shared": ResponderResolution(
-                responder_wx_user_ids={"wx_b", "wx_c"}, mode="shared", responder_staff_ids={2, 3}
+                responder_wx_user_ids={"wx_b", "wx_c"},
+                mode="shared",
+                responder_staff_ids={2, 3},
             ),
         }
 
@@ -368,7 +380,15 @@ def test_build_timeout_xlsx_roundtrip() -> None:
     wb = load_workbook(BytesIO(decoded))
     sheet = wb.active
     rows = list(sheet.iter_rows(values_only=True))
-    assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时")
+    assert rows[0] == (
+        "群名",
+        "客户",
+        "问题",
+        "提问时间",
+        "回复人",
+        "等待时长",
+        "是否超时",
+    )
     assert rows[1][0] == "VIP群"
     assert rows[1][2] == "什么时候发货 换行"  # 换行被压扁
     assert rows[1][3] == "08-06 00:00:00"
@@ -458,24 +478,51 @@ class TestStaffTimelinessCounts:
         ]
         assert ChatAnalysisReportService._compute_staff_message_counts(groups, 0, 1000) == {}
 
-    def test_compute_bound_staff_message_counts_only_bound_rooms_and_members(self) -> None:
+    def test_compute_bound_staff_message_counts_only_bound_rooms_and_members(
+        self,
+    ) -> None:
         """绑定群口径：仅统计员工在其绑定群内的消息；未绑定群与非绑定成员不计入。"""
         groups: Groups = [
             (
                 "room-bound",
                 "绑定群",
                 [
-                    {"msgid": "a", "sender_type": 2, "from_user": "wx_a", "msgtime": 100},
-                    {"msgid": "b", "sender_type": 2, "from_user": "wx_a", "msgtime": 150},
-                    {"msgid": "c", "sender_type": 2, "from_user": "wx_outsider", "msgtime": 120},
-                    {"msgid": "d", "sender_type": 2, "from_user": "wx_a", "msgtime": 300},  # 窗口外
+                    {
+                        "msgid": "a",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 100,
+                    },
+                    {
+                        "msgid": "b",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 150,
+                    },
+                    {
+                        "msgid": "c",
+                        "sender_type": 2,
+                        "from_user": "wx_outsider",
+                        "msgtime": 120,
+                    },
+                    {
+                        "msgid": "d",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 300,
+                    },  # 窗口外
                 ],
             ),
             (
                 "room-unbound",
                 "未绑定群",
                 [
-                    {"msgid": "e", "sender_type": 2, "from_user": "wx_a", "msgtime": 110},
+                    {
+                        "msgid": "e",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 110,
+                    },
                 ],
             ),
         ]
@@ -571,7 +618,14 @@ def test_drop_notice_messages_filters_maiqing_marker() -> None:
     service = ChatAnalysisReportService(AsyncMock())
 
     def msg(mid: str, content: str) -> Dict[str, Any]:
-        return {"msgid": mid, "sender_type": 3, "from_user": "c", "content": content, "msgtime": 0, "index": 0}
+        return {
+            "msgid": mid,
+            "sender_type": 3,
+            "from_user": "c",
+            "content": content,
+            "msgtime": 0,
+            "index": 0,
+        }
 
     messages = [
         msg("1", "【麦擎咨询】广告"),
@@ -614,7 +668,9 @@ class TestIntentMessagePacking:
 
     def test_split_at_limit_boundary(self) -> None:
         """正好 = 上限 → 单 chunk；上限+1 → 2 chunk。"""
-        from app.services.chat_analysis_report import INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
+        from app.services.chat_analysis_report import (
+            INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK,
+        )
 
         service = ChatAnalysisReportService(AsyncMock())
         n = INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
@@ -629,7 +685,9 @@ class TestIntentMessagePacking:
 
     def test_cross_group_chunk_re_emits_group_header(self) -> None:
         """某群消息跨越 chunk 边界时，下一 chunk 开头应重新 emit 该群头。"""
-        from app.services.chat_analysis_report import INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
+        from app.services.chat_analysis_report import (
+            INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK,
+        )
 
         service = ChatAnalysisReportService(AsyncMock())
         n = INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
@@ -645,10 +703,20 @@ class TestIntentMessagePacking:
 
 
 def _dim_msg(
-    msgid: str, sender_type: int = 3, content: str = "咨询", from_user: str = "c1", t: int = 1
+    msgid: str,
+    sender_type: int = 3,
+    content: str = "咨询",
+    from_user: str = "c1",
+    t: int = 1,
 ) -> Dict[str, Any]:
     """构造单条群消息。"""
-    return {"msgid": msgid, "sender_type": sender_type, "content": content, "msgtime": t, "from_user": from_user}
+    return {
+        "msgid": msgid,
+        "sender_type": sender_type,
+        "content": content,
+        "msgtime": t,
+        "from_user": from_user,
+    }
 
 
 def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
@@ -667,7 +735,13 @@ def _batch_b_result(msgid: str) -> IssueViewBatchResult:
     return IssueViewBatchResult(
         service_quality=ServiceQualityResult(
             resolution_rate=0.5,
-            issues=[ServiceQualityIssue(category="vague_answer", description="d", evidence_message_ids=[msgid])],
+            issues=[
+                ServiceQualityIssue(
+                    category="vague_answer",
+                    description="d",
+                    evidence_message_ids=[msgid],
+                )
+            ],
         ),
         product_issues=ProductIssuesResult(
             items=[ProductIssue(kind="product_pain", title="t", evidence_message_ids=[msgid])],
@@ -703,9 +777,22 @@ class TestAnalyzeDimensions:
         captured: List[Dict[str, Any]] = []
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
-            captured.append({"prompt": prompt, "model": model, "chunks": list(chunks_text), "label": dimension_label})
+            captured.append(
+                {
+                    "prompt": prompt,
+                    "model": model,
+                    "chunks": list(chunks_text),
+                    "label": dimension_label,
+                }
+            )
             return []
 
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
@@ -729,7 +816,13 @@ class TestAnalyzeDimensions:
         )
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
             if dimension_label == "CustomerViewBatchResult":
                 # BAD_ID 条目验证证据过滤
@@ -760,7 +853,13 @@ class TestAnalyzeDimensions:
         )
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
             if dimension_label == "CustomerViewBatchResult":
                 return []
@@ -796,7 +895,13 @@ class TestAnalyzeDimensions:
         )
 
 
-def _reply_event(wx: str, roomid: str, staff_name: Any = None, duration: Any = 30, responder_type: int = 2) -> Any:
+def _reply_event(
+    wx: str,
+    roomid: str,
+    staff_name: Any = None,
+    duration: Any = 30,
+    responder_type: int = 2,
+) -> Any:
     """
     构造归责事件轻量对象（_aggregate_group_reply_stats 用）。
     :param wx: 回复人企微 userid
@@ -833,7 +938,13 @@ def _staff_message(wx: str, name: str, msgtime: int = 1000) -> Dict[str, Any]:
     :return: 消息字典
     :rtype: Dict[str, Any]
     """
-    return {"sender_type": 2, "from_user": wx, "from_user_name": name, "msgtime": msgtime, "content": "x"}
+    return {
+        "sender_type": 2,
+        "from_user": wx,
+        "from_user_name": name,
+        "msgtime": msgtime,
+        "content": "x",
+    }
 
 
 class TestAggregateGroupReplyStats:
@@ -853,7 +964,12 @@ class TestAggregateGroupReplyStats:
         result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {"wx-a": 9}, [])
         assert result == {
             "items": [
-                {"responder_wx_user_id": "wx-a", "staff_name": "张三", "replied_room_count": 2, "message_count": 9}
+                {
+                    "responder_wx_user_id": "wx-a",
+                    "staff_name": "张三",
+                    "replied_room_count": 2,
+                    "message_count": 9,
+                }
             ]
         }
 

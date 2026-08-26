@@ -26,7 +26,14 @@ def _full_context() -> Dict[str, Any]:
                 "unanswered_count": 8,
                 "customer_count": 30,
                 "staff_count": 6,
-                "buckets": {"under_1": 40, "1_5": 30, "5_15": 20, "15_30": 8, "over_30": 2, "unanswered": 8},
+                "buckets": {
+                    "under_1": 40,
+                    "1_5": 30,
+                    "5_15": 20,
+                    "15_30": 8,
+                    "over_30": 2,
+                    "unanswered": 8,
+                },
             },
             "timeout": {
                 "items": [
@@ -133,11 +140,21 @@ def _full_context() -> Dict[str, Any]:
                     ],
                 },
                 "unmatched_responders": [
-                    {"responder_wx_user_id": "wx_999", "replied_room_count": 2, "reply_count": 5, "message_count": 9}
+                    {
+                        "responder_wx_user_id": "wx_999",
+                        "replied_room_count": 2,
+                        "reply_count": 5,
+                        "message_count": 9,
+                    }
                 ],
             },
             "group_reply": [
-                {"responder_wx_user_id": "wx_001", "staff_name": "王五", "replied_room_count": 9, "message_count": 50}
+                {
+                    "responder_wx_user_id": "wx_001",
+                    "staff_name": "王五",
+                    "replied_room_count": 9,
+                    "message_count": 50,
+                }
             ],
             "behavior": {
                 "customer_message_count": 300,
@@ -149,7 +166,13 @@ def _full_context() -> Dict[str, Any]:
                 },
             },
             "demand": {
-                "topics": [{"topic": "下单咨询", "count": 20, "sample_question": "怎么批量下单"}],
+                "topics": [
+                    {
+                        "topic": "下单咨询",
+                        "count": 20,
+                        "sample_question": "怎么批量下单",
+                    }
+                ],
                 "demands": [
                     {
                         "category": "consultation",
@@ -167,7 +190,13 @@ def _full_context() -> Dict[str, Any]:
                 "closed_loop_count": 60,
                 "unresolved_count": 10,
                 "script_shortcomings": ["开头语缺少问候"],
-                "issues": [{"category": "unresolved", "description": "问题未闭环", "staff_name": "王五"}],
+                "issues": [
+                    {
+                        "category": "unresolved",
+                        "description": "问题未闭环",
+                        "staff_name": "王五",
+                    }
+                ],
             },
             "product": {
                 "items": [
@@ -275,3 +304,23 @@ class TestRenderShareHtml:
         doc = render_share_html(context)
         assert "共 1500 条" in doc
         assert "仅展示前 3 条" in doc
+
+    def test_only_first_section_expanded_by_default(self):
+        doc = render_share_html(_full_context())
+        # 九模块齐备：1 个展开 + 8 个默认折叠
+        assert doc.count('<section class="sec">') == 1
+        assert doc.count('<section class="sec closed">') == len(_SECTION_TITLES) - 1
+        # 第一个展开的是一览图 KPI
+        first_sec = doc.index('<section class="sec">')
+        assert doc.index("一、一览图 KPI") > first_sec
+        assert doc.index("一、一览图 KPI") < doc.index('<section class="sec closed">')
+
+    def test_first_non_empty_section_is_the_expanded_one(self):
+        # 一览图为空时，第一个非空模块（超时会话清单）应为默认展开区块
+        context = _full_context()
+        context["modules"]["overview"] = None
+        doc = render_share_html(context)
+        assert doc.count('<section class="sec">') == 1
+        first_sec = doc.index('<section class="sec">')
+        assert doc.index("二、超时会话清单（按超时阈值）") > first_sec
+        assert doc.index("二、超时会话清单（按超时阈值）") < doc.index('<section class="sec closed">')

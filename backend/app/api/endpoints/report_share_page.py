@@ -71,4 +71,8 @@ async def view_share_report(token: str) -> Response:
     except Exception:  # noqa: BLE001 — 读取失败转友好提示页，不外抛堆栈
         logger.exception("分享页 COS 读取失败 token={} cos_key={}", token[:8], cos_key)
         return _message_page(500, "报告读取失败，请稍后重试")
-    return Response(content=data, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+    return Response(
+        content=data,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )

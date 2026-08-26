@@ -116,7 +116,11 @@ def _duration_stats(durations: List[int]) -> Dict[str, Any]:
     :rtype: Dict[str, Any]
     """
     if not durations:
-        return {"avg_reply_seconds": 0, "median_reply_seconds": None, "p90_reply_seconds": None}
+        return {
+            "avg_reply_seconds": 0,
+            "median_reply_seconds": None,
+            "p90_reply_seconds": None,
+        }
     return {
         "avg_reply_seconds": round(mean(durations), 1),
         "median_reply_seconds": round(median(durations), 1),
@@ -385,7 +389,12 @@ def _group_by_department(
             unassigned.append(compact)
             continue
         entry = grouped.setdefault(
-            dept_id, {"department_id": dept_id, "department_name": dept_name_map.get(dept_id, ""), "staffs": []}
+            dept_id,
+            {
+                "department_id": dept_id,
+                "department_name": dept_name_map.get(dept_id, ""),
+                "staffs": [],
+            },
         )
         entry["staffs"].append(compact)
     departments = sorted(grouped.values(), key=lambda d: d["department_id"])

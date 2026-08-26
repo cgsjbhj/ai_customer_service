@@ -124,7 +124,13 @@ async def test_aggregate_overview_duration(db_session: AsyncSession) -> None:
     )
     await _add_event(db_session, report_date, "q3", bucket="unanswered")  # reply_msgid 默认 None → 未回复
     await _add_event(
-        db_session, report_date, "q4", responder_type=1, reply_msgid="m4", reply_duration_seconds=30, is_timeout=False
+        db_session,
+        report_date,
+        "q4",
+        responder_type=1,
+        reply_msgid="m4",
+        reply_duration_seconds=30,
+        is_timeout=False,
     )
     await db_session.flush()
 
@@ -178,7 +184,10 @@ async def test_list_timeout_conversations_filters_by_is_timeout_or_unanswered(
     events, total = await ChatAnalysisReportRepository(db_session).list_timeout_conversations(report_date, "day", 1, 20)
 
     assert total == 2
-    assert [e.question_msgid for e in events] == ["t2", "t3"]  # t2 超时(1000s) 在前，t3 未回复置后
+    assert [e.question_msgid for e in events] == [
+        "t2",
+        "t3",
+    ]  # t2 超时(1000s) 在前，t3 未回复置后
 
 
 async def test_list_slot_events_returns_all(db_session: AsyncSession) -> None:

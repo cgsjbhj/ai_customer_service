@@ -51,12 +51,18 @@ class TestSharePushTask:
     async def test_multi_slots_aggregated_into_one_message(self) -> None:
         """多时段报告：逐时段签发，汇总为一条企微消息。"""
         ctx, _ = _ctx()
-        reports = [SimpleNamespace(time_slot="day"), SimpleNamespace(time_slot="evening")]
+        reports = [
+            SimpleNamespace(time_slot="day"),
+            SimpleNamespace(time_slot="evening"),
+        ]
         repo = MagicMock()
         repo.list_succeeded_by_date = AsyncMock(return_value=reports)
         service = MagicMock()
         service.create_or_reuse = AsyncMock(
-            side_effect=[("https://cos/day.html", False), ("https://cos/eve.html", True)]
+            side_effect=[
+                ("https://cos/day.html", False),
+                ("https://cos/eve.html", True),
+            ]
         )
         send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
         with patch.multiple(
@@ -77,7 +83,10 @@ class TestSharePushTask:
     async def test_single_slot_failure_does_not_break_others(self) -> None:
         """单时段签发失败：rollback 该条，其余时段照常汇总推送。"""
         ctx, db = _ctx()
-        reports = [SimpleNamespace(time_slot="day"), SimpleNamespace(time_slot="evening")]
+        reports = [
+            SimpleNamespace(time_slot="day"),
+            SimpleNamespace(time_slot="evening"),
+        ]
         repo = MagicMock()
         repo.list_succeeded_by_date = AsyncMock(return_value=reports)
         service = MagicMock()
@@ -142,7 +151,10 @@ class TestShareCleanupTask:
         with patcher:
             await daily_chat_report_share_cleanup(ctx)
 
-        assert [c.args[0] for c in repo.decrement_ref_returning.await_args_list] == [11, 12]
+        assert [c.args[0] for c in repo.decrement_ref_returning.await_args_list] == [
+            11,
+            12,
+        ]
         assert db.commit.await_count == 2
         assert [c.args[1] for c in cleanup.await_args_list] == [11, 12]
         # 阈值 aware 且模块名正确

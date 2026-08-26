@@ -43,7 +43,11 @@ from app.services.chat_report_share_service import ChatReportShareService
 
 router = APIRouter(tags=["chat-analysis"])
 
-_EMPTY_EXCLUSIVE: Dict[str, Any] = {"coverage": {}, "departments": [], "unassigned_department_staffs": []}
+_EMPTY_EXCLUSIVE: Dict[str, Any] = {
+    "coverage": {},
+    "departments": [],
+    "unassigned_department_staffs": [],
+}
 _EMPTY_SHARED: Dict[str, Any] = {"coverage": {}, "team": {}, "individual_contrib": []}
 
 

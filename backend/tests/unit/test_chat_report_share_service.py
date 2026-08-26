@@ -61,7 +61,10 @@ def _succeeded_report():
         report_date=date(2026, 8, 24),
         time_slot="day",
         overview_json={"timeout_count": 1, "unanswered_count": 1, "total_turns": 10},
-        staff_snapshot_json={"exclusive": {"departments": []}, "shared": {"individual_contrib": []}},
+        staff_snapshot_json={
+            "exclusive": {"departments": []},
+            "shared": {"individual_contrib": []},
+        },
         behavior_analysis_json={"customer_message_count": 100},
         demand_analysis_json={"topics": [], "demands": []},
         service_quality_json={"resolution_rate": 0.5},
@@ -78,7 +81,12 @@ def _make_service(redis, report=None, file_record_id=123, access_url=None):
         list_all_timeout_conversations=AsyncMock(return_value=[_TIMEOUT_EVENT]),
         get_group_reply_stats=AsyncMock(
             return_value=[
-                {"responder_wx_user_id": "wx1", "staff_name": "王五", "replied_room_count": 3, "message_count": 9}
+                {
+                    "responder_wx_user_id": "wx1",
+                    "staff_name": "王五",
+                    "replied_room_count": 3,
+                    "message_count": 9,
+                }
             ]
         ),
         aggregate_customer_volume=AsyncMock(
@@ -129,7 +137,10 @@ class TestBuildContext:
 
     async def test_staff_without_data_is_none(self):
         report = _succeeded_report()
-        report.staff_snapshot_json = {"exclusive": {"departments": []}, "shared": {"individual_contrib": []}}
+        report.staff_snapshot_json = {
+            "exclusive": {"departments": []},
+            "shared": {"individual_contrib": []},
+        }
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=report)
         with patches[0], patches[1], patches[2]:
@@ -184,7 +195,10 @@ class TestCreateOrReuse:
         cached = json.dumps({"share_url": f"{_BASE_URL}/share/report/tok123", "file_record_id": 9})
 
         def _get(key):
-            return {"share:report:2026-08-24:day": "tok123", "share:token:tok123": cached}.get(key)
+            return {
+                "share:report:2026-08-24:day": "tok123",
+                "share:token:tok123": cached,
+            }.get(key)
 
         redis = _make_redis(get_side_effect=_get)
         service, _, uploader, patches = _make_service(redis, report=_succeeded_report())
@@ -223,7 +237,10 @@ class TestCreateOrReuse:
     async def test_base_url_trailing_slash_normalized(self):
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=_succeeded_report())
-        trailing = patch(f"{_MOD}.get_settings", return_value=_make_settings(base_url=f"{_BASE_URL}/"))
+        trailing = patch(
+            f"{_MOD}.get_settings",
+            return_value=_make_settings(base_url=f"{_BASE_URL}/"),
+        )
         with patches[0], patches[1], trailing:
             share_url, _ = await service.create_or_reuse("2026-08-24", "day")
         assert f"{_BASE_URL}//share" not in share_url
@@ -237,7 +254,10 @@ class TestInvalidate:
         cached = json.dumps({"file_record_id": 55, "cos_key": "k"})
 
         def _get(key):
-            return {"share:report:2026-08-24:day": "tok", "share:token:tok": cached}.get(key)
+            return {
+                "share:report:2026-08-24:day": "tok",
+                "share:token:tok": cached,
+            }.get(key)
 
         redis = _make_redis(get_side_effect=_get)
         service, db, _, patches = _make_service(redis)

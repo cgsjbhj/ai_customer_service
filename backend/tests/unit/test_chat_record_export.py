@@ -15,7 +15,11 @@ from typing import Any, Dict, List
 import pytest
 from openpyxl import load_workbook
 
-from app.services.chat_record_export import _sanitize_excel, build_chat_record_xlsx, export_chat_records
+from app.services.chat_record_export import (
+    _sanitize_excel,
+    build_chat_record_xlsx,
+    export_chat_records,
+)
 
 _HEADERS = (
     "序号",

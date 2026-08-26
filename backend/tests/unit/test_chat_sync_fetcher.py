@@ -459,7 +459,10 @@ class TestFetchDayGenerator:
         api = AsyncMock()
         api.get_group_detail.return_value = {"name": _ROOM_NAME, "member_list": []}
         sdk = MagicMock()
-        sdk.get_chat_data.return_value = {"seq": 2, "chatdata": [{"seq": 1}, {"seq": 2}]}
+        sdk.get_chat_data.return_value = {
+            "seq": 2,
+            "chatdata": [{"seq": 1}, {"seq": 2}],
+        }
         decryptor = MagicMock()
         decryptor.decrypt_raw_item.side_effect = [
             _make_msg(from_user=_TARGET_USERID),

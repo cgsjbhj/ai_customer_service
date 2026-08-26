@@ -54,6 +54,8 @@ data:
   # ── 报告分享 ──
   # 分享页渲染接口对外基础 URL (推送链接 = {此值}/share/report/{token})
   REPORT_SHARE_PAGE_BASE_URL: "https://gmcs.guanmai.cn"
+  # 每日 08:30 自动推送分享链接开关
+  REPORT_SHARE_AUTO_PUSH: "true"
 
   # ── COS (腾讯云对象存储) ──
   COS_REGION: "ap-guangzhou"

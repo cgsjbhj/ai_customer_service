@@ -274,6 +274,32 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(text).toContain('发送消息总数')
     expect(text).toContain('wx-a')
     expect(text).toContain('张三')
+    // 历史数据（无部门字段）回退单张总表：不进入分组模式
+    expect(text).not.toContain('未分配部门')
+    wrapper.unmount()
+  })
+
+  it('expanding groupReply renders per-department tables when department present', async () => {
+    vi.mocked(api.getGroupReplyStats).mockResolvedValueOnce({
+      items: [
+        { responder_wx_user_id: 'wx-a', staff_name: '王五', department_id: 201, department_name: '交付服务组', replied_room_count: 9, message_count: 50 },
+        { responder_wx_user_id: 'wx-c', staff_name: '-', replied_room_count: 2, message_count: 6 },
+        { responder_wx_user_id: 'wx-b', staff_name: '赵六', department_id: 101, department_name: '售后技术支持组', replied_room_count: 5, message_count: 20 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    updateExpandedNames!(['overview', 'groupReply'])
+    await flushPromises()
+
+    const text = wrapper.text()
+    // 部门id升序分表：售后技术支持组(101) → 交付服务组(201)，无部门归末尾「未分配部门」表
+    expect(text.indexOf('售后技术支持组')).toBeLessThan(text.indexOf('交付服务组'))
+    expect(text.indexOf('交付服务组')).toBeLessThan(text.indexOf('未分配部门'))
+    // 各组内行序保持接口返回的回复量(群)降序
+    expect(text.indexOf('赵六')).toBeLessThan(text.indexOf('王五'))
+    expect(text.indexOf('王五')).toBeLessThan(text.indexOf('wx-c'))
     wrapper.unmount()
   })
 

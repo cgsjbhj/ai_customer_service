@@ -888,7 +888,9 @@ class ChatAnalysisReportService:
             staff_snapshot = await self._aggregate_staff_timeliness(
                 attribution_events, bound_message_count_by_wx, message_count_by_wx
             )
-            group_reply_stats = self._aggregate_group_reply_stats(attribution_events, message_count_by_wx, groups_raw)
+            group_reply_stats = await self._aggregate_group_reply_stats(
+                attribution_events, message_count_by_wx, groups_raw
+            )
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
@@ -1110,8 +1112,8 @@ class ChatAnalysisReportService:
             "unmatched_responders": unmatched_responders,
         }
 
-    @staticmethod
-    def _aggregate_group_reply_stats(
+    async def _aggregate_group_reply_stats(
+        self,
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         groups: List[Tuple[str, str, List[Dict[str, Any]]]],
@@ -1121,6 +1123,8 @@ class ChatAnalysisReportService:
 
         与员工时效分析的区别：不按 responsibility_mode 过滤任何群（独占/共享/未绑定全部纳入）。
         员工名三级兜底：事件 staff_name → 消息 from_user_name → "-"。
+        部门维度：department_id 取事件部门快照（生成时刻员工主数据所属部门，与员工时效口径一致）首个
+        非空值，department_name 为生成时刻部门名称快照；未匹配回复人两字段为空（渲染端归入"未分配部门"）。
 
         :param events: 时段全部归责事件
         :type events: List[AttributionEvent]
@@ -1128,7 +1132,7 @@ class ChatAnalysisReportService:
         :type message_count_by_wx: Dict[Optional[str], int]
         :param groups: 多群消息列表（用于未匹配回复人姓名兜底）
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
-        :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序）
+        :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序），单项含 department_id/department_name
         :rtype: Dict[str, Any]
         """
         wx_name_map: Dict[str, str] = {}
@@ -1145,15 +1149,24 @@ class ChatAnalysisReportService:
         for e in events:
             if e.responder_type != 2 or e.reply_duration_seconds is None or not e.responder_wx_user_id:
                 continue
-            entry = by_wx.setdefault(e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None})
+            entry = by_wx.setdefault(
+                e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None, "department_id": None}
+            )
             entry["replied_rooms"].add(e.roomid)
             if not entry["staff_name"] and e.staff_name:
                 entry["staff_name"] = e.staff_name
+            if entry["department_id"] is None and e.department_id is not None:
+                entry["department_id"] = e.department_id
+
+        dept_ids = {v["department_id"] for v in by_wx.values() if v["department_id"] is not None}
+        dept_name_map = await self._map_department_names(sorted(dept_ids))
 
         items = [
             {
                 "responder_wx_user_id": wx,
                 "staff_name": v["staff_name"] or wx_name_map.get(wx) or "-",
+                "department_id": v["department_id"],
+                "department_name": dept_name_map.get(v["department_id"], "") if v["department_id"] is not None else "",
                 "replied_room_count": len(v["replied_rooms"]),
                 "message_count": message_count_by_wx.get(wx, 0),
             }

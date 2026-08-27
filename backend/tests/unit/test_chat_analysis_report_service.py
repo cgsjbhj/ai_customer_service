@@ -8,7 +8,7 @@
 
 from datetime import date
 from types import SimpleNamespace
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -901,6 +901,7 @@ def _reply_event(
     staff_name: Any = None,
     duration: Any = 30,
     responder_type: int = 2,
+    department_id: Any = None,
 ) -> Any:
     """
     构造归责事件轻量对象（_aggregate_group_reply_stats 用）。
@@ -914,6 +915,8 @@ def _reply_event(
     :type duration: Any
     :param responder_type: 回复人类型 1=机器人/2=员工
     :type responder_type: int
+    :param department_id: 部门 ID 快照（未匹配员工为 None）
+    :type department_id: Any
     :return: 事件命名空间
     :rtype: Any
     """
@@ -923,7 +926,26 @@ def _reply_event(
         responder_wx_user_id=wx,
         roomid=roomid,
         staff_name=staff_name,
+        department_id=department_id,
     )
+
+
+def _group_reply_service(dept_names: Optional[Dict[int, str]] = None) -> ChatAnalysisReportService:
+    """
+    构造群回复统计测试用服务实例（_map_department_names 打桩为内存映射，不触库）。
+    :param dept_names: 部门 id → 名称映射桩
+    :type dept_names: Optional[Dict[int, str]]
+    :return: 服务实例
+    :rtype: ChatAnalysisReportService
+    """
+    service = ChatAnalysisReportService(db=None)  # type: ignore[arg-type]
+    names = dept_names or {}
+
+    async def _stub_map(department_ids: List[int]) -> Dict[int, str]:
+        return {i: names[i] for i in department_ids if i in names}
+
+    service._map_department_names = _stub_map  # type: ignore[method-assign]
+    return service
 
 
 def _staff_message(wx: str, name: str, msgtime: int = 1000) -> Dict[str, Any]:
@@ -950,9 +972,9 @@ def _staff_message(wx: str, name: str, msgtime: int = 1000) -> Dict[str, Any]:
 class TestAggregateGroupReplyStats:
     """全群口径员工群回复统计（不区分绑定关系）。"""
 
-    def test_dedup_rooms_per_staff(self) -> None:
+    async def test_dedup_rooms_per_staff(self) -> None:
         """
-        同一员工同群多次回复只计 1 个群，跨群累计。
+        同一员工同群多次回复只计 1 个群，跨群累计；无部门事件部门字段为空。
         :return: None
         :rtype: None
         """
@@ -961,19 +983,56 @@ class TestAggregateGroupReplyStats:
             _reply_event("wx-a", "room-2", staff_name="张三"),
             _reply_event("wx-a", "room-2", staff_name="张三"),
         ]
-        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {"wx-a": 9}, [])
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {"wx-a": 9}, [])
         assert result == {
             "items": [
                 {
                     "responder_wx_user_id": "wx-a",
                     "staff_name": "张三",
+                    "department_id": None,
+                    "department_name": "",
                     "replied_room_count": 2,
                     "message_count": 9,
                 }
             ]
         }
 
-    def test_unbound_and_bot_events_handled(self) -> None:
+    async def test_matched_staff_carries_department_snapshot(self) -> None:
+        """
+        已匹配员工携带部门快照；未匹配回复人两字段为空。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1", staff_name="张三", department_id=101),
+            _reply_event("wx-a", "room-2", staff_name="张三", department_id=101),
+            _reply_event("wx-b", "room-1"),
+        ]
+        service = _group_reply_service({101: "交付服务组"})
+        result = await service._aggregate_group_reply_stats(events, {}, [])
+        by_wx = {i["responder_wx_user_id"]: i for i in result["items"]}
+        assert by_wx["wx-a"]["department_id"] == 101
+        assert by_wx["wx-a"]["department_name"] == "交付服务组"
+        assert by_wx["wx-b"]["department_id"] is None
+        assert by_wx["wx-b"]["department_name"] == ""
+
+    async def test_department_first_non_null_wins(self) -> None:
+        """
+        同一回复人多个事件部门不同时取首个非空 department_id。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1"),
+            _reply_event("wx-a", "room-2", department_id=202),
+            _reply_event("wx-a", "room-3", department_id=101),
+        ]
+        service = _group_reply_service({202: "售后技术支持组", 101: "交付服务组"})
+        result = await service._aggregate_group_reply_stats(events, {}, [])
+        assert result["items"][0]["department_id"] == 202
+        assert result["items"][0]["department_name"] == "售后技术支持组"
+
+    async def test_unbound_and_bot_events_handled(self) -> None:
         """
         未绑定群（无 staff_name）回复计入；机器人与未回复事件不计入。
         :return: None
@@ -984,20 +1043,20 @@ class TestAggregateGroupReplyStats:
             _reply_event("wx-bot", "room-1", responder_type=1),
             _reply_event("wx-c", "room-1", duration=None),
         ]
-        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, [])
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [])
         assert [i["responder_wx_user_id"] for i in result["items"]] == ["wx-b"]
         assert result["items"][0]["replied_room_count"] == 1
 
-    def test_staff_without_reply_excluded(self) -> None:
+    async def test_staff_without_reply_excluded(self) -> None:
         """
         只发过消息但无回复事件的员工不出现在结果中。
         :return: None
         :rtype: None
         """
-        result = ChatAnalysisReportService._aggregate_group_reply_stats([], {"wx-d": 5}, [])
+        result = await _group_reply_service()._aggregate_group_reply_stats([], {"wx-d": 5}, [])
         assert result == {"items": []}
 
-    def test_name_fallback_to_message_nickname(self) -> None:
+    async def test_name_fallback_to_message_nickname(self) -> None:
         """
         未匹配员工（staff_name=None）用消息 from_user_name 兜底，再兜底 "-"。
         :return: None
@@ -1005,11 +1064,11 @@ class TestAggregateGroupReplyStats:
         """
         events = [_reply_event("wx-e", "room-1"), _reply_event("wx-f", "room-1")]
         groups: Groups = [("room-1", "群一", [_staff_message("wx-e", "李四")])]
-        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, groups)
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, groups)
         name_by_wx = {i["responder_wx_user_id"]: i["staff_name"] for i in result["items"]}
         assert name_by_wx == {"wx-e": "李四", "wx-f": "-"}
 
-    def test_sorted_by_replied_room_count_desc(self) -> None:
+    async def test_sorted_by_replied_room_count_desc(self) -> None:
         """
         结果按回复量(群)降序，同量按企微id字典序。
         :return: None
@@ -1020,5 +1079,5 @@ class TestAggregateGroupReplyStats:
             _reply_event("wx-a", "room-1"),
             _reply_event("wx-a", "room-2"),
         ]
-        result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {}, [])
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [])
         assert [i["responder_wx_user_id"] for i in result["items"]] == ["wx-a", "wx-b"]

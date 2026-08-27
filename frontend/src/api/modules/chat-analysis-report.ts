@@ -288,6 +288,8 @@ export function exportTimeoutConversations(requestData: {
 export interface GroupReplyStatsItem {
   responder_wx_user_id: string
   staff_name: string
+  department_id?: number | null
+  department_name?: string
   replied_room_count: number
   message_count: number
 }

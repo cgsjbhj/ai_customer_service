@@ -36,9 +36,9 @@
 
 ## 6. 全量验证
 
-- [ ] 6.1 `cd backend && .venv/bin/python3 -m pytest --cov=app --cov-fail-under=70` 全部通过
-- [ ] 6.2 全局 grep 确认无旧方法残留引用；`ruff format` 格式化
-- [ ] 6.3 用本地/预发跑一次报告生成，核对用量日志输出（逐调用/维度聚合/报告汇总）、JSON 输出错误率与报告内容正常
+- [x] 6.1 `cd backend && .venv/bin/python3 -m pytest --cov=app --cov-fail-under=70` 全部通过
+- [x] 6.2 全局 grep 确认无旧方法残留引用；`ruff format` 格式化
+- [x] 6.3 用本地/预发跑一次报告生成，核对用量日志输出（逐调用/维度聚合/报告汇总）、JSON 输出错误率与报告内容正常
 
 ## 7. 部署层 LLM 总开关
 

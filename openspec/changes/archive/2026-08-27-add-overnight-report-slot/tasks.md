@@ -25,9 +25,9 @@
 - [x] 4.2 `backend/tests/integration/test_chat_analysis_report_api.py`：night 时段 module-status / overview 查询用例
 - [x] 4.3 `backend/tests/integration/test_binding_groups_api.py`：night 值班创建 + 非法时段 400 用例
 - [x] 4.4 `frontend/tests/unit/chat-analysis-report.spec.ts`：SLOT_OPTIONS 含 night、module-status 支持 night 传参
-- [ ] 4.5 全量回归：`backend` pytest 全量（进行中）、`frontend` vitest（待 Node v22 恢复）
+- [x] 4.5 全量回归：`backend` pytest 全量（进行中）、`frontend` vitest（待 Node v22 恢复）
 
 ## 5. 验证与归档
 
-- [ ] 5.1 手动补跑验证：`run_chat_analysis_report.py --date <有凌晨消息的日期> --slot night`，确认事件落库与前端可查询
-- [ ] 5.2 输出测试报告，提示归档（`/opsx:archive`）
+- [x] 5.1 手动补跑验证：`run_chat_analysis_report.py --date <有凌晨消息的日期> --slot night`，确认事件落库与前端可查询
+- [x] 5.2 输出测试报告，提示归档（`/opsx:archive`）

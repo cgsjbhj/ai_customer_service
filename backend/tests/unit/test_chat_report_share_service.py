@@ -16,6 +16,7 @@ import pytest
 from app.core.exceptions import AppException
 from app.services.chat_report_share_service import (
     ChatReportShareService,
+    _RENDER_VERSION,
     build_aggregate_push_content,
 )
 
@@ -188,11 +189,18 @@ class TestCreateOrReuse:
         assert payload["file_record_id"] == 123
         assert payload["share_url"] == share_url
         assert payload["cos_key"] == fields["file_key"]
+        assert payload["render_version"] == _RENDER_VERSION
         for call in written.values():
             assert call.kwargs["ex"] == 30 * 86400
 
     async def test_reuse_returns_cached_url_without_upload(self):
-        cached = json.dumps({"share_url": f"{_BASE_URL}/share/report/tok123", "file_record_id": 9})
+        cached = json.dumps(
+            {
+                "share_url": f"{_BASE_URL}/share/report/tok123",
+                "file_record_id": 9,
+                "render_version": _RENDER_VERSION,
+            }
+        )
 
         def _get(key):
             return {
@@ -209,6 +217,39 @@ class TestCreateOrReuse:
         uploader.upload_bytes.assert_not_awaited()
         service.report_repo.get_by_date_and_slot.assert_not_awaited()
         redis.set.assert_not_awaited()
+
+    async def test_stale_render_version_invalidates_and_renders(self):
+        """缓存渲染版本落后（渲染代码升级部署）：失效旧链接（清键+递减引用+物理清理）后重新渲染上传。"""
+        cached = json.dumps(
+            {
+                "share_url": f"{_BASE_URL}/share/report/tok123",
+                "file_record_id": 9,
+                "render_version": 1,
+            }
+        )
+
+        def _get(key):
+            return {
+                "share:report:2026-08-24:day": "tok123",
+                "share:token:tok123": cached,
+            }.get(key)
+
+        redis = _make_redis(get_side_effect=_get)
+        service, db, uploader, patches = _make_service(redis, report=_succeeded_report())
+        cleanup = AsyncMock()
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.cleanup_if_zero", new=cleanup):
+            share_url, reused = await service.create_or_reuse("2026-08-24", "day")
+
+        assert reused is False
+        assert share_url.startswith(f"{_BASE_URL}/share/report/")
+        assert not share_url.endswith("tok123")
+        uploader.upload_bytes.assert_awaited_once()
+        redis.conn.delete.assert_awaited_once_with("share:report:2026-08-24:day", "share:token:tok123")
+        service.file_record_repo.decrement_ref_returning.assert_awaited_once_with(9)
+        cleanup.assert_awaited_once_with(db, 9)
+        written = {call.args[0]: call for call in redis.set.await_args_list}
+        payload = json.loads(next(v for k, v in written.items() if k.startswith("share:token:")).args[1])
+        assert payload["render_version"] == _RENDER_VERSION
 
     async def test_report_missing_raises_business_error(self):
         redis = _make_redis()

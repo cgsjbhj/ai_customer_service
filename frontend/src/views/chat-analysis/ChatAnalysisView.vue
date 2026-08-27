@@ -308,6 +308,28 @@ const groupReplyColumns: DataTableColumns<GroupReplyStatsItem> = [
   { title: '回复量(群)', key: 'replied_room_count', width: 110, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '发送消息总数', key: 'message_count', width: 120, render: (r) => String(r.message_count ?? 0) },
 ]
+// 按部门分组展示：部门id升序、无部门归末尾「未分配部门」、组内保持回复量(群)降序；
+// 全部无部门信息（历史数据）返回 null，模板回退单张总表
+interface GroupReplyDepartmentGroup {
+  departmentId: number
+  departmentName: string
+  items: GroupReplyStatsItem[]
+}
+const groupReplyGroups = computed<GroupReplyDepartmentGroup[] | null>(() => {
+  const items = groupReplyStats.value ?? []
+  if (!items.some((i) => i.department_id != null)) return null
+  const grouped = new Map<number, GroupReplyDepartmentGroup>()
+  const unassigned: GroupReplyStatsItem[] = []
+  for (const i of items) {
+    if (i.department_id == null) { unassigned.push(i); continue }
+    const entry = grouped.get(i.department_id)
+    if (entry) entry.items.push(i)
+    else grouped.set(i.department_id, { departmentId: i.department_id, departmentName: i.department_name || '未命名部门', items: [i] })
+  }
+  const groups = [...grouped.values()].sort((a, b) => a.departmentId - b.departmentId)
+  if (unassigned.length) groups.push({ departmentId: -1, departmentName: '未分配部门', items: unassigned })
+  return groups
+})
 const timeoutColumns: DataTableColumns<TimeoutConversationItem> = [
   { title: '群名', key: 'room_name', width: 140, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
   { title: '客户', key: 'customer_name', width: 120, ellipsis: { tooltip: true }, render: (r) => r.customer_name ?? r.customer_wx_user_id },
@@ -652,10 +674,19 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、员工群回复统计（全群口径，不区分绑定关系） -->
+        <!-- 四、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表） -->
         <n-collapse-item title="四、员工群回复统计（全群口径）" name="groupReply">
           <n-spin :show="loading.groupReply">
             <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
+            <template v-else-if="groupReplyGroups">
+              <div v-for="group in groupReplyGroups" :key="group.departmentId" class="dept-group">
+                <div class="dept-title">{{ group.departmentName }}</div>
+                <n-data-table
+                  :columns="groupReplyColumns" :data="group.items"
+                  :bordered="false" :single-line="false" :pagination="false" size="small"
+                />
+              </div>
+            </template>
             <n-data-table
               v-else
               :columns="groupReplyColumns" :data="groupReplyStats"

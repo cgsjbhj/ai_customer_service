@@ -6,7 +6,7 @@
 # @Date: 2026/8/26
 # @Desc: 分享页 HTML 渲染单测 — 九模块渲染、空模块省略、头部对齐页面、XSS 转义、自包含单文件
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from app.services.chat_report_share_html import render_share_html
 
@@ -152,9 +152,25 @@ def _full_context() -> Dict[str, Any]:
                 {
                     "responder_wx_user_id": "wx_001",
                     "staff_name": "王五",
+                    "department_id": 201,
+                    "department_name": "交付服务组",
                     "replied_room_count": 9,
                     "message_count": 50,
-                }
+                },
+                {
+                    "responder_wx_user_id": "wx_002",
+                    "staff_name": "赵六",
+                    "department_id": 101,
+                    "department_name": "售后技术支持组",
+                    "replied_room_count": 5,
+                    "message_count": 20,
+                },
+                {
+                    "responder_wx_user_id": "wx_777",
+                    "staff_name": "-",
+                    "replied_room_count": 2,
+                    "message_count": 6,
+                },
             ],
             "behavior": {
                 "customer_message_count": 300,
@@ -243,6 +259,10 @@ class TestRenderShareHtml:
         assert "wx_999" in doc
         assert "下单咨询" in doc
         assert "批量导入慢" in doc
+        # 模块四按部门分表透出
+        assert "交付服务组" in doc
+        assert "售后技术支持组" in doc
+        assert "未分配部门" in doc
 
     def test_header_matches_page_without_model_info(self):
         doc = render_share_html(_full_context())
@@ -324,3 +344,99 @@ class TestRenderShareHtml:
         first_sec = doc.index('<section class="sec">')
         assert doc.index("二、超时会话清单（按超时阈值）") > first_sec
         assert doc.index("二、超时会话清单（按超时阈值）") < doc.index('<section class="sec closed">')
+
+
+def _group_reply_only_context(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """构造仅含群回复统计模块的分享上下文（部门分表断言用）。"""
+    return {
+        "report_date": "2026-08-24",
+        "slot_label": "白天 (09:00-18:30)",
+        "modules": {"group_reply": items},
+    }
+
+
+class TestGroupReplySectionDepartmentGrouping:
+    """模块四按部门分表渲染（与页面模块四规则一致）。"""
+
+    def test_tables_ordered_by_department_id_then_unassigned(self):
+        # 部门id升序（101 售后技术支持组 → 201 交付服务组），无部门项归末尾「未分配部门」表
+        doc = render_share_html(
+            _group_reply_only_context(
+                [
+                    {
+                        "responder_wx_user_id": "wx_001",
+                        "staff_name": "王五",
+                        "department_id": 201,
+                        "department_name": "交付服务组",
+                        "replied_room_count": 9,
+                        "message_count": 50,
+                    },
+                    {
+                        "responder_wx_user_id": "wx_003",
+                        "staff_name": "孙八",
+                        "department_id": 201,
+                        "department_name": "交付服务组",
+                        "replied_room_count": 3,
+                        "message_count": 12,
+                    },
+                    {
+                        "responder_wx_user_id": "wx_002",
+                        "staff_name": "赵六",
+                        "department_id": 101,
+                        "department_name": "售后技术支持组",
+                        "replied_room_count": 5,
+                        "message_count": 20,
+                    },
+                    {
+                        "responder_wx_user_id": "wx_777",
+                        "staff_name": "-",
+                        "replied_room_count": 2,
+                        "message_count": 6,
+                    },
+                ]
+            )
+        )
+        assert doc.count('<div class="dept-title">') == 3
+        assert doc.index("售后技术支持组") < doc.index("交付服务组") < doc.index("未分配部门")
+        # 组内保持回复量(群)降序的行序
+        assert doc.index("赵六") < doc.index("王五") < doc.index("孙八") < doc.index("wx_777")
+        # 部门名缺失回退「未命名部门」
+        doc2 = render_share_html(
+            _group_reply_only_context(
+                [
+                    {
+                        "responder_wx_user_id": "wx_001",
+                        "staff_name": "王五",
+                        "department_id": 301,
+                        "department_name": "",
+                        "replied_room_count": 1,
+                        "message_count": 2,
+                    }
+                ]
+            )
+        )
+        assert "未命名部门" in doc2
+
+    def test_legacy_items_without_department_fallback_single_table(self):
+        # 历史数据（全部无 department_id）回退单张总表：无分组标题、无「未分配部门」
+        doc = render_share_html(
+            _group_reply_only_context(
+                [
+                    {
+                        "responder_wx_user_id": "wx_001",
+                        "staff_name": "王五",
+                        "replied_room_count": 9,
+                        "message_count": 50,
+                    },
+                    {
+                        "responder_wx_user_id": "wx_777",
+                        "staff_name": "-",
+                        "replied_room_count": 2,
+                        "message_count": 6,
+                    },
+                ]
+            )
+        )
+        assert '<div class="dept-title">' not in doc
+        assert "未分配部门" not in doc
+        assert "王五" in doc and "wx_777" in doc

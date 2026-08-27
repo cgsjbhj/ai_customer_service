@@ -480,6 +480,7 @@ _SHARED_HEADERS = [
     "超时数",
     "超时率",
 ]
+_GROUP_REPLY_HEADERS = ["企微id", "员工名", "回复量(群)", "发送消息总数"]
 
 
 def _section_staff(data: Dict[str, Any]) -> str:
@@ -629,15 +630,15 @@ def _section_staff(data: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _section_group_reply(items: List[Dict[str, Any]]) -> str:
+def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
     """
-    四、员工群回复统计（全群口径，与页面模块四对齐）。
+    员工群回复统计项转表格行（组内行序保持接口返回的回复量(群)降序）。
     :param items: 统计项列表
     :type items: List[Dict[str, Any]]
-    :return: 区块内容 HTML
-    :rtype: str
+    :return: 表格行列表
+    :rtype: List[List[str]]
     """
-    rows = [
+    return [
         [
             _esc(i.get("responder_wx_user_id")),
             _esc(i.get("staff_name")),
@@ -646,7 +647,41 @@ def _section_group_reply(items: List[Dict[str, Any]]) -> str:
         ]
         for i in items
     ]
-    return _table(["企微id", "员工名", "回复量(群)", "发送消息总数"], rows)
+
+
+def _section_group_reply(items: List[Dict[str, Any]]) -> str:
+    """
+    四、员工群回复统计（全群口径，与页面模块四对齐）：按部门分表展示，分组规则与前端一致——
+    存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
+    部门为空的项归入末尾「未分配部门」表；全部无部门信息（历史数据）回退单张总表。
+    :param items: 统计项列表
+    :type items: List[Dict[str, Any]]
+    :return: 区块内容 HTML
+    :rtype: str
+    """
+    if not any(i.get("department_id") is not None for i in items):
+        return _table(_GROUP_REPLY_HEADERS, _group_reply_rows(items))
+
+    grouped: Dict[int, Dict[str, Any]] = {}
+    unassigned: List[Dict[str, Any]] = []
+    for i in items:
+        department_id = i.get("department_id")
+        if department_id is None:
+            unassigned.append(i)
+            continue
+        grouped.setdefault(department_id, {"department_name": i.get("department_name") or "", "items": []})[
+            "items"
+        ].append(i)
+
+    parts: List[str] = []
+    for department_id in sorted(grouped):
+        entry = grouped[department_id]
+        parts.append(_dept_title(entry["department_name"] or "未命名部门"))
+        parts.append(_table(_GROUP_REPLY_HEADERS, _group_reply_rows(entry["items"])))
+    if unassigned:
+        parts.append(_dept_title("未分配部门"))
+        parts.append(_table(_GROUP_REPLY_HEADERS, _group_reply_rows(unassigned)))
+    return "".join(parts)
 
 
 def _section_behavior(data: Dict[str, Any]) -> str:

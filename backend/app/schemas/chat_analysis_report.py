@@ -229,10 +229,13 @@ class GroupReplyStatsRequest(ReportDateRequest):
 
 
 class GroupReplyStatsItem(CSTBaseModel):
-    """员工群回复统计单项：回复量(群)=去重回复群数，发送消息总数=时段内员工消息量。"""
+    """员工群回复统计单项：回复量(群)=去重回复群数，发送消息总数=时段内员工消息量；
+    部门字段为生成时刻快照（未匹配员工为空，历史数据缺字段同样落默认值）。"""
 
     responder_wx_user_id: str
     staff_name: str = "-"
+    department_id: Optional[int] = None
+    department_name: str = ""
     replied_room_count: int = 0
     message_count: int = 0
 

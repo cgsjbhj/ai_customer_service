@@ -211,7 +211,7 @@ async def test_module_status_and_overview_night_slot(auth_client: AsyncClient, d
 
 async def test_group_reply_stats_returns_items(auth_client: AsyncClient, db_session: AsyncSession) -> None:
     """
-    员工群回复统计端点返回四列数据。
+    员工群回复统计端点返回四列数据 + 部门字段；旧版 JSON（无部门字段）落默认值不报错。
     :param auth_client: 已认证客户端
     :type auth_client: AsyncClient
     :param db_session: 测试数据库会话
@@ -233,10 +233,13 @@ async def test_group_reply_stats_returns_items(auth_client: AsyncClient, db_sess
                     {
                         "responder_wx_user_id": "wx-a",
                         "staff_name": "张三",
+                        "department_id": 101,
+                        "department_name": "交付服务组",
                         "replied_room_count": 3,
                         "message_count": 42,
                     },
                     {
+                        # 旧版 JSON：无部门字段（历史数据兼容）
                         "responder_wx_user_id": "wx-b",
                         "staff_name": "-",
                         "replied_room_count": 1,
@@ -257,8 +260,13 @@ async def test_group_reply_stats_returns_items(auth_client: AsyncClient, db_sess
     assert len(items) == 2
     assert items[0]["responder_wx_user_id"] == "wx-a"
     assert items[0]["staff_name"] == "张三"
+    assert items[0]["department_id"] == 101
+    assert items[0]["department_name"] == "交付服务组"
     assert items[0]["replied_room_count"] == 3
     assert items[0]["message_count"] == 42
+    # 历史数据：缺部门字段 → 默认空值
+    assert items[1]["department_id"] is None
+    assert items[1]["department_name"] == ""
 
 
 async def test_group_reply_stats_empty_when_report_missing(auth_client: AsyncClient) -> None:

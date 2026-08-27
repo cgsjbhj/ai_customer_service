@@ -264,13 +264,6 @@ export function getServiceQuality(report_date: string, time_slot: TimeSlot): Pro
 export function getProductIssues(report_date: string, time_slot: TimeSlot): Promise<ProductIssuesData> {
   return request.post('/chat-analysis/product-issues', { report_date, time_slot }) as unknown as Promise<ProductIssuesData>
 }
-export interface ReportMarkdown {
-  markdown: string
-  filename: string
-}
-export function getReportMarkdown(report_date: string, time_slot: TimeSlot): Promise<ReportMarkdown> {
-  return request.post('/chat-analysis/markdown', { report_date, time_slot }) as unknown as Promise<ReportMarkdown>
-}
 export function getTimeoutConversations(requestData: {
   report_date: string
   time_slot: TimeSlot

@@ -6,15 +6,13 @@
 # @Date: 2026/8/3
 # @Desc: 聊天分析报告服务的确定性收尾消息过滤 + map_reduce 文档链测试
 
-import asyncio
-from datetime import date, datetime, timedelta, timezone as tz
+from datetime import date
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.chat_analysis_report.invoker import MAX_TRANSCRIPT_CHARS
 from app.agents.chat_analysis_report.prompts import (
     CUSTOMER_VIEW_BATCH_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
@@ -33,13 +31,11 @@ from app.agents.chat_analysis_report.schemas import (
 )
 from app.repositories.binding_group import ResponderResolution
 from app.services.chat_analysis_report import (
-    ChatAnalysisReportService,
     CST,
     SLOT_LABELS,
     TIME_SLOTS,
+    ChatAnalysisReportService,
 )
-from utils.logger_setup import logger
-
 
 Groups = List[Tuple[str, str, List[Dict[str, Any]]]]
 
@@ -117,7 +113,7 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
     service._classify_message_intents = AsyncMock(side_effect=AssertionError("不得调用 LLM 意图分类"))
     service._analyze_dimensions = AsyncMock(side_effect=AssertionError("不得调用 LLM"))
 
-    result = await service.process_slot(date(2026, 8, 1), "day", skip_llm=True, markdown=False)
+    result = await service.process_slot(date(2026, 8, 1), "day", skip_llm=True)
 
     assert result == "succeeded"
     assert service._build_events.await_args.args[3] == {"ending"}
@@ -133,7 +129,9 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
 
 
 @pytest.mark.asyncio
-async def test_classify_message_intents_merges_items_across_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_classify_message_intents_merges_items_across_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """
     意图分类在多块场景下应合并 items，正确过滤 ack/noise。
     """
@@ -171,7 +169,13 @@ async def test_classify_message_intents_merges_items_across_chunks(monkeypatch: 
     ]
 
     async def fake_map_invoke(
-        prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+        prompt,
+        model,
+        chunks_text,
+        dimension_label,
+        report_date=None,
+        time_slot=None,
+        usage_tracker=None,
     ):  # type: ignore[no-untyped-def]
         assert dimension_label == "IntentClassificationResult"
         return [
@@ -300,10 +304,14 @@ async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
         captured["time_slot"] = time_slot
         return {
             "r_exclusive": ResponderResolution(
-                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+                responder_wx_user_ids={"wx_a"},
+                mode="exclusive",
+                responder_staff_ids={1},
             ),
             "r_shared": ResponderResolution(
-                responder_wx_user_ids={"wx_b", "wx_c"}, mode="shared", responder_staff_ids={2, 3}
+                responder_wx_user_ids={"wx_b", "wx_c"},
+                mode="shared",
+                responder_staff_ids={2, 3},
             ),
         }
 
@@ -372,7 +380,15 @@ def test_build_timeout_xlsx_roundtrip() -> None:
     wb = load_workbook(BytesIO(decoded))
     sheet = wb.active
     rows = list(sheet.iter_rows(values_only=True))
-    assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时")
+    assert rows[0] == (
+        "群名",
+        "客户",
+        "问题",
+        "提问时间",
+        "回复人",
+        "等待时长",
+        "是否超时",
+    )
     assert rows[1][0] == "VIP群"
     assert rows[1][2] == "什么时候发货 换行"  # 换行被压扁
     assert rows[1][3] == "08-06 00:00:00"
@@ -389,10 +405,11 @@ def test_build_timeout_xlsx_roundtrip() -> None:
 
 def test_build_timeout_xlsx_empty_only_header() -> None:
     """空数据仅输出表头一行。"""
+    from io import BytesIO
+
     from openpyxl import load_workbook
 
     from app.services.chat_analysis_export import build_timeout_xlsx
-    from io import BytesIO
 
     wb = load_workbook(BytesIO(build_timeout_xlsx([])))
     rows = list(wb.active.iter_rows(values_only=True))
@@ -461,24 +478,51 @@ class TestStaffTimelinessCounts:
         ]
         assert ChatAnalysisReportService._compute_staff_message_counts(groups, 0, 1000) == {}
 
-    def test_compute_bound_staff_message_counts_only_bound_rooms_and_members(self) -> None:
+    def test_compute_bound_staff_message_counts_only_bound_rooms_and_members(
+        self,
+    ) -> None:
         """绑定群口径：仅统计员工在其绑定群内的消息；未绑定群与非绑定成员不计入。"""
         groups: Groups = [
             (
                 "room-bound",
                 "绑定群",
                 [
-                    {"msgid": "a", "sender_type": 2, "from_user": "wx_a", "msgtime": 100},
-                    {"msgid": "b", "sender_type": 2, "from_user": "wx_a", "msgtime": 150},
-                    {"msgid": "c", "sender_type": 2, "from_user": "wx_outsider", "msgtime": 120},
-                    {"msgid": "d", "sender_type": 2, "from_user": "wx_a", "msgtime": 300},  # 窗口外
+                    {
+                        "msgid": "a",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 100,
+                    },
+                    {
+                        "msgid": "b",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 150,
+                    },
+                    {
+                        "msgid": "c",
+                        "sender_type": 2,
+                        "from_user": "wx_outsider",
+                        "msgtime": 120,
+                    },
+                    {
+                        "msgid": "d",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 300,
+                    },  # 窗口外
                 ],
             ),
             (
                 "room-unbound",
                 "未绑定群",
                 [
-                    {"msgid": "e", "sender_type": 2, "from_user": "wx_a", "msgtime": 110},
+                    {
+                        "msgid": "e",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": 110,
+                    },
                 ],
             ),
         ]
@@ -574,7 +618,14 @@ def test_drop_notice_messages_filters_maiqing_marker() -> None:
     service = ChatAnalysisReportService(AsyncMock())
 
     def msg(mid: str, content: str) -> Dict[str, Any]:
-        return {"msgid": mid, "sender_type": 3, "from_user": "c", "content": content, "msgtime": 0, "index": 0}
+        return {
+            "msgid": mid,
+            "sender_type": 3,
+            "from_user": "c",
+            "content": content,
+            "msgtime": 0,
+            "index": 0,
+        }
 
     messages = [
         msg("1", "【麦擎咨询】广告"),
@@ -617,7 +668,9 @@ class TestIntentMessagePacking:
 
     def test_split_at_limit_boundary(self) -> None:
         """正好 = 上限 → 单 chunk；上限+1 → 2 chunk。"""
-        from app.services.chat_analysis_report import INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
+        from app.services.chat_analysis_report import (
+            INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK,
+        )
 
         service = ChatAnalysisReportService(AsyncMock())
         n = INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
@@ -632,7 +685,9 @@ class TestIntentMessagePacking:
 
     def test_cross_group_chunk_re_emits_group_header(self) -> None:
         """某群消息跨越 chunk 边界时，下一 chunk 开头应重新 emit 该群头。"""
-        from app.services.chat_analysis_report import INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
+        from app.services.chat_analysis_report import (
+            INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK,
+        )
 
         service = ChatAnalysisReportService(AsyncMock())
         n = INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK
@@ -648,10 +703,20 @@ class TestIntentMessagePacking:
 
 
 def _dim_msg(
-    msgid: str, sender_type: int = 3, content: str = "咨询", from_user: str = "c1", t: int = 1
+    msgid: str,
+    sender_type: int = 3,
+    content: str = "咨询",
+    from_user: str = "c1",
+    t: int = 1,
 ) -> Dict[str, Any]:
     """构造单条群消息。"""
-    return {"msgid": msgid, "sender_type": sender_type, "content": content, "msgtime": t, "from_user": from_user}
+    return {
+        "msgid": msgid,
+        "sender_type": sender_type,
+        "content": content,
+        "msgtime": t,
+        "from_user": from_user,
+    }
 
 
 def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
@@ -670,7 +735,13 @@ def _batch_b_result(msgid: str) -> IssueViewBatchResult:
     return IssueViewBatchResult(
         service_quality=ServiceQualityResult(
             resolution_rate=0.5,
-            issues=[ServiceQualityIssue(category="vague_answer", description="d", evidence_message_ids=[msgid])],
+            issues=[
+                ServiceQualityIssue(
+                    category="vague_answer",
+                    description="d",
+                    evidence_message_ids=[msgid],
+                )
+            ],
         ),
         product_issues=ProductIssuesResult(
             items=[ProductIssue(kind="product_pain", title="t", evidence_message_ids=[msgid])],
@@ -706,9 +777,22 @@ class TestAnalyzeDimensions:
         captured: List[Dict[str, Any]] = []
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
-            captured.append({"prompt": prompt, "model": model, "chunks": list(chunks_text), "label": dimension_label})
+            captured.append(
+                {
+                    "prompt": prompt,
+                    "model": model,
+                    "chunks": list(chunks_text),
+                    "label": dimension_label,
+                }
+            )
             return []
 
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
@@ -732,7 +816,13 @@ class TestAnalyzeDimensions:
         )
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
             if dimension_label == "CustomerViewBatchResult":
                 # BAD_ID 条目验证证据过滤
@@ -763,7 +853,13 @@ class TestAnalyzeDimensions:
         )
 
         async def fake_map_invoke(
-            prompt, model, chunks_text, dimension_label, report_date=None, time_slot=None, usage_tracker=None
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
         ):  # type: ignore[no-untyped-def]
             if dimension_label == "CustomerViewBatchResult":
                 return []
@@ -799,107 +895,13 @@ class TestAnalyzeDimensions:
         )
 
 
-def test_build_markdown_sections_renumbered_without_removed() -> None:
-    """
-    Markdown 报告不再包含情绪/社群风险/客户分层章节，且剩余章节编号连续。
-    :return: None
-    :rtype: None
-    """
-    cst = tz(timedelta(hours=8))
-    report = SimpleNamespace(
-        report_date=date(2026, 8, 1),
-        time_slot="day",
-        generated_at=None,
-        model_name="test-model",
-        prompt_version="v3",
-        overview_json={},
-        behavior_analysis_json={},
-        staff_snapshot_json={},
-        scan_window_start=datetime(2026, 8, 1, 9, 0, tzinfo=cst),
-        scan_window_end=datetime(2026, 8, 1, 18, 30, tzinfo=cst),
-    )
-    service = ChatAnalysisReportService(AsyncMock())
-    markdown = service._build_markdown(
-        report=report,
-        demand_result=DemandAnalysisResult(),
-        service_result=ServiceQualityResult(),
-        product_result=ProductIssuesResult(),
-        timeout_events=[],
-        timeout_total=0,
-    )
-
-    assert "客户情绪" not in markdown
-    assert "社群风险" not in markdown
-    assert "分层画像" not in markdown
-    headings = [line for line in markdown.splitlines() if line.startswith("## ")]
-    assert headings == [
-        "## 一、一览图 KPI",
-        "## 二、绑定员工回复时间细分",
-        "## 三、行为数据",
-        "## 四、诉求内容分析",
-        "## 五、服务效果分析",
-        "## 六、产品 / 活动问题",
-        "## 七、超 15 分钟未回复会话清单（共 0 条，下表为等待时长 TOP）",
-    ]
-
-
-def test_render_staff_reply_buckets_md() -> None:
-    """
-    员工细分分桶 Markdown：独占轨按部门平铺 + 共享轨个人首响贡献，双表渲染。
-    :return: None
-    :rtype: None
-    """
-    report = SimpleNamespace(
-        staff_snapshot_json={
-            "exclusive": {
-                "departments": [
-                    {
-                        "department_id": 10,
-                        "department_name": "售前",
-                        "staffs": [
-                            {
-                                "staff_id": 1,
-                                "staff_name": "张三",
-                                "responder_wx_user_id": "wx_zs",
-                                "reply_time_buckets": {"under_5": 3, "5_10": 1, "10_15": 0, "15_30": 2, "over_30": 0},
-                            }
-                        ],
-                    }
-                ],
-                "unassigned_department_staffs": [],
-            },
-            "shared": {
-                "individual_contrib": [
-                    {
-                        "staff_id": 2,
-                        "staff_name": "李四",
-                        "responder_wx_user_id": "wx_ls",
-                        "reply_time_buckets": {"under_5": 0, "5_10": 0, "10_15": 1, "15_30": 0, "over_30": 1},
-                    }
-                ],
-            },
-        }
-    )
-    service = ChatAnalysisReportService(AsyncMock())
-    lines = service._render_staff_reply_buckets_md(report)
-    text = "\n".join(lines)
-
-    assert "### 独占组（个人归责）" in text
-    assert "### 共享组（首响归属）" in text
-    assert "| 员工 | 0-5分钟 | 5-10分钟 | 10-15分钟 | 15-30分钟 | 30分钟+ | 合计已回复 |" in text
-    assert "| 张三 | 3 | 1 | 0 | 2 | 0 | 6 |" in text
-    assert "| 李四 | 0 | 0 | 1 | 0 | 1 | 2 |" in text
-
-
-def test_render_staff_reply_buckets_md_empty() -> None:
-    """无绑定员工数据时输出占位行。"""
-    report = SimpleNamespace(staff_snapshot_json={})
-    service = ChatAnalysisReportService(AsyncMock())
-    lines = service._render_staff_reply_buckets_md(report)
-    assert lines == ["_暂无绑定员工回复数据（需先完成群绑定）_"]
-
-
-def _reply_event(wx: str, roomid: str, staff_name: Any = None, duration: Any = 30, responder_type: int = 2) -> Any:
+def _reply_event(
+    wx: str,
+    roomid: str,
+    staff_name: Any = None,
+    duration: Any = 30,
+    responder_type: int = 2,
+) -> Any:
     """
     构造归责事件轻量对象（_aggregate_group_reply_stats 用）。
     :param wx: 回复人企微 userid
@@ -936,7 +938,13 @@ def _staff_message(wx: str, name: str, msgtime: int = 1000) -> Dict[str, Any]:
     :return: 消息字典
     :rtype: Dict[str, Any]
     """
-    return {"sender_type": 2, "from_user": wx, "from_user_name": name, "msgtime": msgtime, "content": "x"}
+    return {
+        "sender_type": 2,
+        "from_user": wx,
+        "from_user_name": name,
+        "msgtime": msgtime,
+        "content": "x",
+    }
 
 
 class TestAggregateGroupReplyStats:
@@ -956,7 +964,12 @@ class TestAggregateGroupReplyStats:
         result = ChatAnalysisReportService._aggregate_group_reply_stats(events, {"wx-a": 9}, [])
         assert result == {
             "items": [
-                {"responder_wx_user_id": "wx-a", "staff_name": "张三", "replied_room_count": 2, "message_count": 9}
+                {
+                    "responder_wx_user_id": "wx-a",
+                    "staff_name": "张三",
+                    "replied_room_count": 2,
+                    "message_count": 9,
+                }
             ]
         }
 

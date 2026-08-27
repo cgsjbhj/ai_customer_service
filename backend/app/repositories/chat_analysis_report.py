@@ -211,7 +211,7 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
             "avg_reply_seconds": (round(float(answered_avg), 1) if answered_avg is not None else 0),
             "answered_count": int(answered_count),
             "timeout_count": int(timeout_count),
-            "timeout_rate": round(timeout_count / answered_count, 4) if answered_count else 0.0,
+            "timeout_rate": (round(timeout_count / answered_count, 4) if answered_count else 0.0),
             "unanswered_count": int(unanswered_count),
             "customer_count": int(customer_count),
             "staff_count": int(staff_count),

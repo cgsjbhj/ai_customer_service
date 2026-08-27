@@ -19,7 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.core.config import settings  # noqa: E402
 from app.core.database import AsyncSessionLocal  # noqa: E402
-from app.models.binding_group import BindingGroup, BindingGroupMember, BindingGroupRoom  # noqa: E402
+from app.models.binding_group import (
+    BindingGroup,
+    BindingGroupMember,
+    BindingGroupRoom,
+)  # noqa: E402
 from app.models.chat_analysis_report import ChatAnalysisReplyEvent  # noqa: E402
 from app.models.room import Room  # noqa: E402
 from app.models.staff import Staff  # noqa: E402

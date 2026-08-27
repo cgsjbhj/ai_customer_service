@@ -4,9 +4,10 @@
 # @File: test_chat_report_share_service.py
 # @Author: 万思磊
 # @Date: 2026/8/25
-# @Desc: 聊天分析报告分享服务单测 — HTML 渲染、签发/复用、失效清理、企微推送（mock Redis/COS/企微）
+# @Desc: 聊天分析报告分享服务单测 — 渲染上下文组装、签发/复用（页面 URL）、失效清理、企微推送（mock Redis/COS/企微）
 
 import json
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -16,23 +17,30 @@ from app.core.exceptions import AppException
 from app.services.chat_report_share_service import (
     ChatReportShareService,
     build_aggregate_push_content,
-    render_report_html,
 )
 
 _MOD = "app.services.chat_report_share_service"
 
-_MD_SAMPLE = """# 聊天记录分析报告
+_BASE_URL = "https://gmcs.example.com"
+_COS_URL = "https://bk.cos.ap-gz.myqcloud.com/ai-customer-service/chat-analysis-report/2026-08-25/md5-x.html"
 
-## 一览
+_TIMEOUT_EVENT = SimpleNamespace(
+    roomid="r1",
+    room_name="观麦1群",
+    customer_wx_user_id="c1",
+    customer_name="张三",
+    question_content="怎么下单",
+    question_msgtime=1756080000000,
+    reply_duration_seconds=960,
+    responder_type=2,
+    staff_name="李四",
+    is_timeout=True,
+)
 
-| 指标 | 数值 |
-| --- | --- |
-| 咨询会话 | 12 |
 
-```text
-code block
-```
-"""
+def _make_settings(base_url: str = _BASE_URL):
+    """构造带分享配置的 fake settings。"""
+    return SimpleNamespace(REPORT_SHARE_TOKEN_TTL_DAYS=30, REPORT_SHARE_PAGE_BASE_URL=base_url)
 
 
 def _make_redis(get_side_effect=None):
@@ -46,77 +54,119 @@ def _make_redis(get_side_effect=None):
     return redis
 
 
+def _succeeded_report():
+    """构造已成功报告的 fake ORM（结构化 JSON 齐备）。"""
+    return SimpleNamespace(
+        status="succeeded",
+        report_date=date(2026, 8, 24),
+        time_slot="day",
+        overview_json={"timeout_count": 1, "unanswered_count": 1, "total_turns": 10},
+        staff_snapshot_json={
+            "exclusive": {"departments": []},
+            "shared": {"individual_contrib": []},
+        },
+        behavior_analysis_json={"customer_message_count": 100},
+        demand_analysis_json={"topics": [], "demands": []},
+        service_quality_json={"resolution_rate": 0.5},
+        product_issues_json={"items": []},
+    )
+
+
 def _make_service(redis, report=None, file_record_id=123, access_url=None):
-    """构造 ChatReportShareService，注入 mock 的 db/redis/COS/repository。"""
+    """构造 ChatReportShareService，注入 mock 的 db/redis/COS/repository/settings。"""
     db = AsyncMock()
     service = ChatReportShareService(db)
-    service.report_repo = SimpleNamespace(get_by_date_and_slot=AsyncMock(return_value=report))
+    service.report_repo = SimpleNamespace(
+        get_by_date_and_slot=AsyncMock(return_value=report),
+        list_all_timeout_conversations=AsyncMock(return_value=[_TIMEOUT_EVENT]),
+        get_group_reply_stats=AsyncMock(
+            return_value=[
+                {
+                    "responder_wx_user_id": "wx1",
+                    "staff_name": "王五",
+                    "replied_room_count": 3,
+                    "message_count": 9,
+                }
+            ]
+        ),
+        aggregate_customer_volume=AsyncMock(
+            return_value=[{"customer_wx_user_id": "c1", "customer_name": "张三", "turn_count": 5}]
+        ),
+    )
     service.file_record_repo = SimpleNamespace(
         insert=AsyncMock(return_value=SimpleNamespace(id=file_record_id)),
         decrement_ref_returning=AsyncMock(return_value=0),
     )
-    uploader = SimpleNamespace(
-        upload_bytes=AsyncMock(
-            return_value=SimpleNamespace(
-                access_url=access_url
-                or "https://bk.cos.ap-gz.myqcloud.com/ai-customer-service/chat-analysis-report/2026-08-25/md5-x.html"
-            )
-        )
-    )
+    uploader = SimpleNamespace(upload_bytes=AsyncMock(return_value=SimpleNamespace(access_url=access_url or _COS_URL)))
     patches = (
         patch(f"{_MOD}.get_redis_client", return_value=redis),
         patch(f"{_MOD}.get_cos_uploader", return_value=uploader),
+        patch(f"{_MOD}.get_settings", return_value=_make_settings()),
     )
     return service, db, uploader, patches
 
 
-def _succeeded_report(markdown_text=_MD_SAMPLE):
-    return SimpleNamespace(status="succeeded", report_markdown=markdown_text)
+class TestBuildContext:
+    """_build_share_context 上下文组装（空模块判定 + 超时会话投影）。"""
 
+    async def test_context_modules_and_timeout_projection(self):
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=_succeeded_report())
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(_succeeded_report())
 
-class TestRenderReportHtml:
-    """render_report_html 渲染冒烟（任务 4.1）。"""
+        assert context["report_date"] == "2026-08-24"
+        assert context["slot_label"] == "白天(09:00-18:30)"
+        modules = context["modules"]
+        assert modules["overview"]["total_turns"] == 10
+        assert modules["timeout"]["total"] == 1
+        assert modules["timeout"]["items"][0]["room_name"] == "观麦1群"
+        assert modules["timeout"]["items"][0].get("roomid") == "r1"
+        assert modules["group_reply"][0]["staff_name"] == "王五"
+        assert modules["volume"][0]["turn_count"] == 5
 
-    def test_markdown_table_to_html_table(self):
-        html_doc = render_report_html(_MD_SAMPLE, "标题")
-        assert "<table>" in html_doc
-        assert "<th>指标</th>" in html_doc
-        assert "<td>咨询会话</td>" in html_doc
+    async def test_no_timeout_signal_omits_timeout_module(self):
+        report = _succeeded_report()
+        report.overview_json = {"timeout_count": 0, "unanswered_count": 0}
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(report)
+        service.report_repo.list_all_timeout_conversations.assert_not_awaited()
+        assert context["modules"]["timeout"] is None
 
-    def test_inline_css_and_charset(self):
-        html_doc = render_report_html(_MD_SAMPLE, "标题")
-        assert "<style>" in html_doc
-        assert 'charset="utf-8"' in html_doc
-        assert "<title>标题</title>" in html_doc
-
-    def test_chinese_utf8_roundtrip(self):
-        html_doc = render_report_html("## 员工时效分析\n\n中文内容正常", "聊天记录分析报告")
-        assert "中文内容正常" in html_doc
-        assert "员工时效分析" in html_doc
-
-    def test_raw_html_escaped_against_xss(self):
-        html_doc = render_report_html("客户消息: <script>alert(1)</script>", "t")
-        assert "<script>alert(1)</script>" not in html_doc
-        assert "&lt;script&gt;" in html_doc
+    async def test_staff_without_data_is_none(self):
+        report = _succeeded_report()
+        report.staff_snapshot_json = {
+            "exclusive": {"departments": []},
+            "shared": {"individual_contrib": []},
+        }
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(report)
+        assert context["modules"]["staff"] is None
 
 
 class TestCreateOrReuse:
-    """create_or_reuse 签发/复用（任务 4.2）。"""
+    """create_or_reuse 签发/复用。"""
 
-    async def test_first_share_issues_new_token_uploads_and_records(self):
+    async def test_first_share_returns_page_url_and_uploads_html(self):
         redis = _make_redis()
         service, db, uploader, patches = _make_service(redis, report=_succeeded_report())
-        with patches[0], patches[1]:
+        with patches[0], patches[1], patches[2]:
             share_url, reused = await service.create_or_reuse("2026-08-24", "day")
 
         assert reused is False
-        assert share_url.startswith("https://bk.cos.ap-gz.myqcloud.com/")
+        assert share_url.startswith(f"{_BASE_URL}/share/report/")
+        token = share_url.rsplit("/", 1)[-1]
         uploader.upload_bytes.assert_awaited_once()
         kwargs = uploader.upload_bytes.await_args.kwargs
         assert kwargs["module_name"] == "chat-analysis-report"
         assert kwargs["content_type"].startswith("text/html")
         assert kwargs["file_name"].startswith("chat_analysis_2026-08-24_day_")
         assert kwargs["file_name"].endswith(".html")
+        assert token in kwargs["file_name"]
 
         fields = service.file_record_repo.insert.await_args.kwargs
         assert fields["ref_count"] == 1
@@ -125,13 +175,14 @@ class TestCreateOrReuse:
         assert fields["file_type"] == "html"
         assert fields["business_module"] == "chat-analysis-report"
         assert fields["file_key"] == "ai-customer-service/chat-analysis-report/2026-08-25/md5-x.html"
+        assert fields["download_url"] == _COS_URL
         db.commit.assert_awaited()
 
-        # Redis 双向键均带 TTL 写入
+        # Redis 双向键均带 TTL 写入；payload share_url 为页面 URL、cos_key 为 COS 对象
         assert redis.set.await_count == 2
         written = {call.args[0]: call for call in redis.set.await_args_list}
         token_key = next(k for k in written if k.startswith("share:token:"))
-        token = written["share:report:2026-08-24:day"].args[1]
+        assert written["share:report:2026-08-24:day"].args[1] == token
         assert token_key == f"share:token:{token}"
         payload = json.loads(written[token_key].args[1])
         assert payload["file_record_id"] == 123
@@ -141,53 +192,77 @@ class TestCreateOrReuse:
             assert call.kwargs["ex"] == 30 * 86400
 
     async def test_reuse_returns_cached_url_without_upload(self):
-        cached = json.dumps({"share_url": "https://bk.cos.ap-gz.myqcloud.com/k.html", "file_record_id": 9})
+        cached = json.dumps({"share_url": f"{_BASE_URL}/share/report/tok123", "file_record_id": 9})
 
         def _get(key):
-            return {"share:report:2026-08-24:day": "tok123", "share:token:tok123": cached}.get(key)
+            return {
+                "share:report:2026-08-24:day": "tok123",
+                "share:token:tok123": cached,
+            }.get(key)
 
         redis = _make_redis(get_side_effect=_get)
-        service, db, uploader, patches = _make_service(redis, report=_succeeded_report())
-        with patches[0], patches[1]:
+        service, _, uploader, patches = _make_service(redis, report=_succeeded_report())
+        with patches[0], patches[1], patches[2]:
             share_url, reused = await service.create_or_reuse("2026-08-24", "day")
 
-        assert (share_url, reused) == ("https://bk.cos.ap-gz.myqcloud.com/k.html", True)
+        assert (share_url, reused) == (f"{_BASE_URL}/share/report/tok123", True)
         uploader.upload_bytes.assert_not_awaited()
         service.report_repo.get_by_date_and_slot.assert_not_awaited()
         redis.set.assert_not_awaited()
 
     async def test_report_missing_raises_business_error(self):
         redis = _make_redis()
-        service, db, uploader, patches = _make_service(redis, report=None)
-        with patches[0], patches[1], pytest.raises(AppException):
+        service, _, uploader, patches = _make_service(redis, report=None)
+        with patches[0], patches[1], patches[2], pytest.raises(AppException):
             await service.create_or_reuse("2026-08-24", "day")
         uploader.upload_bytes.assert_not_awaited()
 
-    async def test_report_not_succeeded_or_empty_markdown_raises(self):
-        for bad in (
-            SimpleNamespace(status="failed", report_markdown=_MD_SAMPLE),
-            SimpleNamespace(status="succeeded", report_markdown=""),
-        ):
-            redis = _make_redis()
-            service, _, uploader, patches = _make_service(redis, report=bad)
-            with patches[0], patches[1], pytest.raises(AppException):
-                await service.create_or_reuse("2026-08-24", "day")
-            uploader.upload_bytes.assert_not_awaited()
+    async def test_report_not_succeeded_raises(self):
+        report = _succeeded_report()
+        report.status = "failed"
+        redis = _make_redis()
+        service, _, uploader, patches = _make_service(redis, report=report)
+        with patches[0], patches[1], patches[2], pytest.raises(AppException):
+            await service.create_or_reuse("2026-08-24", "day")
+        uploader.upload_bytes.assert_not_awaited()
+
+    async def test_missing_base_url_raises_config_error(self):
+        redis = _make_redis()
+        service, _, uploader, patches = _make_service(redis, report=_succeeded_report())
+        no_base = patch(f"{_MOD}.get_settings", return_value=_make_settings(base_url=""))
+        with patches[0], patches[1], no_base, pytest.raises(AppException):
+            await service.create_or_reuse("2026-08-24", "day")
+        uploader.upload_bytes.assert_not_awaited()
+
+    async def test_base_url_trailing_slash_normalized(self):
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=_succeeded_report())
+        trailing = patch(
+            f"{_MOD}.get_settings",
+            return_value=_make_settings(base_url=f"{_BASE_URL}/"),
+        )
+        with patches[0], patches[1], trailing:
+            share_url, _ = await service.create_or_reuse("2026-08-24", "day")
+        assert f"{_BASE_URL}//share" not in share_url
+        assert share_url.startswith(f"{_BASE_URL}/share/report/")
 
 
 class TestInvalidate:
-    """invalidate 失效清理（任务 4.3）。"""
+    """invalidate 失效清理。"""
 
     async def test_existing_share_deleted_and_cleaned_up(self):
         cached = json.dumps({"file_record_id": 55, "cos_key": "k"})
 
         def _get(key):
-            return {"share:report:2026-08-24:day": "tok", "share:token:tok": cached}.get(key)
+            return {
+                "share:report:2026-08-24:day": "tok",
+                "share:token:tok": cached,
+            }.get(key)
 
         redis = _make_redis(get_side_effect=_get)
         service, db, _, patches = _make_service(redis)
         cleanup = AsyncMock()
-        with patches[0], patches[1], patch(f"{_MOD}.cleanup_if_zero", new=cleanup):
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.cleanup_if_zero", new=cleanup):
             await service.invalidate("2026-08-24", "day")
 
         redis.conn.delete.assert_awaited_once_with("share:report:2026-08-24:day", "share:token:tok")
@@ -199,7 +274,7 @@ class TestInvalidate:
         redis = _make_redis()
         service, db, _, patches = _make_service(redis)
         cleanup = AsyncMock()
-        with patches[0], patches[1], patch(f"{_MOD}.cleanup_if_zero", new=cleanup):
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.cleanup_if_zero", new=cleanup):
             await service.invalidate("2026-08-24", "day")
 
         redis.conn.delete.assert_not_awaited()
@@ -210,21 +285,21 @@ class TestInvalidate:
         redis = _make_redis()
         redis.get = AsyncMock(side_effect=RuntimeError("redis down"))
         service, db, _, patches = _make_service(redis)
-        with patches[0], patches[1]:
+        with patches[0], patches[1], patches[2]:
             await service.invalidate("2026-08-24", "day")  # 不抛
 
 
 class TestPush:
-    """push 推送（任务 4.4）。"""
+    """push 推送。"""
 
     async def test_push_success_returns_url(self):
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=_succeeded_report())
         send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
-        with patches[0], patches[1], patch(f"{_MOD}.send_markdown_to_configured", new=send):
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.send_markdown_to_configured", new=send):
             share_url = await service.push("2026-08-24", "day")
 
-        assert share_url.startswith("https://")
+        assert share_url.startswith(f"{_BASE_URL}/share/report/")
         send.assert_awaited_once()
         content = send.await_args.args[0]
         assert "2026-08-24" in content
@@ -234,10 +309,10 @@ class TestPush:
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=_succeeded_report())
         send = AsyncMock(return_value=SimpleNamespace(ok=False, errmsg="network"))
-        with patches[0], patches[1], patch(f"{_MOD}.send_markdown_to_configured", new=send):
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.send_markdown_to_configured", new=send):
             share_url = await service.push("2026-08-24", "day")
 
-        assert share_url.startswith("https://")
+        assert share_url.startswith(f"{_BASE_URL}/share/report/")
 
 
 class TestBuildAggregatePushContent:

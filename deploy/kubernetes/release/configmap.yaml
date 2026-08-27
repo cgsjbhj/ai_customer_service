@@ -55,6 +55,9 @@ data:
   WEWORK_SDK_LIB_PATH: "./lib/libWeWorkFinanceSdk_C.so"
   # 报告分享: 每日批处理后自动推送分享链接 (默认关)
   REPORT_SHARE_AUTO_PUSH: "true"
+  # 报告分享: 分享页渲染接口对外基础 URL (推送链接 = {此值}/share/report/{token})
+  # 注意: 必须带 /api 前缀 — nginx 仅将 /api/ 反代到后端并剥离该前缀, 否则会落入 SPA 首页
+  REPORT_SHARE_PAGE_BASE_URL: "https://gmcs.guanmai.cn/api"
 
   # ── COS (腾讯云对象存储) ──
   COS_REGION: "ap-guangzhou"

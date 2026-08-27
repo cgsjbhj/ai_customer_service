@@ -21,11 +21,19 @@ from app.schemas.binding_group import BindingGroupSaveRequest
 
 
 def _invalid(msg: str) -> AppException:
-    return AppException(code=ErrorCode.INVALID_REQUEST, message=msg, status_code=status.HTTP_400_BAD_REQUEST)
+    return AppException(
+        code=ErrorCode.INVALID_REQUEST,
+        message=msg,
+        status_code=status.HTTP_400_BAD_REQUEST,
+    )
 
 
 def _not_found() -> AppException:
-    return AppException(code=ErrorCode.NOT_FOUND, message="绑定组不存在", status_code=status.HTTP_404_NOT_FOUND)
+    return AppException(
+        code=ErrorCode.NOT_FOUND,
+        message="绑定组不存在",
+        status_code=status.HTTP_404_NOT_FOUND,
+    )
 
 
 async def _validate_staff_ids(db: AsyncSession, staff_ids: List[int]) -> None:
@@ -46,7 +54,11 @@ async def _validate_staff_ids(db: AsyncSession, staff_ids: List[int]) -> None:
         await db.execute(
             select(func.count())
             .select_from(Staff)
-            .where(Staff.id.in_(unique_ids), Staff.is_deleted == 0, Staff.is_active.is_(True))
+            .where(
+                Staff.id.in_(unique_ids),
+                Staff.is_deleted == 0,
+                Staff.is_active.is_(True),
+            )
         )
     ).scalar() or 0
     if count != len(unique_ids):
@@ -82,7 +94,11 @@ async def save_group(db: AsyncSession, req: BindingGroupSaveRequest) -> BindingG
 
 
 async def list_groups(
-    db: AsyncSession, page: int, page_size: int, keyword: Optional[str], time_slot: Optional[str]
+    db: AsyncSession,
+    page: int,
+    page_size: int,
+    keyword: Optional[str],
+    time_slot: Optional[str],
 ) -> Tuple[List[Dict[str, Any]], int]:
     """
     分页列表（带成员数/群数）。

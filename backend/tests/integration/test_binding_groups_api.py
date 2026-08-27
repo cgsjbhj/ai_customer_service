@@ -130,13 +130,20 @@ async def test_binding_group_save_accepts_night_slot(auth_client: AsyncClient, d
 
     resp = await auth_client.post(
         "/binding-groups/save",
-        json={"name": "凌晨值班组", "time_slot": "night", "staff_ids": [s1.id], "roomids": ["rn1"]},
+        json={
+            "name": "凌晨值班组",
+            "time_slot": "night",
+            "staff_ids": [s1.id],
+            "roomids": ["rn1"],
+        },
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["time_slot"] == "night"
 
 
-async def test_binding_group_save_rejects_unknown_slot(auth_client: AsyncClient) -> None:
+async def test_binding_group_save_rejects_unknown_slot(
+    auth_client: AsyncClient,
+) -> None:
     """非法值班时段返回 400。"""
     resp = await auth_client.post(
         "/binding-groups/save",

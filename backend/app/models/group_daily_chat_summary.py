@@ -9,7 +9,7 @@
 from datetime import date, datetime
 from typing import Any, Dict, Optional
 
-from sqlalchemy import Date, DateTime, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base

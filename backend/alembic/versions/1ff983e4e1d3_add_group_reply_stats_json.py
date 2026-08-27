@@ -7,6 +7,7 @@ Create Date: 2026-08-25 21:12:36.154338
 说明: autogenerate 原始产出包含大量本地库漂移噪音(误删 room_staff_bindings、注释/约束 diff),
 已手工裁剪为仅新增 chat_analysis_reports.group_reply_stats_json 一列。
 """
+
 from typing import Sequence, Union
 
 import sqlalchemy as sa

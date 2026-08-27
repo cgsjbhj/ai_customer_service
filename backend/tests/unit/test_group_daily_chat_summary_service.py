@@ -10,7 +10,6 @@ from datetime import date
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_record import ChatRecordDay

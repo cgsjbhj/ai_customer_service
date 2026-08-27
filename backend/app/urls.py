@@ -9,7 +9,7 @@
 from fastapi import Depends, FastAPI
 
 from app.api.deps import get_current_user
-from app.api.endpoints import auth, chat_ws, conversations, health
+from app.api.endpoints import auth, chat_ws, conversations, health, report_share_page
 
 # 业务路由（不含 auth，由 api_router 承载并受全局认证保护）
 from app.api.router import router as api_router
@@ -39,6 +39,9 @@ def register_urls(app: FastAPI) -> None:
 
     # 对话 REST (含 webhook 匿名模式 — send_message 端点自管认证, 其余端点各带 Depends(get_current_user))
     app.include_router(conversations.router)
+
+    # 报告分享页渲染 (免认证 — 企微浏览器点开链接直连, token 自鉴权, 页面型 GET 例外)
+    app.include_router(report_share_page.router)
 
     # 业务路由 (全局认证 — 除 auth 外所有端点必须先登录)
     app.include_router(api_router, dependencies=[Depends(get_current_user)])

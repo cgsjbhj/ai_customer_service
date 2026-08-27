@@ -16,8 +16,8 @@ from app.api.deps import get_db
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.repositories.chat_analysis_report import (
-    ChatAnalysisReportRepository,
     DEFAULT_TOP_N,
+    ChatAnalysisReportRepository,
 )
 from app.schemas.chat_analysis_report import (
     CustomerVolumeRequest,
@@ -43,7 +43,11 @@ from app.services.chat_report_share_service import ChatReportShareService
 
 router = APIRouter(tags=["chat-analysis"])
 
-_EMPTY_EXCLUSIVE: Dict[str, Any] = {"coverage": {}, "departments": [], "unassigned_department_staffs": []}
+_EMPTY_EXCLUSIVE: Dict[str, Any] = {
+    "coverage": {},
+    "departments": [],
+    "unassigned_department_staffs": [],
+}
 _EMPTY_SHARED: Dict[str, Any] = {"coverage": {}, "team": {}, "individual_contrib": []}
 
 
@@ -235,24 +239,6 @@ async def push_report_share(
     share_url, reused = await service.create_or_reuse(req.report_date, req.time_slot)
     await service.send_share_push(req.report_date, req.time_slot, share_url)
     return success(data=ReportShareResponse(share_url=share_url, reused=reused))
-
-
-@router.post("/chat-analysis/markdown")
-async def get_markdown(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """返回报告 Markdown 全文（供前端下载）。"""
-    target = date.fromisoformat(req.report_date)
-    report = _require_succeeded(
-        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
-        target,
-        req.time_slot,
-    )
-    slot_suffix = "" if req.time_slot == "day" else f"_{req.time_slot}"
-    return success(
-        data={
-            "markdown": report.report_markdown or "",
-            "filename": f"chat_analysis_{target.isoformat()}{slot_suffix}.md",
-        }
-    )
 
 
 @router.post("/chat-analysis/timeout-conversations")

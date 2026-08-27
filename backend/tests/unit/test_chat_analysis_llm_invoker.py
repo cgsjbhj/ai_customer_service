@@ -9,7 +9,7 @@
 
 import asyncio
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -71,7 +71,11 @@ def _structured_container(
     parsing_error: Optional[Exception] = None,
 ) -> Dict[str, Any]:
     """构造 include_raw=True 时 with_structured_output.ainvoke 的返回 dict。"""
-    return {"raw": _raw_msg("", usage), "parsed": parsed, "parsing_error": parsing_error}
+    return {
+        "raw": _raw_msg("", usage),
+        "parsed": parsed,
+        "parsing_error": parsing_error,
+    }
 
 
 def _ai_msg(content: str, usage: Optional[Dict[str, int]] = None) -> MagicMock:
@@ -398,7 +402,10 @@ class TestInvokeWithRetryTransientPolicy:
 
         result = await invoke_with_retry(coro)
         assert result == "success"
-        assert captured_timeouts == [LLM_PER_ATTEMPT_TIMEOUTS[0], LLM_PER_ATTEMPT_TIMEOUTS[1]]
+        assert captured_timeouts == [
+            LLM_PER_ATTEMPT_TIMEOUTS[0],
+            LLM_PER_ATTEMPT_TIMEOUTS[1],
+        ]
 
     async def test_backoff_has_jitter(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """退避 = base * (attempt+1) + random.uniform(0, 0.5)。"""
@@ -494,12 +501,22 @@ class TestUsageTracking:
         a = UsageTracker()
         a.record({"input_tokens": 100, "output_tokens": 20, "total_tokens": 120})
         a.record({"input_tokens": 1, "output_tokens": 2, "total_tokens": 3})
-        assert (a.calls, a.input_tokens, a.output_tokens, a.total_tokens) == (2, 101, 22, 123)
+        assert (a.calls, a.input_tokens, a.output_tokens, a.total_tokens) == (
+            2,
+            101,
+            22,
+            123,
+        )
 
         b = UsageTracker()
         b.record({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
         a.merge(b)
-        assert (a.calls, a.input_tokens, a.output_tokens, a.total_tokens) == (3, 111, 27, 138)
+        assert (a.calls, a.input_tokens, a.output_tokens, a.total_tokens) == (
+            3,
+            111,
+            27,
+            138,
+        )
 
     async def test_invoke_json_records_usage_and_logs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """json_mode 成功调用后输出含 label 与 token 数的用量日志，并写入 tracker。"""
@@ -515,12 +532,20 @@ class TestUsageTracking:
         tracker = UsageTracker()
         try:
             await invoke_json(
-                "system", "user", IntentClassificationResult, usage_label="MyLabel", usage_tracker=tracker
+                "system",
+                "user",
+                IntentClassificationResult,
+                usage_label="MyLabel",
+                usage_tracker=tracker,
             )
         finally:
             logger.remove(sink_id)
 
-        assert (tracker.calls, tracker.input_tokens, tracker.total_tokens) == (1, 1000, 1200)
+        assert (tracker.calls, tracker.input_tokens, tracker.total_tokens) == (
+            1,
+            1000,
+            1200,
+        )
         usage_record = next(rec for rec in sink if "LLM 调用用量" in rec["message"])
         assert "label=MyLabel" in usage_record["message"]
         assert "input_tokens=1000" in usage_record["message"]
@@ -537,7 +562,12 @@ class TestUsageTracking:
         tracker = UsageTracker()
         result = await invoke_json("system", "user", IntentClassificationResult, usage_tracker=tracker)
         assert result is expected
-        assert (tracker.calls, tracker.input_tokens, tracker.output_tokens, tracker.total_tokens) == (1, 0, 0, 0)
+        assert (
+            tracker.calls,
+            tracker.input_tokens,
+            tracker.output_tokens,
+            tracker.total_tokens,
+        ) == (1, 0, 0, 0)
 
     async def test_map_invoke_logs_dimension_aggregate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """map_invoke 完成后输出维度聚合日志，并把维度用量并入报告级 tracker。"""
@@ -553,7 +583,11 @@ class TestUsageTracking:
         report_tracker = UsageTracker()
         try:
             results = await map_invoke(
-                "D", DemandAnalysisResult, ["c0", "c1", "c2"], "DemandAnalysisResult", usage_tracker=report_tracker
+                "D",
+                DemandAnalysisResult,
+                ["c0", "c1", "c2"],
+                "DemandAnalysisResult",
+                usage_tracker=report_tracker,
             )
         finally:
             logger.remove(sink_id)

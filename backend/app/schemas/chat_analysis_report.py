@@ -6,7 +6,7 @@
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告查询 API 的请求/响应契约（双轨员工时效 + 纯时长超时 + 模块状态）
 
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import Field
 

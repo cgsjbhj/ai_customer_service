@@ -118,8 +118,14 @@ class TestPersistByDateStatus:
         session_mock.__aexit__ = AsyncMock(return_value=None)
 
         with (
-            patch("scheduler.chat_sync.persister.ChatRecordRepository", return_value=chat_repo_mock),
-            patch("scheduler.chat_sync.persister.CollectionTrackerRepository", return_value=tracker_repo_mock),
+            patch(
+                "scheduler.chat_sync.persister.ChatRecordRepository",
+                return_value=chat_repo_mock,
+            ),
+            patch(
+                "scheduler.chat_sync.persister.CollectionTrackerRepository",
+                return_value=tracker_repo_mock,
+            ),
         ):
             persister = ChatPersister(session_factory=MagicMock(return_value=session_mock))
             await persister.persist_by_date(

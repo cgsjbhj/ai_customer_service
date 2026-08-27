@@ -25,7 +25,6 @@ with contextlib.suppress(OSError):
     ctypes.CDLL(os.environ.get("WEWORK_SDK_LIB_PATH", "./lib/libWeWorkFinanceSdk_C.so"))
 # isort: on
 
-from app.core.config import settings  # noqa: E402
 from app.agents.chat_analysis_report.invoker import invoke_json  # noqa: E402
 from app.agents.chat_analysis_report.prompts import (  # noqa: E402
     INTENT_CLASSIFY_PROMPT,
@@ -34,8 +33,8 @@ from app.agents.chat_analysis_report.prompts import (  # noqa: E402
 from app.agents.chat_analysis_report.schemas import (
     IntentClassificationResult,
 )  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from utils.logger_setup import logger  # noqa: E402
-
 
 SAMPLE_TRANSCRIPT = """
 ===== 群: 冒烟测试群 (smoke-room-001) =====

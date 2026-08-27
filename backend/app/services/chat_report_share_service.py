@@ -4,17 +4,16 @@
 # @File: chat_report_share_service.py
 # @Author: 万思磊
 # @Date: 2026/8/25
-# @Desc: 聊天分析报告分享服务 — Markdown 渲染独立 HTML 上传 COS（token 即文件名，不可猜测链接），
-#        Redis 双向键记录 token（30 天 TTL），支持重生成失效与企微链接推送
+# @Desc: 聊天分析报告分享服务 — 结构化数据渲染独立 HTML 上传 COS（token 即文件名，不可猜测），
+#        分享链接指向免登录渲染接口 /share/report/{token}，Redis 双向键记录 token（30 天 TTL），
+#        支持重生成失效与企微链接推送
 
 import hashlib
-import html
 import json
 import secrets
 from datetime import date
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import markdown
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -22,9 +21,13 @@ from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
 from app.core.wecom_app_client import send_markdown_to_configured
-from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
+from app.repositories.chat_analysis_report import (
+    DEFAULT_TOP_N,
+    ChatAnalysisReportRepository,
+)
 from app.repositories.file_record_repository import FileRecordRepository
 from app.services.chat_analysis_report import SLOT_LABELS
+from app.services.chat_report_share_html import render_share_html
 from app.services.file_record_service import cleanup_if_zero
 from utils.cos_uploader import get_cos_uploader
 from utils.logger_setup import logger
@@ -37,45 +40,8 @@ _SHARE_TOKEN_KEY = "share:token:{token}"
 # COS 模块名（对象 key: ai-customer-service/{module}/{today}/{md5}-{file_name}）
 _COS_MODULE = "chat-analysis-report"
 
-_HTML_SKELETON = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<style>
-body {{ margin: 0; padding: 12px; background: #f5f6f7; color: #1f2329;
-  font: 15px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }}
-.report {{ max-width: 860px; margin: 0 auto; background: #fff; border-radius: 8px;
-  padding: 16px 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); overflow-x: auto; }}
-h1 {{ font-size: 20px; }} h2 {{ font-size: 17px; border-left: 4px solid #3370ff; padding-left: 8px; }}
-h3 {{ font-size: 15px; }}
-table {{ border-collapse: collapse; width: 100%; font-size: 13px; display: block; overflow-x: auto; }}
-th, td {{ border: 1px solid #dee0e3; padding: 6px 8px; text-align: left; white-space: nowrap; }}
-th {{ background: #f0f1f3; }}
-code {{ background: #f0f1f3; padding: 1px 4px; border-radius: 3px; font-size: 13px; }}
-pre {{ background: #f0f1f3; padding: 10px; border-radius: 6px; overflow-x: auto; }}
-blockquote {{ margin: 8px 0; padding: 4px 12px; border-left: 3px solid #dee0e3; color: #646a73; }}
-</style>
-</head>
-<body><div class="report">{content}</div></body>
-</html>
-"""
-
-
-def render_report_html(report_markdown: str, title: str) -> str:
-    """
-    将报告 Markdown 渲染为独立静态 HTML（内联 CSS，适配企微移动端窄屏）。
-    先对源文本做 HTML 转义再渲染，防止消息内容中的原始 HTML 注入（XSS）。
-    :param report_markdown: 报告 Markdown 全文
-    :type report_markdown: str
-    :param title: 页面标题
-    :type title: str
-    :return: 完整 HTML 文档字符串
-    :rtype: str
-    """
-    content = markdown.markdown(html.escape(report_markdown, quote=False), extensions=["tables", "fenced_code"])
-    return _HTML_SKELETON.format(title=html.escape(title), content=content)
+# 静态页超时会话清单嵌入上限（超出截断并在页面提示，控制 HTML 体积）
+_MAX_TIMEOUT_ITEMS = 1000
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -111,9 +77,74 @@ class ChatReportShareService:
         """
         return int(get_settings().REPORT_SHARE_TOKEN_TTL_DAYS) * 86400
 
+    async def _build_share_context(self, report: Any) -> Dict[str, Any]:
+        """
+        组装渲染上下文：报告 JSON 列 + 三个实时聚合查询（群回复/咨询量/超时会话）。
+        空模块判定与 /chat-analysis/module-status 同口径，空模块值为 None 由渲染器整块省略。
+        :param report: 已成功的报告 ORM
+        :type report: Any
+        :return: {"report_date", "slot_label", "modules": {模块键: 数据或 None}}
+        :rtype: Dict[str, Any]
+        """
+        report_date: date = report.report_date
+        time_slot: str = report.time_slot
+        overview = report.overview_json or {}
+        snap = report.staff_snapshot_json or {}
+
+        has_timeout = (int(overview.get("timeout_count", 0)) + int(overview.get("unanswered_count", 0))) > 0
+        has_staff = (
+            bool(snap.get("exclusive", {}).get("departments"))
+            or bool(snap.get("shared", {}).get("individual_contrib"))
+            or bool(snap.get("unmatched_responders"))
+        )
+
+        timeout_module: Optional[Dict[str, Any]] = None
+        if has_timeout:
+            events = await self.report_repo.list_all_timeout_conversations(report_date, time_slot)
+            items: List[Dict[str, Any]] = [
+                {
+                    "roomid": e.roomid,
+                    "room_name": e.room_name,
+                    "customer_wx_user_id": e.customer_wx_user_id,
+                    "customer_name": e.customer_name,
+                    "question_content": e.question_content,
+                    "question_msgtime": e.question_msgtime,
+                    "reply_duration_seconds": e.reply_duration_seconds,
+                    "responder_type": e.responder_type,
+                    "staff_name": e.staff_name,
+                    "is_timeout": e.is_timeout,
+                }
+                for e in events
+            ]
+            timeout_module = {
+                "items": items[:_MAX_TIMEOUT_ITEMS],
+                "total": len(items),
+                "truncated": len(items) > _MAX_TIMEOUT_ITEMS,
+            }
+
+        group_reply_items = await self.report_repo.get_group_reply_stats(report_date, time_slot)
+        volume_items = await self.report_repo.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
+
+        return {
+            "report_date": report_date.isoformat(),
+            "slot_label": SLOT_LABELS.get(time_slot, time_slot),
+            "modules": {
+                "overview": overview or None,
+                "timeout": timeout_module,
+                "staff": snap if (has_staff and snap) else None,
+                "group_reply": group_reply_items or None,
+                "behavior": report.behavior_analysis_json or None,
+                "demand": report.demand_analysis_json or None,
+                "service": report.service_quality_json or None,
+                "product": report.product_issues_json or None,
+                "volume": volume_items or None,
+            },
+        }
+
     async def create_or_reuse(self, report_date: str, time_slot: str) -> Tuple[str, bool]:
         """
-        签发或复用分享链接：Redis 命中既有 token 直接返回，否则渲染 HTML 上传 COS 并登记 file_record。
+        签发或复用分享链接：Redis 命中既有 token 直接返回，否则从结构化数据渲染 HTML 上传 COS 并登记
+        file_record，返回渲染接口 URL（{REPORT_SHARE_PAGE_BASE_URL}/share/report/{token}）。
         :param report_date: 报告日期 ISO 字符串
         :type report_date: str
         :param time_slot: 时段 day/evening/night
@@ -133,18 +164,25 @@ class ChatReportShareService:
                     return share_url, True
 
         report = await self.report_repo.get_by_date_and_slot(date.fromisoformat(report_date), time_slot)
-        if report is None or report.status != "succeeded" or not report.report_markdown:
+        if report is None or report.status != "succeeded":
             raise AppException(
                 code=ErrorCode.NOT_FOUND,
                 message=f"{report_date} {time_slot} 报告尚未生成成功，无法分享",
                 status_code=404,
             )
 
-        token = secrets.token_urlsafe(32)
-        slot_label = SLOT_LABELS.get(time_slot, time_slot)
-        title = f"聊天记录分析报告 {report_date} {slot_label}"
-        data = render_report_html(report.report_markdown, title).encode("utf-8")
+        base_url = get_settings().REPORT_SHARE_PAGE_BASE_URL.rstrip("/")
+        if not base_url:
+            raise AppException(
+                code=ErrorCode.INTERNAL_ERROR,
+                message="分享链接签发失败：REPORT_SHARE_PAGE_BASE_URL 未配置",
+                status_code=500,
+            )
+
+        context = await self._build_share_context(report)
+        data = render_share_html(context).encode("utf-8")
         file_md5 = hashlib.md5(data).hexdigest()
+        token = secrets.token_urlsafe(32)
         file_name = f"chat_analysis_{report_date}_{time_slot}_{token}.html"
 
         result = await get_cos_uploader().upload_bytes(
@@ -154,8 +192,10 @@ class ChatReportShareService:
             file_md5=file_md5,
             content_type="text/html; charset=utf-8",
         )
-        share_url = result.access_url
-        cos_key = _extract_cos_key(share_url)
+        cos_url = result.access_url
+        cos_key = _extract_cos_key(cos_url)
+        # 对外分享链接 = 免登录渲染接口（企微内直接渲染，不触发下载）
+        share_url = f"{base_url}/share/report/{token}"
 
         file_record = await self.file_record_repo.insert(
             uploader="system",
@@ -164,7 +204,7 @@ class ChatReportShareService:
             file_md5=file_md5,
             ref_count=1,
             file_key=cos_key,
-            download_url=share_url,
+            download_url=cos_url,
             upload_source=3,
             upload_status=3,
             file_type="html",
@@ -220,7 +260,12 @@ class ChatReportShareService:
                 await cleanup_if_zero(self.db, file_record_id)
             logger.info("报告分享已失效: {} {} token={}", report_date, time_slot, token[:8])
         except Exception as exc:  # noqa: BLE001 — 失效失败不阻断报告生成
-            logger.warning("报告分享失效失败（忽略，由过期清理任务兜底）: {} {} err={}", report_date, time_slot, exc)
+            logger.warning(
+                "报告分享失效失败（忽略，由过期清理任务兜底）: {} {} err={}",
+                report_date,
+                time_slot,
+                exc,
+            )
 
     async def send_share_push(self, report_date: str, time_slot: str, share_url: str) -> None:
         """
@@ -245,7 +290,12 @@ class ChatReportShareService:
         )
         result = await send_markdown_to_configured(content)
         if not result.ok:
-            logger.warning("报告分享链接推送失败（链接已签发）: {} {} errmsg={}", report_date, time_slot, result.errmsg)
+            logger.warning(
+                "报告分享链接推送失败（链接已签发）: {} {} errmsg={}",
+                report_date,
+                time_slot,
+                result.errmsg,
+            )
 
     async def push(self, report_date: str, time_slot: str) -> str:
         """
@@ -272,7 +322,7 @@ def build_aggregate_push_content(items: Dict[str, str], report_date: str) -> str
     :return: 汇总推送 markdown
     :rtype: str
     """
-    lines = ["### 聊天记录分析报告", f"> 日期：{report_date}"]
+    lines: List[str] = ["### 聊天记录分析报告", f"> 日期：{report_date}"]
     for slot, url in items.items():
         lines.append(f"[{SLOT_LABELS.get(slot, slot)}报告]({url})")
     return "\n".join(lines)

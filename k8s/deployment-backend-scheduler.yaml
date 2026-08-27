@@ -217,6 +217,18 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: COS_BUCKET
+            # 报告分享（推送链接 = {REPORT_SHARE_PAGE_BASE_URL}/share/report/{token}）
+            - name: REPORT_SHARE_PAGE_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: REPORT_SHARE_PAGE_BASE_URL
+            # 每日 08:30 自动推送分享链接开关
+            - name: REPORT_SHARE_AUTO_PUSH
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: REPORT_SHARE_AUTO_PUSH
             - name: EMBEDDING_BASE_URL
               valueFrom:
                 configMapKeyRef:

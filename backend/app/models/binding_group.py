@@ -6,7 +6,6 @@
 # @Date: 2026/8/13
 # @Desc: 绑定组聚合根 ORM — 若干员工共同负责若干群的某个时段；配对口径的权威来源
 
-from typing import Optional
 
 from sqlalchemy import Boolean, ForeignKey, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column

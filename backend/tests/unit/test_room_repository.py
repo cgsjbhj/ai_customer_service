@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.room import RoomRepository
 
 
-async def test_ensure_registered_inserts_then_refreshes_name(db_session: AsyncSession) -> None:
+async def test_ensure_registered_inserts_then_refreshes_name(
+    db_session: AsyncSession,
+) -> None:
     """不存在则新增；已存在则刷新 room_name；不产生重复行。"""
     repo = RoomRepository(db_session)
 
@@ -33,7 +35,9 @@ async def test_ensure_registered_inserts_then_refreshes_name(db_session: AsyncSe
     assert room2.id == first_id  # 同一行，未重复新增
 
 
-async def test_ensure_registered_none_name_inserts_once(db_session: AsyncSession) -> None:
+async def test_ensure_registered_none_name_inserts_once(
+    db_session: AsyncSession,
+) -> None:
     """room_name 为 None 时仍能注册，且不重复。"""
     repo = RoomRepository(db_session)
     await repo.ensure_registered("room-n", None)
@@ -62,10 +66,17 @@ async def test_list_paginated_named_rooms_first(db_session: AsyncSession) -> Non
     items, total = await repo.list_paginated(1, 20)
     assert total == 4
     # 有名的按名称升序在前；空白串次之（非 NULL）；NULL 最后
-    assert [r.roomid for r in items if r.roomid.startswith("r-")] == ["r-a", "r-b", "r-blank", "r-noname"]
+    assert [r.roomid for r in items if r.roomid.startswith("r-")] == [
+        "r-a",
+        "r-b",
+        "r-blank",
+        "r-noname",
+    ]
 
 
-async def test_sync_from_chat_records_inserts_distinct_rooms(db_session: AsyncSession) -> None:
+async def test_sync_from_chat_records_inserts_distinct_rooms(
+    db_session: AsyncSession,
+) -> None:
     """按 roomid 去重新增群；群名取 max；逻辑删除记录不同步；is_active/is_deleted 显式写入；幂等。"""
     from datetime import date
 
@@ -77,7 +88,12 @@ async def test_sync_from_chat_records_inserts_distinct_rooms(db_session: AsyncSe
             ChatRecordDay(collect_date=date(2026, 8, 2), roomid="room-a", room_name="A2"),
             ChatRecordDay(collect_date=date(2026, 8, 1), roomid="room-b", room_name="B1"),
             # 逻辑删除：不应被同步
-            ChatRecordDay(collect_date=date(2026, 8, 1), roomid="room-c", room_name="C1", is_deleted=1),
+            ChatRecordDay(
+                collect_date=date(2026, 8, 1),
+                roomid="room-c",
+                room_name="C1",
+                is_deleted=1,
+            ),
         ]
     )
     await db_session.flush()

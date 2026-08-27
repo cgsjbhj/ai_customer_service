@@ -7,10 +7,10 @@
 # @Desc: 归责策略单测 — 独占个人归责 / 共享首响归属+团队漏接 / 去重群数 / 时长统计
 
 from app.services.attribution_strategy import (
-    AttributionEvent,
-    AttributionStrategyFactory,
     MODE_EXCLUSIVE,
     MODE_SHARED,
+    AttributionEvent,
+    AttributionStrategyFactory,
     _reply_time_bucket,
 )
 
@@ -126,7 +126,11 @@ def test_shared_first_response_attribution_and_team_miss() -> None:
             is_timeout=False,
             responder_type=2,
         ),
-        _ev(responsibility_mode=MODE_SHARED, reply_duration_seconds=None, responder_type=None),
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            reply_duration_seconds=None,
+            responder_type=None,
+        ),
     ]
     strategy = AttributionStrategyFactory.resolve(MODE_SHARED)
     result = strategy.aggregate(events, {"wx_b": 10, "wx_c": 5}, {})
@@ -179,7 +183,13 @@ def test_exclusive_empty_events() -> None:
 
 def test_shared_team_miss_only() -> None:
     """共享组全是团队漏接时，个人贡献为空，团队漏接率 100%。"""
-    events = [_ev(responsibility_mode=MODE_SHARED, reply_duration_seconds=None, responder_type=None)]
+    events = [
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            reply_duration_seconds=None,
+            responder_type=None,
+        )
+    ]
     result = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(events, {}, {})
     assert result["coverage"]["team_miss_count"] == 1
     assert result["individual_contrib"] == []

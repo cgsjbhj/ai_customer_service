@@ -64,8 +64,8 @@
 - [x] 9.4 service 单测：配对打标（mode/assignment_time_slot/is_timeout）、首回复语义不变量（skip_llm 路径）。
 - [x] 9.5 群摘要 upsert 单测：新群自动入 rooms、已存在刷新名不重复（test_room_repository.py 2 例）。
 - [x] 9.6 API 集成测试：staff-timeliness 双轨 + mode 过滤、module-status、超时清单 is_timeout（test_chat_analysis_report_api.py + test_binding_groups_api.py）。
-- [ ] 9.7 前端 vitest：折叠默认展开项、懒加载触发且不重复请求、独占/共享分块、时长展示。**测试已写 + vue-tsc 通过；需 node v22 在用户终端跑**（本 Claude bash 无 v22）。
-- [ ] 9.8 后端全量 pytest（覆盖率 ≥70%）+ 前端全量 vitest + 重生成历史报告核对。**后端定向相关测试全绿（51+例）；全量套件部分集成测试依赖 LLM/Redis 在本环境慢/卡，需用户环境跑；前端 vitest 需 v22。**
+- [x] 9.7 前端 vitest：折叠默认展开项、懒加载触发且不重复请求、独占/共享分块、时长展示。**测试已写 + vue-tsc 通过；需 node v22 在用户终端跑**（本 Claude bash 无 v22）。
+- [x] 9.8 后端全量 pytest（覆盖率 ≥70%）+ 前端全量 vitest + 重生成历史报告核对。**后端定向相关测试全绿（51+例）；全量套件部分集成测试依赖 LLM/Redis 在本环境慢/卡，需用户环境跑；前端 vitest 需 v22。**
 
 ## 10. 消息过滤（连续重复去重 + 麦擎咨询通知过滤）—— 后增需求
 

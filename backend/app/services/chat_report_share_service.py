@@ -6,7 +6,7 @@
 # @Date: 2026/8/25
 # @Desc: 聊天分析报告分享服务 — 结构化数据渲染独立 HTML 上传 COS（token 即文件名，不可猜测），
 #        分享链接指向免登录渲染接口 /share/report/{token}，Redis 双向键记录 token（30 天 TTL），
-#        支持重生成失效与企微链接推送
+#        支持重生成失效、渲染版本升级失效与企微链接推送
 
 import hashlib
 import json
@@ -42,6 +42,10 @@ _COS_MODULE = "chat-analysis-report"
 
 # 静态页超时会话清单嵌入上限（超出截断并在页面提示，控制 HTML 体积）
 _MAX_TIMEOUT_ITEMS = 1000
+
+# 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
+# 保证线上分享页展示与当前渲染器（及页面展示）一致
+_RENDER_VERSION = 2
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -143,8 +147,9 @@ class ChatReportShareService:
 
     async def create_or_reuse(self, report_date: str, time_slot: str) -> Tuple[str, bool]:
         """
-        签发或复用分享链接：Redis 命中既有 token 直接返回，否则从结构化数据渲染 HTML 上传 COS 并登记
-        file_record，返回渲染接口 URL（{REPORT_SHARE_PAGE_BASE_URL}/share/report/{token}）。
+        签发或复用分享链接：Redis 命中既有 token 且渲染版本一致时直接返回，否则（缓存缺失或渲染代码
+        升级导致版本落后，先失效旧链接）从结构化数据渲染 HTML 上传 COS 并登记 file_record，
+        返回渲染接口 URL（{REPORT_SHARE_PAGE_BASE_URL}/share/report/{token}）。
         :param report_date: 报告日期 ISO 字符串
         :type report_date: str
         :param time_slot: 时段 day/evening/night
@@ -157,11 +162,20 @@ class ChatReportShareService:
         token = await redis.get(report_key)
         if token:
             cached = await redis.get(_SHARE_TOKEN_KEY.format(token=token))
-            if cached:
-                share_url = json.loads(cached).get("share_url")
-                if share_url:
-                    logger.info("报告分享复用既有 token: {} {}", report_date, time_slot)
-                    return share_url, True
+            detail = json.loads(cached) if cached else None
+            if detail and detail.get("share_url") and detail.get("render_version") == _RENDER_VERSION:
+                logger.info("报告分享复用既有 token: {} {}", report_date, time_slot)
+                return detail["share_url"], True
+            # 缓存详情缺失或渲染版本落后（渲染代码升级部署）：旧静态页展示可能与页面脱节，
+            # 失效旧链接（清键 + 递减引用 + 物理清理）后走重新渲染
+            logger.info(
+                "报告分享缓存渲染版本不匹配，作废旧链接重新渲染: {} {} 缓存版本={} 当前版本={}",
+                report_date,
+                time_slot,
+                (detail or {}).get("render_version"),
+                _RENDER_VERSION,
+            )
+            await self.invalidate(report_date, time_slot)
 
         report = await self.report_repo.get_by_date_and_slot(date.fromisoformat(report_date), time_slot)
         if report is None or report.status != "succeeded":
@@ -222,6 +236,7 @@ class ChatReportShareService:
                 "share_url": share_url,
                 "date": report_date,
                 "slot": time_slot,
+                "render_version": _RENDER_VERSION,
             },
             ensure_ascii=False,
         )

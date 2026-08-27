@@ -41,7 +41,7 @@
 
 ## 8. 全量验证
 
-- [ ] 8.1 `cd backend && .venv/bin/python -m pytest --cov=app --cov-fail-under=70` 全量通过
+- [x] 8.1 `cd backend && .venv/bin/python -m pytest --cov=app --cov-fail-under=70` 全量通过
 - [x] 8.2 `cd frontend && npx vitest run` 全量通过
 - [x] 8.3 `npx -y @fission-ai/openspec validate add-report-share-and-group-reply-stats --strict` 通过
 

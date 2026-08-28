@@ -239,6 +239,32 @@ spec:
                 configMapKeyRef:
                   name: gmcs-config
                   key: REPORT_SHARE_PAGE_BASE_URL
+            # 企微应用消息推送（报告页「分享推送（企微）」按钮，与 scheduler 定时推送同一通道）
+            - name: WEWORK_CORPID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: WEWORK_CORPID
+            - name: WEWORK_BOT_AGENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: WEWORK_BOT_AGENT_ID
+            - name: WEWORK_BOT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: gmcs-secret
+                  key: WEWORK_BOT_SECRET
+            - name: WEWORK_BOT_RECEIVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: WEWORK_BOT_RECEIVERS
+            - name: WEWORK_BOT_TAGS
+              valueFrom:
+                configMapKeyRef:
+                  name: gmcs-config
+                  key: WEWORK_BOT_TAGS
             - name: SERVICE_NAME
               value: "api"
             # Pod 实例名注入: 用于 subPathExpr 按实例隔离日志目录, 避免多副本同节点写同一文件

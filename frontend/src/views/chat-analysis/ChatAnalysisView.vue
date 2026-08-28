@@ -571,30 +571,8 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 二、超时会话清单（按超时阈值） -->
-        <n-collapse-item name="timeout">
-          <template #header>二、超时会话清单（按超时阈值）</template>
-          <template #header-extra>
-            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
-          </template>
-          <n-spin :show="loading.timeout">
-            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
-            <n-data-table
-              v-else
-              remote
-              :columns="timeoutColumns"
-              :data="timeoutItems"
-              :pagination="timeoutPagination"
-              :bordered="false" :single-line="false" :max-height="500"
-              size="small"
-              @update:page="onTimeoutPageChange"
-              @update:page-size="onTimeoutPageSizeChange"
-            />
-          </n-spin>
-        </n-collapse-item>
-
-        <!-- 三、员工时效（独占 / 共享 双轨） -->
-        <n-collapse-item title="三、员工时效分布（独占 / 共享双轨）" name="staff">
+        <!-- 二、员工时效（独占 / 共享 双轨） -->
+        <n-collapse-item title="二、员工时效分布（独占 / 共享双轨）" name="staff">
           <n-spin :show="loading.staff">
             <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
             <template v-else>
@@ -674,8 +652,8 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表） -->
-        <n-collapse-item title="四、员工群回复统计（全群口径）" name="groupReply">
+        <!-- 三、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表） -->
+        <n-collapse-item title="三、员工群回复统计（全群口径）" name="groupReply">
           <n-spin :show="loading.groupReply">
             <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
             <template v-else-if="groupReplyGroups">
@@ -691,6 +669,28 @@ async function onSharePush(): Promise<void> {
               v-else
               :columns="groupReplyColumns" :data="groupReplyStats"
               :bordered="false" :single-line="false" :pagination="{ pageSize: 20 }" size="small"
+            />
+          </n-spin>
+        </n-collapse-item>
+
+        <!-- 四、超时会话清单（按超时阈值） -->
+        <n-collapse-item name="timeout">
+          <template #header>四、超时会话清单（按超时阈值）</template>
+          <template #header-extra>
+            <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
+          </template>
+          <n-spin :show="loading.timeout">
+            <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
+            <n-data-table
+              v-else
+              remote
+              :columns="timeoutColumns"
+              :data="timeoutItems"
+              :pagination="timeoutPagination"
+              :bordered="false" :single-line="false" :max-height="500"
+              size="small"
+              @update:page="onTimeoutPageChange"
+              @update:page-size="onTimeoutPageSizeChange"
             />
           </n-spin>
         </n-collapse-item>

@@ -235,9 +235,9 @@ def _full_context() -> Dict[str, Any]:
 
 _SECTION_TITLES = [
     "一、一览图 KPI",
-    "二、超时会话清单（按超时阈值）",
-    "三、员工时效分布（独占 / 共享双轨）",
-    "四、员工群回复统计（全群口径）",
+    "二、员工时效分布（独占 / 共享双轨）",
+    "三、员工群回复统计（全群口径）",
+    "四、超时会话清单（按超时阈值）",
     "五、行为数据",
     "六、诉求内容分析",
     "七、服务效果分析",
@@ -253,13 +253,16 @@ class TestRenderShareHtml:
         doc = render_share_html(_full_context())
         for title in _SECTION_TITLES:
             assert title in doc
+        # 标题按注册表顺序出现（超时会话清单已后置到第四栏）
+        indexes = [doc.index(title) for title in _SECTION_TITLES]
+        assert indexes == sorted(indexes)
         # 关键内容透出
         assert "总回合数" in doc and "120" in doc
         assert "客服一部" in doc
         assert "wx_999" in doc
         assert "下单咨询" in doc
         assert "批量导入慢" in doc
-        # 模块四按部门分表透出
+        # 模块三按部门分表透出
         assert "交付服务组" in doc
         assert "售后技术支持组" in doc
         assert "未分配部门" in doc
@@ -336,14 +339,14 @@ class TestRenderShareHtml:
         assert doc.index("一、一览图 KPI") < doc.index('<section class="sec closed">')
 
     def test_first_non_empty_section_is_the_expanded_one(self):
-        # 一览图为空时，第一个非空模块（超时会话清单）应为默认展开区块
+        # 一览图为空时，第一个非空模块（员工时效分布）应为默认展开区块
         context = _full_context()
         context["modules"]["overview"] = None
         doc = render_share_html(context)
         assert doc.count('<section class="sec">') == 1
         first_sec = doc.index('<section class="sec">')
-        assert doc.index("二、超时会话清单（按超时阈值）") > first_sec
-        assert doc.index("二、超时会话清单（按超时阈值）") < doc.index('<section class="sec closed">')
+        assert doc.index("二、员工时效分布（独占 / 共享双轨）") > first_sec
+        assert doc.index("二、员工时效分布（独占 / 共享双轨）") < doc.index('<section class="sec closed">')
 
 
 def _group_reply_only_context(items: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -356,7 +359,7 @@ def _group_reply_only_context(items: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 class TestGroupReplySectionDepartmentGrouping:
-    """模块四按部门分表渲染（与页面模块四规则一致）。"""
+    """模块三按部门分表渲染（与页面模块三规则一致）。"""
 
     def test_tables_ordered_by_department_id_then_unassigned(self):
         # 部门id升序（101 售后技术支持组 → 201 交付服务组），无部门项归末尾「未分配部门」表

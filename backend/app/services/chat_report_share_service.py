@@ -45,7 +45,7 @@ _MAX_TIMEOUT_ITEMS = 1000
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 2
+_RENDER_VERSION = 3
 
 
 def _extract_cos_key(access_url: str) -> str:

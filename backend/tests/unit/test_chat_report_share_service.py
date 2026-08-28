@@ -15,8 +15,8 @@ import pytest
 
 from app.core.exceptions import AppException
 from app.services.chat_report_share_service import (
-    ChatReportShareService,
     _RENDER_VERSION,
+    ChatReportShareService,
     build_aggregate_push_content,
 )
 

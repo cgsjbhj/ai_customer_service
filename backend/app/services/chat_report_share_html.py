@@ -398,7 +398,7 @@ def _section_overview(data: Dict[str, Any]) -> str:
 
 def _section_timeout(data: Dict[str, Any]) -> str:
     """
-    二、超时会话清单：全量表格（与页面模块二对齐，去掉分页/导出）。
+    四、超时会话清单：全量表格（与页面模块四对齐，去掉分页/导出）。
     :param data: {"items": 事件列表, "total": 总数, "truncated": 是否截断}
     :type data: Dict[str, Any]
     :return: 区块内容 HTML
@@ -485,8 +485,8 @@ _GROUP_REPLY_HEADERS = ["企微id", "员工名", "回复量(群)", "发送消息
 
 def _section_staff(data: Dict[str, Any]) -> str:
     """
-    三、员工时效分布（独占 / 共享双轨）：覆盖统计卡、部门表、共享团队卡、个人首响贡献、
-    分桶矩阵、未匹配回复人（与页面模块三对齐，P50/P90 以 title 提示）。
+    二、员工时效分布（独占 / 共享双轨）：覆盖统计卡、部门表、共享团队卡、个人首响贡献、
+    分桶矩阵、未匹配回复人（与页面模块二对齐，P50/P90 以 title 提示）。
     :param data: staff_snapshot_json
     :type data: Dict[str, Any]
     :return: 区块内容 HTML
@@ -651,7 +651,7 @@ def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
 
 def _section_group_reply(items: List[Dict[str, Any]]) -> str:
     """
-    四、员工群回复统计（全群口径，与页面模块四对齐）：按部门分表展示，分组规则与前端一致——
+    三、员工群回复统计（全群口径，与页面模块三对齐）：按部门分表展示，分组规则与前端一致——
     存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
     部门为空的项归入末尾「未分配部门」表；全部无部门信息（历史数据）回退单张总表。
     :param items: 统计项列表
@@ -849,9 +849,9 @@ def _section_volume(items: List[Dict[str, Any]]) -> str:
 # 模块渲染注册表：(context.modules 键, 区块标题, 渲染函数)，顺序与页面九大模块一致
 _SECTION_RENDERERS = [
     ("overview", "一、一览图 KPI", _section_overview),
-    ("timeout", "二、超时会话清单（按超时阈值）", _section_timeout),
-    ("staff", "三、员工时效分布（独占 / 共享双轨）", _section_staff),
-    ("group_reply", "四、员工群回复统计（全群口径）", _section_group_reply),
+    ("staff", "二、员工时效分布（独占 / 共享双轨）", _section_staff),
+    ("group_reply", "三、员工群回复统计（全群口径）", _section_group_reply),
+    ("timeout", "四、超时会话清单（按超时阈值）", _section_timeout),
     ("behavior", "五、行为数据", _section_behavior),
     ("demand", "六、诉求内容分析", _section_demand),
     ("service", "七、服务效果分析", _section_service),

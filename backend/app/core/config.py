@@ -186,7 +186,7 @@ class Settings(BaseSettings):
         "127.0.0.1",
     ]
     WEBHOOK_ROBOT_CONFIG: Dict[str, Dict[str, Any]] = {
-        "104fd5f78ed243f38abd286dd56b8320": {
+        "3b9784a2c69c4381aa4529612b35bb4f": {
             "agent_id": "customer_service",
             # 1有机云
             "send_source": 1,

@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient
 
-_ROBOT_KEY = "104fd5f78ed243f38abd286dd56b8320"
+_ROBOT_KEY = "3b9784a2c69c4381aa4529612b35bb4f"
 
 
 class TestWebhookSendMessage:

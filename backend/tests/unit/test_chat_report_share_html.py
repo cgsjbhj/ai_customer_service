@@ -275,6 +275,32 @@ class TestRenderShareHtml:
         assert "模型" not in doc
         assert "提示词" not in doc
 
+    def test_staff_section_omits_unassigned_department_staff(self):
+        # 员工时效双轨不统计未分配部门员工：历史 JSON 残留数据也不再渲染
+        context = _full_context()
+        staff = context["modules"]["staff"]
+        staff["exclusive"]["unassigned_department_staffs"] = [
+            {
+                "staff_id": 99,
+                "staff_name": "无部门员工X",
+                "responder_wx_user_id": "wx_x",
+                "replied_room_count": 1,
+                "message_count": 3,
+                "avg_reply_seconds": 10,
+                "median_reply_seconds": 10,
+                "p90_reply_seconds": 10,
+                "timeout_count": 0,
+                "timeout_rate": 0.0,
+                "miss_count": 0,
+                "reply_time_buckets": {"under_5": 1},
+            }
+        ]
+        doc = render_share_html(context)
+        assert "未分配部门员工" not in doc
+        assert "无部门员工X" not in doc
+        # 有部门员工照常渲染
+        assert "王五" in doc
+
     def test_self_contained_single_file(self):
         doc = render_share_html(_full_context())
         assert "<style>" in doc

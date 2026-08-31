@@ -84,6 +84,8 @@ SLOT_LABELS: Dict[str, str] = {
     "day": "白天(09:00-18:30)",
     "evening": "晚间(18:30-24:00)",
     "night": "凌晨(00:00-09:00)",
+    # month 为月报存储/展示槽（整月一整份，不参与 TIME_SLOTS 配对窗口）
+    "month": "月报（整月）",
 }
 
 
@@ -864,9 +866,13 @@ class ChatAnalysisReportService:
             # 4. KPI / 员工时效 / 客户咨询量（员工时效改为事件投影 + 归责策略双轨聚合）
             overview = await self.repository.aggregate_overview(report_date, time_slot)
             customer_volume = await self.repository.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
-            message_count_by_wx = self._compute_staff_message_counts(groups_raw, slot_start_ms, slot_end_ms)
+            # 本时段配对事件的回复消息集合：跨窗边界回复也计入发送消息量（口径与配对对齐）
+            reply_msgids = {e.reply_msgid for e in events if e.reply_msgid}
+            message_count_by_wx = self._compute_staff_message_counts(
+                groups_raw, slot_start_ms, slot_end_ms, extra_reply_msgids=reply_msgids
+            )
             bound_message_count_by_wx = self._compute_bound_staff_message_counts(
-                groups_raw, bindings_map, slot_start_ms, slot_end_ms
+                groups_raw, bindings_map, slot_start_ms, slot_end_ms, extra_reply_msgids=reply_msgids
             )
             slot_events = await self.repository.list_slot_events(report_date, time_slot)
             attribution_events = [
@@ -1008,6 +1014,7 @@ class ChatAnalysisReportService:
         groups: List[Tuple[str, str, List[Dict[str, Any]]]],
         slot_start_ms: int,
         slot_end_ms: int,
+        extra_reply_msgids: Optional[Set[str]] = None,
     ) -> Dict[str, int]:
         """
         统计当前时段窗口内每个 wx_user_id 发出的 sender_type=2 消息数（全群口径）。
@@ -1015,10 +1022,16 @@ class ChatAnalysisReportService:
         全群口径仅用于「员工群回复统计」与「未匹配回复人」；员工时效双轨请用
         ``_compute_bound_staff_message_counts``（绑定群口径）。
 
+        计数口径与配对对齐：除窗口内消息外，msgid 命中 ``extra_reply_msgids``（本时段配对事件
+        的回复消息集合）的消息也计入 —— 覆盖「问题在窗口内、回复跨出窗口」的边界跨接场景，
+        保证同一报告内"回复量(群) ≥ 1 ⟹ 发送消息量 ≥ 1"。
+
         :param groups: 多群消息列表
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
         :param slot_start_ms: 时段下界（毫秒）
         :param slot_end_ms: 时段上界（毫秒）
+        :param extra_reply_msgids: 本时段配对事件的回复消息 msgid 集合（跨窗边界回复补计用）
+        :type extra_reply_msgids: Optional[Set[str]]
         :return: wx_user_id → 时段内消息数
         :rtype: Dict[str, int]
         """
@@ -1028,7 +1041,8 @@ class ChatAnalysisReportService:
                 if int(m.get("sender_type") or 0) != 2:
                     continue
                 msgtime = int(m.get("msgtime") or 0)
-                if msgtime < slot_start_ms or msgtime >= slot_end_ms:
+                in_window = slot_start_ms <= msgtime < slot_end_ms
+                if not in_window and (extra_reply_msgids is None or m["msgid"] not in extra_reply_msgids):
                     continue
                 uid = str(m.get("from_user") or "")
                 if uid:
@@ -1041,10 +1055,14 @@ class ChatAnalysisReportService:
         bindings_map: Optional[Dict[str, ResponderResolution]],
         slot_start_ms: int,
         slot_end_ms: int,
+        extra_reply_msgids: Optional[Set[str]] = None,
     ) -> Dict[str, int]:
         """
         绑定群口径的发送消息量：仅统计员工在其绑定群（resolution 有效回复人集合包含该员工）内
         发出的 sender_type=2 消息；未绑定群、非绑定成员的消息均不计入。
+
+        计数口径与配对对齐：除窗口内消息外，msgid 命中 ``extra_reply_msgids``（本时段配对事件
+        的回复消息集合）的消息也计入 —— 跨窗边界回复事件本就经过绑定过滤，天然满足绑定口径。
 
         :param groups: 多群消息列表
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
@@ -1052,6 +1070,8 @@ class ChatAnalysisReportService:
         :type bindings_map: Optional[Dict[str, ResponderResolution]]
         :param slot_start_ms: 时段下界（毫秒）
         :param slot_end_ms: 时段上界（毫秒）
+        :param extra_reply_msgids: 本时段配对事件的回复消息 msgid 集合（跨窗边界回复补计用）
+        :type extra_reply_msgids: Optional[Set[str]]
         :return: wx_user_id → 时段内绑定群消息数
         :rtype: Dict[str, int]
         """
@@ -1065,7 +1085,8 @@ class ChatAnalysisReportService:
                 if int(m.get("sender_type") or 0) != 2:
                     continue
                 msgtime = int(m.get("msgtime") or 0)
-                if msgtime < slot_start_ms or msgtime >= slot_end_ms:
+                in_window = slot_start_ms <= msgtime < slot_end_ms
+                if not in_window and (extra_reply_msgids is None or m["msgid"] not in extra_reply_msgids):
                     continue
                 uid = str(m.get("from_user") or "")
                 if uid and uid in bound_set:

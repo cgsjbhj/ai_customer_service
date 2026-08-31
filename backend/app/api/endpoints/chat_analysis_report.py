@@ -66,9 +66,22 @@ def _require_succeeded(report: Optional[Any], target_date: date, time_slot: str)
 async def list_report_dates(
     db: AsyncSession = Depends(get_db),
 ) -> ApiResponse[list[Dict[str, str]]]:
-    """返回含成功报告的 (日期, 时段) 列表（倒序）。"""
+    """返回含成功报告的 (日期, 时段) 列表（倒序，排除 month 槽）。"""
     pairs = await ChatAnalysisReportRepository(db).list_success_date_slots()
     return success(data=[{"report_date": d.isoformat(), "time_slot": s} for d, s in pairs])
+
+
+@router.post("/chat-analysis/monthly-dates")
+async def list_monthly_report_dates(
+    db: AsyncSession = Depends(get_db),
+) -> ApiResponse[list[Dict[str, str]]]:
+    """
+    返回已生成月报的 (月份, 月末日期) 列表（倒序），供报告页月报 Tab 构建可选月份。
+    """
+    month_ends = await ChatAnalysisReportRepository(db).list_success_month_reports()
+    return success(
+        data=[{"report_month": f"{d.year:04d}-{d.month:02d}", "report_date": d.isoformat()} for d in month_ends]
+    )
 
 
 @router.post("/chat-analysis/module-status")

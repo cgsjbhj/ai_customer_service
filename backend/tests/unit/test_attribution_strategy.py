@@ -110,6 +110,7 @@ def test_shared_first_response_attribution_and_team_miss() -> None:
             responsibility_mode=MODE_SHARED,
             staff_id=2,
             staff_name="B",
+            department_id=20,
             responder_wx_user_id="wx_b",
             roomid="g1",
             reply_duration_seconds=60,
@@ -120,6 +121,7 @@ def test_shared_first_response_attribution_and_team_miss() -> None:
             responsibility_mode=MODE_SHARED,
             staff_id=3,
             staff_name="C",
+            department_id=20,
             responder_wx_user_id="wx_c",
             roomid="g1",
             reply_duration_seconds=200,
@@ -148,6 +150,7 @@ def test_shared_first_response_attribution_and_team_miss() -> None:
     assert contrib[2]["first_response_count"] == 1
     assert contrib[2]["replied_room_count"] == 1
     assert contrib[2]["message_count"] == 10
+    assert contrib[2]["department_id"] == 20
     assert contrib[3]["message_count"] == 5
     # 团队级 P50/P90 + 漏接率
     team = result["team"]
@@ -194,3 +197,135 @@ def test_shared_team_miss_only() -> None:
     assert result["coverage"]["team_miss_count"] == 1
     assert result["individual_contrib"] == []
     assert result["team"]["team_miss_rate"] == 1.0
+
+
+# ─ 未分配部门员工不纳入双轨统计 ─────────────────────────────────
+
+
+def test_exclusive_drops_unassigned_department_staff() -> None:
+    """独占轨：无部门员工（含纯漏接经 assigned_staff_id 建档者）不出现在任何分组。"""
+    events = [
+        # 有部门员工：正常进入部门分组
+        _ev(
+            staff_id=1,
+            staff_name="A",
+            department_id=10,
+            responder_wx_user_id="wx_a",
+            roomid="r1",
+            reply_duration_seconds=60,
+            is_timeout=False,
+            responder_type=2,
+        ),
+        # 已回答但无部门 → 过滤
+        _ev(
+            staff_id=2,
+            staff_name="无部门B",
+            department_id=None,
+            responder_wx_user_id="wx_b",
+            roomid="r1",
+            reply_duration_seconds=100,
+            is_timeout=False,
+            responder_type=2,
+        ),
+        # 纯漏接（assigned_staff_id 无部门快照）→ 过滤
+        _ev(reply_duration_seconds=None, assigned_staff_id=3, responder_type=None),
+    ]
+    result = AttributionStrategyFactory.resolve(MODE_EXCLUSIVE).aggregate(events, {"wx_a": 1, "wx_b": 2}, {10: "售前"})
+
+    # 仅保留有部门员工；unassigned 恒为空列表
+    assert result["unassigned_department_staffs"] == []
+    assert len(result["departments"]) == 1
+    staffs = result["departments"][0]["staffs"]
+    assert [s["staff_id"] for s in staffs] == [1]
+    # 覆盖计数仍统计全部事件（含被过滤员工的事件）
+    assert result["coverage"]["answered_count"] == 2
+    assert result["coverage"]["miss_count"] == 1
+
+
+def test_exclusive_miss_only_staff_with_later_department_merge() -> None:
+    """独占轨：漏接与已回答同属一员工时，部门快照由已回答事件补齐，不被误过滤。"""
+    events = [
+        _ev(
+            staff_id=1,
+            staff_name="A",
+            department_id=10,
+            responder_wx_user_id="wx_a",
+            roomid="r1",
+            reply_duration_seconds=60,
+            is_timeout=False,
+            responder_type=2,
+        ),
+        # 同员工的漏接事件（assigned_staff_id=1）不带部门，但员工条目已有部门
+        _ev(reply_duration_seconds=None, assigned_staff_id=1, responder_type=None),
+    ]
+    result = AttributionStrategyFactory.resolve(MODE_EXCLUSIVE).aggregate(events, {"wx_a": 1}, {10: "售前"})
+    staffs = result["departments"][0]["staffs"]
+    assert [s["staff_id"] for s in staffs] == [1]
+    assert staffs[0]["miss_count"] == 1
+    assert staffs[0]["replied_room_count"] == 1
+
+
+def test_shared_contrib_drops_unassigned_department_staff() -> None:
+    """共享轨：个人首响贡献仅保留有部门员工；无部门首响员工被过滤。"""
+    events = [
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            staff_id=2,
+            staff_name="B",
+            department_id=20,
+            responder_wx_user_id="wx_b",
+            roomid="g1",
+            reply_duration_seconds=60,
+            is_timeout=False,
+            responder_type=2,
+        ),
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            staff_id=3,
+            staff_name="无部门C",
+            department_id=None,
+            responder_wx_user_id="wx_c",
+            roomid="g1",
+            reply_duration_seconds=200,
+            is_timeout=False,
+            responder_type=2,
+        ),
+    ]
+    result = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(events, {"wx_b": 1, "wx_c": 2}, {})
+    assert [c["staff_id"] for c in result["individual_contrib"]] == [2]
+    assert result["individual_contrib"][0]["department_id"] == 20
+    # 覆盖计数仍含被过滤员工的首响事件
+    assert result["coverage"]["individual_contrib_count"] == 2
+
+
+def test_shared_contrib_department_backfilled_from_later_event() -> None:
+    """共享轨：同员工首事件缺部门、后续事件带部门时取首个非空值，不被过滤。"""
+    events = [
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            staff_id=2,
+            staff_name="B",
+            department_id=None,
+            responder_wx_user_id="wx_b",
+            roomid="g1",
+            reply_duration_seconds=60,
+            is_timeout=False,
+            responder_type=2,
+        ),
+        _ev(
+            responsibility_mode=MODE_SHARED,
+            staff_id=2,
+            staff_name="B",
+            department_id=20,
+            responder_wx_user_id="wx_b",
+            roomid="g2",
+            reply_duration_seconds=90,
+            is_timeout=False,
+            responder_type=2,
+        ),
+    ]
+    result = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(events, {"wx_b": 3}, {})
+    contrib = result["individual_contrib"]
+    assert [c["staff_id"] for c in contrib] == [2]
+    assert contrib[0]["department_id"] == 20
+    assert contrib[0]["replied_room_count"] == 2

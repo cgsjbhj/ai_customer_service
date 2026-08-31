@@ -364,3 +364,15 @@ class TestBuildAggregatePushContent:
         assert "2026-08-24" in content
         assert "[白天(09:00-18:30)报告](https://a)" in content
         assert "[晚间(18:30-24:00)报告](https://b)" in content
+
+
+class TestBuildMonthlyPushContent:
+    """月报推送内容构造（每月 1 号月报任务用）。"""
+
+    def test_monthly_push_content(self):
+        from app.services.chat_report_share_service import build_monthly_push_content
+
+        content = build_monthly_push_content("https://share/m", 2026, 8)
+        assert "聊天记录分析月报" in content
+        assert "2026-08" in content
+        assert "[点击查看完整月报](https://share/m)" in content

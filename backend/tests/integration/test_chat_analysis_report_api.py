@@ -352,3 +352,56 @@ async def test_share_push_returns_url_and_triggers_push(auth_client: AsyncClient
     service.send_share_push.assert_awaited_once_with(
         "2026-08-02", "evening", "https://bk.cos.ap-gz.myqcloud.com/y.html"
     )
+
+
+async def test_monthly_dates_returns_succeeded_months(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """
+    月报日期列表端点：仅返回 succeeded 的 month 槽行为 (月份, 月末日期)，倒序。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+
+    def _mk(d: date, slot: str, status_str: str) -> ChatAnalysisReport:
+        return ChatAnalysisReport(
+            report_date=d,
+            time_slot=slot,
+            status=status_str,
+            source_fingerprint=f"f-{d.isoformat()}-{slot}",
+            scan_window_start=datetime(2026, 8, 1, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 9, 1, tzinfo=timezone.utc),
+        )
+
+    db_session.add_all(
+        [
+            _mk(date(2026, 8, 31), "month", "succeeded"),
+            _mk(date(2026, 7, 31), "month", "succeeded"),
+            _mk(date(2026, 6, 30), "month", "failed"),  # 非成功不入列
+            _mk(date(2026, 8, 30), "day", "succeeded"),  # 日报槽不入列
+        ]
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post("/chat-analysis/monthly-dates")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data == [
+        {"report_month": "2026-08", "report_date": "2026-08-31"},
+        {"report_month": "2026-07", "report_date": "2026-07-31"},
+    ]
+
+
+async def test_monthly_dates_empty(auth_client: AsyncClient) -> None:
+    """
+    无月报时返回空列表而非报错。
+    :param auth_client: 已认证客户端
+    :type auth_client: AsyncClient
+    :return: None
+    :rtype: None
+    """
+    resp = await auth_client.post("/chat-analysis/monthly-dates")
+    assert resp.status_code == 200
+    assert resp.json()["data"] == []

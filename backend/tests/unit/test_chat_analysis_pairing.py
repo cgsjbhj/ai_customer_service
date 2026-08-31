@@ -168,3 +168,53 @@ class TestReplyPairingService:
         assert len(events) == 1
         assert events[0].question_msgid == "c1"
         assert events[0].reply_msgid == "s1"
+
+    def test_slot_window_boundary_reply_crosses_slot_end(self) -> None:
+        """根因复现（8/30 张志高）：18:20 提问在 day 窗口内、19:12 回复跨出窗口，
+        配对仍产出 day 槽事件（窗口边界跨接）→ 消息计数必须经 extra_reply_msgids 补计。"""
+        from datetime import datetime, timedelta, timezone
+
+        cst = timezone(timedelta(hours=8))
+        day = datetime(2026, 8, 30, tzinfo=cst)
+        slot_start = int(datetime(2026, 8, 30, 9, 0, tzinfo=cst).timestamp() * 1000)
+        slot_end = int(datetime(2026, 8, 30, 18, 30, tzinfo=cst).timestamp() * 1000)
+        q_time = int(datetime(2026, 8, 30, 18, 20, tzinfo=cst).timestamp() * 1000)
+        r_time = int(datetime(2026, 8, 30, 19, 12, 40, tzinfo=cst).timestamp() * 1000)  # 52分40秒后
+        assert slot_start <= q_time <= slot_end  # 问题在窗口内
+        assert r_time > slot_end  # 回复跨出窗口
+
+        svc = ReplyPairingService()
+        events = svc.pair(
+            [
+                _msg("q1", 3, q_time, "订单什么时候发货", "cust"),
+                _msg("r1", 2, r_time, "今天发出", "wx_zzg"),
+            ],
+            slot_start_ms=slot_start,
+            slot_end_ms=slot_end,
+        )
+        assert len(events) == 1
+        ev = events[0]
+        assert ev.reply_msgid == "r1"
+        assert ev.reply_duration_seconds == 3160  # 52分40秒
+        assert ev.responder_type == 2
+
+    def test_slot_window_outside_question_and_reply_skipped(self) -> None:
+        """问题与回复均落在窗口外时不产出事件。"""
+        from datetime import datetime, timedelta, timezone
+
+        cst = timezone(timedelta(hours=8))
+        slot_start = int(datetime(2026, 8, 30, 9, 0, tzinfo=cst).timestamp() * 1000)
+        slot_end = int(datetime(2026, 8, 30, 18, 30, tzinfo=cst).timestamp() * 1000)
+        q_time = int(datetime(2026, 8, 30, 8, 0, tzinfo=cst).timestamp() * 1000)
+        r_time = int(datetime(2026, 8, 30, 8, 30, tzinfo=cst).timestamp() * 1000)
+
+        svc = ReplyPairingService()
+        events = svc.pair(
+            [
+                _msg("q1", 3, q_time, "早上的问题", "cust"),
+                _msg("r1", 2, r_time, "早上的回复", "staff"),
+            ],
+            slot_start_ms=slot_start,
+            slot_end_ms=slot_end,
+        )
+        assert events == []

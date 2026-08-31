@@ -11,6 +11,8 @@ import {
   NGrid,
   NGridItem,
   NProgress,
+  NRadioButton,
+  NRadioGroup,
   NSelect,
   NSpace,
   NSpin,
@@ -39,6 +41,7 @@ import {
   getDemand,
   getGroupReplyStats,
   getModuleStatus,
+  getMonthlyReportDates,
   getOverview,
   getProductIssues,
   getServiceQuality,
@@ -54,6 +57,7 @@ import type {
   DemandData,
   GroupReplyStatsItem,
   ModuleStatusData,
+  MonthlyReportDate,
   OverviewKpi,
   ProductIssuesData,
   ReplyTimeBuckets,
@@ -67,7 +71,19 @@ import type {
   UnmatchedResponder,
 } from '@/api/modules/chat-analysis-report'
 
-// ── 日期 + 时段 ───────────────────────────────────────
+// ── 日报 / 月报 Tab ───────────────────────────────────
+// 月报模式复用现有加载链路：selectedDate=月末日期、selectedSlot='month'，
+// module-status 对月报的 LLM 栏目恒为空 → 按需加载自动跳过请求
+type ReportMode = 'daily' | 'monthly'
+const reportMode = ref<ReportMode>('daily')
+const monthlyDates = ref<MonthlyReportDate[]>([])
+const selectedMonthDate = ref<string | null>(null)
+const loadingMonthlyDates = ref(false)
+const isMonthly = computed(() => reportMode.value === 'monthly')
+const monthOptions = computed(() => monthlyDates.value.map((m) => ({ label: m.report_month, value: m.report_date })))
+const showReport = computed(() => (isMonthly.value ? !!selectedMonthDate.value : !!selectedDate.value))
+
+// ── 日期 + 时段（日报） ────────────────────────────────
 const availableSlots = ref<ReportDateSlot[]>([])
 const selectedDate = ref<string | null>(null)
 const selectedSlot = ref<TimeSlot>('day')
@@ -102,6 +118,20 @@ const statusKeyOf: Partial<Record<ModuleKey, keyof ModuleStatusData>> = {
 const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const expandedNames = ref<string[]>(['overview'])
+
+// ── 栏目编号：日报九栏（一~九）；月报仅纯统计五栏重排（一~五） ──
+const DAILY_SECTION_NOS = ['一', '二', '三', '四', '五', '六', '七', '八', '九']
+const MONTHLY_SECTION_NOS = ['一', '二', '三', '四', '五']
+const DAILY_SECTION_INDEX: Partial<Record<ModuleKey, number>> = {
+  overview: 0, staff: 1, groupReply: 2, timeout: 3, behavior: 4, demand: 5, service: 6, product: 7, volume: 8,
+}
+const MONTHLY_SECTION_INDEX: Partial<Record<ModuleKey, number>> = {
+  overview: 0, staff: 1, groupReply: 2, behavior: 3, volume: 4,
+}
+function sectionNo(key: ModuleKey): string {
+  const idx = (isMonthly.value ? MONTHLY_SECTION_INDEX : DAILY_SECTION_INDEX)[key] ?? 0
+  return (isMonthly.value ? MONTHLY_SECTION_NOS : DAILY_SECTION_NOS)[idx]
+}
 
 const moduleStatus = ref<ModuleStatusData | null>(null)
 const overview = ref<OverviewKpi | null>(null)
@@ -285,9 +315,7 @@ const exclusiveBucketRows = computed<StaffBucketMatrixRow[]>(() => {
   for (const dept of exclusive.departments) {
     for (const s of dept.staffs) rows.push(toMatrixRow(`d${dept.department_id}-s${s.staff_id}`, dept.department_name || '未命名部门', s))
   }
-  for (const s of exclusive.unassigned_department_staffs) {
-    rows.push(toMatrixRow(`u-s${s.staff_id}`, '未分配部门', s))
-  }
+  // 未分配部门员工不纳入双轨统计：历史报告残留数据也不再渲染
   return rows
 })
 const sharedBucketRows = computed<StaffBucketMatrixRow[]>(() => {
@@ -474,12 +502,62 @@ async function loadDates(): Promise<void> {
   } finally { loadingDates.value = false }
 }
 
+// ── 月报日期加载 + 模式切换 ───────────────────────────
+async function loadMonthlyDates(): Promise<void> {
+  loadingMonthlyDates.value = true
+  try {
+    monthlyDates.value = await getMonthlyReportDates()
+    if (monthlyDates.value.length > 0 && !selectedMonthDate.value) {
+      selectedMonthDate.value = monthlyDates.value[0].report_date
+    }
+  } finally { loadingMonthlyDates.value = false }
+}
+
+// 月报模式查询口径：selectedDate=月末日期、selectedSlot='month'，复用现有加载链路
+function applyMonthlySelection(): void {
+  selectedDate.value = selectedMonthDate.value
+  selectedSlot.value = 'month'
+}
+
+function onMonthChange(value: string): void {
+  selectedMonthDate.value = value
+  applyMonthlySelection()
+}
+
+function onModeChange(mode: string | number): void {
+  const next: ReportMode = mode === 'monthly' ? 'monthly' : 'daily'
+  if (reportMode.value === next) return
+  reportMode.value = next
+  if (next === 'monthly') {
+    if (selectedMonthDate.value) {
+      applyMonthlySelection()
+    } else {
+      void loadMonthlyDates().then(() => {
+        if (selectedMonthDate.value) applyMonthlySelection()
+      })
+    }
+  } else if (availableSlots.value.length > 0) {
+    const first = availableSlots.value[0]
+    if (selectedDate.value === first.report_date && selectedSlot.value === first.time_slot) {
+      void reloadAll() // 选中值无变化时 watch 不触发，手动重载
+    } else {
+      selectedDate.value = first.report_date
+      selectedSlot.value = first.time_slot
+    }
+  }
+}
+
 function onTimeoutPageChange(page: number): void { timeoutPagination.page = page; void loadTimeout() }
 function onTimeoutPageSizeChange(size: number): void { timeoutPagination.pageSize = size; timeoutPagination.page = 1; void loadTimeout() }
 
 // 日期或时段切换 → 重置并重新加载（仅 module-status + 一览图）
+// 月报模式下 selectedSlot='month' 不在日报时段选项内，跳过时段纠偏
 watch([selectedDate, selectedSlot], () => {
-  if (selectedDate.value && !slotOptions.value.some((o) => o.value === selectedSlot.value)) {
+  if (
+    !isMonthly.value &&
+    selectedDate.value &&
+    !slotOptions.value.some((o) => o.value === selectedSlot.value)
+  ) {
     if (slotOptions.value.length > 0) selectedSlot.value = slotOptions.value[0].value
   }
   if (selectedDate.value) void reloadAll()
@@ -530,25 +608,36 @@ async function onSharePush(): Promise<void> {
 
 <template>
   <div class="chat-analysis-view">
-    <!-- 顶部日期 + 时段 + 分享推送 -->
+    <!-- 顶部 日报/月报 Tab + 日期/月份选择 + 分享推送 -->
     <n-card title="聊天分析报告" :bordered="false" class="filter-card">
-      <n-space align="center" justify="space-between" wrap>
-        <n-space align="center" :size="12">
-          <span class="filter-label">报告日期</span>
-          <n-select v-model:value="selectedDate" :options="dateOptions" :loading="loadingDates" :disabled="reloading" placeholder="选择报告日期" style="width: 200px" />
-          <span class="filter-label">时段</span>
-          <n-select v-model:value="selectedSlot" :options="slotOptions" :disabled="reloading" placeholder="选择时段" style="width: 220px" />
-        </n-space>
-        <n-space align="center" :size="12">
-          <n-button type="primary" ghost :loading="sharing" :disabled="!selectedDate || reloading" @click="onSharePush">分享推送（企微）</n-button>
+      <n-space vertical :size="12">
+        <n-radio-group :value="reportMode" size="small" @update:value="onModeChange">
+          <n-radio-button value="daily">日报</n-radio-button>
+          <n-radio-button value="monthly">月报</n-radio-button>
+        </n-radio-group>
+        <n-space align="center" justify="space-between" wrap>
+          <n-space v-if="!isMonthly" align="center" :size="12">
+            <span class="filter-label">报告日期</span>
+            <n-select v-model:value="selectedDate" :options="dateOptions" :loading="loadingDates" :disabled="reloading" placeholder="选择报告日期" style="width: 200px" />
+            <span class="filter-label">时段</span>
+            <n-select v-model:value="selectedSlot" :options="slotOptions" :disabled="reloading" placeholder="选择时段" style="width: 220px" />
+          </n-space>
+          <n-space v-else align="center" :size="12">
+            <span class="filter-label">报告月份</span>
+            <n-select :value="selectedMonthDate" :options="monthOptions" :loading="loadingMonthlyDates" :disabled="reloading" placeholder="选择月份" style="width: 200px" @update:value="onMonthChange" />
+          </n-space>
+          <n-space align="center" :size="12">
+            <n-button type="primary" ghost :loading="sharing" :disabled="!showReport || reloading" @click="onSharePush">分享推送（企微）</n-button>
+          </n-space>
         </n-space>
       </n-space>
     </n-card>
 
-    <template v-if="selectedDate">
+    <n-empty v-if="isMonthly && !showReport" description="暂无已生成的月报" class="monthly-empty" />
+    <template v-else-if="showReport">
       <n-collapse :expanded-names="expandedNames" :default-expanded-names="['overview']" arrow-placement="left" @update:expanded-names="onExpand">
         <!-- 一、一览图（默认展开） -->
-        <n-collapse-item title="一、一览图 KPI" name="overview">
+        <n-collapse-item :title="`${sectionNo('overview')}、一览图 KPI`" name="overview">
           <n-spin :show="loading.overview">
             <n-empty v-if="!overview" description="暂无数据" />
             <template v-else>
@@ -572,7 +661,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 二、员工时效（独占 / 共享 双轨） -->
-        <n-collapse-item title="二、员工时效分布（独占 / 共享双轨）" name="staff">
+        <n-collapse-item :title="`${sectionNo('staff')}、员工时效分布（独占 / 共享双轨）`" name="staff">
           <n-spin :show="loading.staff">
             <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
             <template v-else>
@@ -589,10 +678,7 @@ async function onSharePush(): Promise<void> {
                 <div class="dept-title">{{ dept.department_name || '未命名部门' }}</div>
                 <n-data-table :columns="exclusiveColumns" :data="dept.staffs" :bordered="false" :single-line="false" :pagination="false" size="small" />
               </div>
-              <div v-if="staffTimeliness.exclusive.unassigned_department_staffs.length" class="dept-group">
-                <div class="dept-title">未分配部门员工</div>
-                <n-data-table :columns="exclusiveColumns" :data="staffTimeliness.exclusive.unassigned_department_staffs" :bordered="false" :single-line="false" :pagination="false" size="small" />
-              </div>
+              <!-- 未分配部门员工不纳入双轨统计：历史报告残留数据也不再渲染 -->
 
               <!-- 共享组 -->
               <div class="track-title" style="margin-top:24px">共享组（多人多群 · 首响归属 + 团队漏接）</div>
@@ -653,7 +739,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 三、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表） -->
-        <n-collapse-item title="三、员工群回复统计（全群口径）" name="groupReply">
+        <n-collapse-item :title="`${sectionNo('groupReply')}、员工群回复统计（全群口径）`" name="groupReply">
           <n-spin :show="loading.groupReply">
             <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
             <template v-else-if="groupReplyGroups">
@@ -673,8 +759,8 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、超时会话清单（按超时阈值） -->
-        <n-collapse-item name="timeout">
+        <!-- 四、超时会话清单（按超时阈值）—— 月报无事件流水，不渲染 -->
+        <n-collapse-item v-if="!isMonthly" name="timeout">
           <template #header>四、超时会话清单（按超时阈值）</template>
           <template #header-extra>
             <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
@@ -696,7 +782,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 五、行为数据 -->
-        <n-collapse-item title="五、行为数据" name="behavior">
+        <n-collapse-item :title="`${sectionNo('behavior')}、行为数据`" name="behavior">
           <n-spin :show="loading.behavior">
             <n-empty v-if="!behavior" description="暂无数据" />
             <template v-else>
@@ -716,8 +802,8 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 六、诉求内容 -->
-        <n-collapse-item title="六、诉求内容分析" name="demand">
+        <!-- 六、诉求内容 —— LLM 栏目，月报不生成不渲染 -->
+        <n-collapse-item v-if="!isMonthly" title="六、诉求内容分析" name="demand">
           <n-spin :show="loading.demand">
             <n-empty v-if="!demand || (!demand.topics?.length && !demand.demands?.length)" description="暂无数据" />
             <template v-else>
@@ -749,7 +835,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 七、服务效果 -->
-        <n-collapse-item title="七、服务效果分析" name="service">
+        <n-collapse-item v-if="!isMonthly" title="七、服务效果分析" name="service">
           <n-spin :show="loading.service">
             <n-empty v-if="!serviceQuality" description="暂无数据" />
             <template v-else>
@@ -787,7 +873,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 八、产品/活动问题 -->
-        <n-collapse-item title="八、产品 / 活动问题" name="product">
+        <n-collapse-item v-if="!isMonthly" title="八、产品 / 活动问题" name="product">
           <n-spin :show="loading.product">
             <n-empty v-if="!productIssues || !productIssues.items?.length" description="暂无数据" />
             <n-data-table
@@ -808,7 +894,7 @@ async function onSharePush(): Promise<void> {
         </n-collapse-item>
 
         <!-- 九、客户咨询量 TOP -->
-        <n-collapse-item title="九、客户咨询量 TOP" name="volume">
+        <n-collapse-item :title="`${sectionNo('volume')}、客户咨询量 TOP`" name="volume">
           <n-spin :show="loading.volume">
             <n-empty v-if="!customerVolume || !customerVolume.items?.length" description="暂无数据" />
             <n-data-table

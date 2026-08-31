@@ -175,6 +175,9 @@ class ExclusiveAttribution(AttributionStrategy):
         """
         独占轨聚合：已回复归个人、未回复归 assigned_staff_id 漏接，按部门分组。
 
+        未分配部门员工（department_id 为空，含纯漏接无部门快照者）不纳入统计：
+        ``unassigned_department_staffs`` 字段保留但恒为空（兼容历史 JSON 消费端）。
+
         :param events: 独占模式全部事件
         :type events: List[AttributionEvent]
         :param message_count_by_wx: wx_user_id → 时段内发送消息量
@@ -228,6 +231,9 @@ class ExclusiveAttribution(AttributionStrategy):
 
         staff_items: List[Dict[str, Any]] = []
         for entry in per_staff.values():
+            # 未分配部门员工不纳入双轨统计（含纯漏接经 assigned_staff_id 建档、无部门快照者）
+            if entry["department_id"] is None:
+                continue
             answered_n = len(entry["durations"])
             staff_items.append(
                 {
@@ -275,6 +281,7 @@ class SharedAttribution(AttributionStrategy):
     ) -> Dict[str, Any]:
         """
         共享轨聚合：首响归属记个人贡献；全员未回复计团队漏接。
+        个人首响贡献仅保留有部门归属的员工（未分配部门员工不纳入双轨统计）。
 
         :param events: 共享模式全部事件
         :type events: List[AttributionEvent]
@@ -316,7 +323,7 @@ class SharedAttribution(AttributionStrategy):
 def _individual_contrib(
     answered: List[AttributionEvent], message_count_by_wx: Dict[Optional[str], int]
 ) -> List[Dict[str, Any]]:
-    """共享组个人首响贡献：按首回复人聚合。"""
+    """共享组个人首响贡献：按首回复人聚合；未分配部门员工（department_id 为空）不纳入统计。"""
     per_staff: Dict[int, Dict[str, Any]] = {}
     for e in answered:
         entry = per_staff.get(e.staff_id)
@@ -324,23 +331,30 @@ def _individual_contrib(
             entry = {
                 "staff_id": e.staff_id,
                 "staff_name": e.staff_name,
+                "department_id": e.department_id,
                 "responder_wx_user_id": e.responder_wx_user_id,
                 "replied_rooms": set(),
                 "durations": [],
                 "timeout_count": 0,
             }
             per_staff[e.staff_id] = entry
+        if entry["department_id"] is None and e.department_id is not None:
+            entry["department_id"] = e.department_id
         entry["replied_rooms"].add(e.roomid)
         entry["durations"].append(e.reply_duration_seconds)
         if e.is_timeout:
             entry["timeout_count"] += 1
     items: List[Dict[str, Any]] = []
     for entry in per_staff.values():
+        # 未分配部门员工不纳入双轨统计
+        if entry["department_id"] is None:
+            continue
         answered_n = len(entry["durations"])
         items.append(
             {
                 "staff_id": entry["staff_id"],
                 "staff_name": entry["staff_name"],
+                "department_id": entry["department_id"],
                 "responder_wx_user_id": entry["responder_wx_user_id"],
                 "replied_room_count": len(entry["replied_rooms"]),
                 "first_response_count": answered_n,

@@ -516,10 +516,7 @@ def _section_staff(data: Dict[str, Any]) -> str:
             continue
         dept_tables.append(_dept_title(dept.get("department_name") or "未命名部门"))
         dept_tables.append(_table(_EXCLUSIVE_HEADERS, _staff_rows(staffs)))
-    unassigned = exclusive.get("unassigned_department_staffs") or []
-    if unassigned:
-        dept_tables.append(_dept_title("未分配部门员工"))
-        dept_tables.append(_table(_EXCLUSIVE_HEADERS, _staff_rows(unassigned)))
+    # 未分配部门员工不纳入双轨统计：历史 JSON 残留数据也不再渲染
     if dept_tables:
         parts.append("".join(dept_tables))
 
@@ -576,16 +573,6 @@ def _section_staff(data: Dict[str, Any]) -> str:
                     _esc(_bucket_total(s)),
                 ]
             )
-    for s in unassigned:
-        buckets = s.get("reply_time_buckets") or {}
-        matrix_rows.append(
-            [
-                _esc("未分配部门"),
-                _esc(s.get("staff_name") or s.get("responder_wx_user_id")),
-                *[_esc(buckets.get(b["key"], 0) or 0) for b in _REPLY_BUCKETS],
-                _esc(_bucket_total(s)),
-            ]
-        )
     if matrix_rows:
         parts.append(_track_title("绑定员工回复时间细分（独占组）"))
         parts.append(

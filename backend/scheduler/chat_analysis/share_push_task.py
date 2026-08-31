@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.config import settings
 from app.core.wecom_app_client import send_markdown_to_configured
-from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
+from app.repositories.chat_analysis_report import MONTH_SLOT, ChatAnalysisReportRepository
 from app.services.chat_report_share_service import (
     ChatReportShareService,
     build_aggregate_push_content,
@@ -33,7 +33,8 @@ async def daily_chat_report_share_push(ctx: TaskContext) -> None:
     """
     每日 08:30 推送前一日报告分享链接：开关开启时，为前一日 succeeded 的各时段报告
     签发（或复用）分享链接，汇总为一条 markdown 推送；无成功报告跳过仅记日志。
-    单时段签发失败不中断其余时段。
+    单时段签发失败不中断其余时段。month 槽（月报）不参与本推送 —— 月报由月报任务
+    在生成后即时推送，避免月末次日日报推送夹带月报链接。
 
     :param ctx: 任务运行上下文（含 db）
     :type ctx: TaskContext
@@ -45,7 +46,11 @@ async def daily_chat_report_share_push(ctx: TaskContext) -> None:
         return
 
     target = datetime.now(CST).date() - timedelta(days=1)
-    reports = await ChatAnalysisReportRepository(ctx.db).list_succeeded_by_date(target)
+    reports = [
+        r
+        for r in await ChatAnalysisReportRepository(ctx.db).list_succeeded_by_date(target)
+        if r.time_slot != MONTH_SLOT
+    ]
     if not reports:
         logger.info("报告分享链接推送跳过：{} 无成功报告", target.isoformat())
         return

@@ -341,3 +341,25 @@ def build_aggregate_push_content(items: Dict[str, str], report_date: str) -> str
     for slot, url in items.items():
         lines.append(f"[{SLOT_LABELS.get(slot, slot)}报告]({url})")
     return "\n".join(lines)
+
+
+def build_monthly_push_content(share_url: str, year: int, month: int) -> str:
+    """
+    构造月报推送 markdown（每月 1 号月报任务用）。
+
+    :param share_url: 已签发的月报分享链接
+    :type share_url: str
+    :param year: 月报年份
+    :type year: int
+    :param month: 月报月份
+    :type month: int
+    :return: 月报推送 markdown
+    :rtype: str
+    """
+    return "\n".join(
+        [
+            "### 聊天记录分析月报",
+            f"> 月份：{year:04d}-{month:02d}",
+            f"[点击查看完整月报]({share_url})",
+        ]
+    )

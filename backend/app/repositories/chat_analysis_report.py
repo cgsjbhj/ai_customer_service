@@ -25,6 +25,10 @@ BUCKET_ORDER: Tuple[str, ...] = (
     "unanswered",
 )
 DEFAULT_TOP_N = 10
+# 月报存储槽（time_slot 值）：整月一整份报告，不参与 TIME_SLOTS 配对窗口
+MONTH_SLOT = "month"
+# 月报聚合纳入的日报时段（与日报生成口径一致，night 不并入）
+MONTH_REPORT_SLOTS: Tuple[str, ...] = ("day", "evening")
 
 
 class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
@@ -47,12 +51,19 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         return result.scalar_one_or_none()
 
     async def list_success_date_slots(self) -> List[Tuple[date, str]]:
-        """返回含成功报告的 (日期, 时段) 列表，按日期倒序、时段正序。"""
+        """
+        返回含成功报告的 (日期, 时段) 列表，按日期倒序、时段正序。
+
+        排除 month 槽（月报）：报告页时段下拉仅覆盖日报 day/evening/night，
+        月报行（report_date=月末）混入会导致仅含月报的日期时段下拉为空、
+        且按 day 请求该日期返回 404；月报经分享链接查看。
+        """
         result = await self.db.execute(
             select(ChatAnalysisReport.report_date, ChatAnalysisReport.time_slot)
             .where(
                 ChatAnalysisReport.is_deleted == 0,
                 ChatAnalysisReport.status == "succeeded",
+                ChatAnalysisReport.time_slot != MONTH_SLOT,
             )
             .order_by(
                 ChatAnalysisReport.report_date.desc(),
@@ -73,6 +84,26 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
             .order_by(ChatAnalysisReport.time_slot.asc())
         )
         return list(result.scalars().all())
+
+    async def list_success_month_reports(self) -> List[date]:
+        """
+        返回全部成功月报的报告日期（= 上月最后一天），按日期倒序。
+
+        供报告页月报 Tab 构建可选月份列表；仅含 month 槽的成功行。
+
+        :return: 月末日期列表（倒序）
+        :rtype: List[date]
+        """
+        result = await self.db.execute(
+            select(ChatAnalysisReport.report_date)
+            .where(
+                ChatAnalysisReport.is_deleted == 0,
+                ChatAnalysisReport.status == "succeeded",
+                ChatAnalysisReport.time_slot == MONTH_SLOT,
+            )
+            .order_by(ChatAnalysisReport.report_date.desc())
+        )
+        return [row[0] for row in result.all()]
 
     async def get_group_reply_stats(self, report_date: date, time_slot: str) -> List[Dict[str, Any]]:
         """
@@ -108,12 +139,41 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
     async def clear_by_date(self, report_date: date) -> int:
         """
         硬删除某日全部时段的报告 + 事件（用于"先清后跑"模式，强制重生成）。
+        排除 month 槽：月报（report_date=月末）不得被日报清空重生成连带删除。
         :param report_date: 报告日期
         :return: 删除的报告条数
         :rtype: int
         """
-        await self.db.execute(delete(ChatAnalysisReplyEvent).where(ChatAnalysisReplyEvent.report_date == report_date))
-        result = await self.db.execute(delete(ChatAnalysisReport).where(ChatAnalysisReport.report_date == report_date))
+        await self.db.execute(
+            delete(ChatAnalysisReplyEvent).where(
+                ChatAnalysisReplyEvent.report_date == report_date,
+                ChatAnalysisReplyEvent.time_slot != MONTH_SLOT,
+            )
+        )
+        result = await self.db.execute(
+            delete(ChatAnalysisReport).where(
+                ChatAnalysisReport.report_date == report_date,
+                ChatAnalysisReport.time_slot != MONTH_SLOT,
+            )
+        )
+        await self.db.flush()
+        return int(result.rowcount or 0)
+
+    async def delete_month_report(self, report_date: date) -> int:
+        """
+        定向删除某日的月报行（time_slot=month，月报幂等重建用）；不触碰同日日报槽。
+
+        :param report_date: 月报的报告日期（上月最后一天）
+        :type report_date: date
+        :return: 删除的报告条数
+        :rtype: int
+        """
+        result = await self.db.execute(
+            delete(ChatAnalysisReport).where(
+                ChatAnalysisReport.report_date == report_date,
+                ChatAnalysisReport.time_slot == MONTH_SLOT,
+            )
+        )
         await self.db.flush()
         return int(result.rowcount or 0)
 
@@ -139,6 +199,16 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
             ChatAnalysisReplyEvent.is_deleted == 0,
         ]
 
+    @staticmethod
+    def _range_conds(start_date: date, end_date: date, slots: Tuple[str, ...]) -> List[Any]:
+        """返回事件表 (report_date 区间 + time_slot 集合 + 未删除) 的通用条件（月度聚合用）。"""
+        return [
+            ChatAnalysisReplyEvent.report_date >= start_date,
+            ChatAnalysisReplyEvent.report_date <= end_date,
+            ChatAnalysisReplyEvent.time_slot.in_(slots),
+            ChatAnalysisReplyEvent.is_deleted == 0,
+        ]
+
     # ---------------- 聚合查询 ----------------
 
     async def aggregate_overview(self, report_date: date, time_slot: str) -> Dict[str, Any]:
@@ -148,7 +218,37 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数 / buckets 分桶计数
         :rtype: Dict[str, Any]
         """
-        base = self._slot_conds(report_date, time_slot)
+        return await self._aggregate_overview(self._slot_conds(report_date, time_slot))
+
+    async def aggregate_overview_range(
+        self,
+        start_date: date,
+        end_date: date,
+        slots: Tuple[str, ...] = MONTH_REPORT_SLOTS,
+    ) -> Dict[str, Any]:
+        """
+        聚合日期区间内多个时段的一览图 KPI（月报口径：等价于各日报槽位数字求和）。
+
+        :param start_date: 起始日期（含）
+        :type start_date: date
+        :param end_date: 结束日期（含）
+        :type end_date: date
+        :param slots: 纳入的时段集合，默认日报生成的 day+evening
+        :type slots: Tuple[str, ...]
+        :return: 同 aggregate_overview 结构
+        :rtype: Dict[str, Any]
+        """
+        return await self._aggregate_overview(self._range_conds(start_date, end_date, slots))
+
+    async def _aggregate_overview(self, base: List[Any]) -> Dict[str, Any]:
+        """
+        按给定条件聚合一览图 KPI（单槽 / 月度区间共用实现）。
+
+        :param base: 事件表通用过滤条件
+        :type base: List[Any]
+        :return: 总回合数 / 平均等待秒 / 已回复数 / 超时数 / 超时率 / 未回复数 / 客户数 / 员工数 / buckets 分桶计数
+        :rtype: Dict[str, Any]
+        """
         total_turns = (
             await self.db.execute(select(func.count()).select_from(ChatAnalysisReplyEvent).where(*base))
         ).scalar() or 0
@@ -222,10 +322,69 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         result = await self.db.execute(select(ChatAnalysisReplyEvent).where(*self._slot_conds(report_date, time_slot)))
         return list(result.scalars().all())
 
+    async def list_month_events(
+        self,
+        start_date: date,
+        end_date: date,
+        slots: Tuple[str, ...] = MONTH_REPORT_SLOTS,
+    ) -> List[ChatAnalysisReplyEvent]:
+        """
+        返回日期区间内多个时段的全部回复事件（月报聚合用，等价于各日报事件并集）。
+
+        :param start_date: 起始日期（含）
+        :type start_date: date
+        :param end_date: 结束日期（含）
+        :type end_date: date
+        :param slots: 纳入的时段集合，默认日报生成的 day+evening
+        :type slots: Tuple[str, ...]
+        :return: 事件列表
+        :rtype: List[ChatAnalysisReplyEvent]
+        """
+        result = await self.db.execute(
+            select(ChatAnalysisReplyEvent).where(*self._range_conds(start_date, end_date, slots))
+        )
+        return list(result.scalars().all())
+
     async def aggregate_customer_volume(
         self, report_date: date, time_slot: str, top_n: int = DEFAULT_TOP_N
     ) -> List[Dict[str, Any]]:
         """聚合客户咨询量 TOP N。"""
+        return await self._aggregate_customer_volume(self._slot_conds(report_date, time_slot), top_n)
+
+    async def aggregate_customer_volume_range(
+        self,
+        start_date: date,
+        end_date: date,
+        top_n: int = DEFAULT_TOP_N,
+        slots: Tuple[str, ...] = MONTH_REPORT_SLOTS,
+    ) -> List[Dict[str, Any]]:
+        """
+        聚合日期区间内多个时段的客户咨询量 TOP N（月报口径）。
+
+        :param start_date: 起始日期（含）
+        :type start_date: date
+        :param end_date: 结束日期（含）
+        :type end_date: date
+        :param top_n: TOP N
+        :type top_n: int
+        :param slots: 纳入的时段集合，默认日报生成的 day+evening
+        :type slots: Tuple[str, ...]
+        :return: 客户咨询量条目列表
+        :rtype: List[Dict[str, Any]]
+        """
+        return await self._aggregate_customer_volume(self._range_conds(start_date, end_date, slots), top_n)
+
+    async def _aggregate_customer_volume(self, base: List[Any], top_n: int) -> List[Dict[str, Any]]:
+        """
+        按给定条件聚合客户咨询量 TOP N（单槽 / 月度区间共用实现）。
+
+        :param base: 事件表通用过滤条件
+        :type base: List[Any]
+        :param top_n: TOP N
+        :type top_n: int
+        :return: 客户咨询量条目列表
+        :rtype: List[Dict[str, Any]]
+        """
         rows = (
             await self.db.execute(
                 select(
@@ -233,7 +392,7 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
                     ChatAnalysisReplyEvent.customer_name,
                     func.count(),
                 )
-                .where(*self._slot_conds(report_date, time_slot))
+                .where(*base)
                 .group_by(
                     ChatAnalysisReplyEvent.customer_wx_user_id,
                     ChatAnalysisReplyEvent.customer_name,

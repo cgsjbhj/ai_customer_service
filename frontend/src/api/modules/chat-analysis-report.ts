@@ -52,7 +52,8 @@ export interface ExclusiveCoverage {
 export interface ExclusiveTrack {
   coverage: ExclusiveCoverage
   departments: DepartmentTimelinessGroup[]
-  unassigned_department_staffs: StaffTimelinessItem[]
+  /** 未分配部门员工不纳入双轨统计：后端恒为空，字段保留兼容历史报告 JSON */
+  unassigned_department_staffs?: StaffTimelinessItem[]
 }
 
 // ── 员工时效：共享轨 ──────────────────────────────────
@@ -218,7 +219,8 @@ export interface ModuleStatusData {
 }
 
 // ── 时段选项 ──────────────────────────────────────────
-export type TimeSlot = 'day' | 'evening' | 'night'
+// month 为月报存储/展示槽（report_date=月末日期），不进入 SLOT_OPTIONS 日报时段下拉
+export type TimeSlot = 'day' | 'evening' | 'night' | 'month'
 export const SLOT_OPTIONS: { label: string; value: TimeSlot }[] = [
   { label: '白天 (09:00-18:30)', value: 'day' },
   { label: '晚间 (18:30-24:00)', value: 'evening' },
@@ -230,9 +232,20 @@ export interface ReportDateSlot {
   time_slot: TimeSlot
 }
 
+// ── 月报日期 ──────────────────────────────────────────
+export interface MonthlyReportDate {
+  /** 月份标签 YYYY-MM */
+  report_month: string
+  /** 月报行的 report_date（= 该月最后一天，查询月报各模块时传该值 + time_slot='month'） */
+  report_date: string
+}
+
 // ── API 函数 ──────────────────────────────────────────
 export function listReportDateSlots(): Promise<ReportDateSlot[]> {
   return request.post('/chat-analysis/dates', {}) as unknown as Promise<ReportDateSlot[]>
+}
+export function getMonthlyReportDates(): Promise<MonthlyReportDate[]> {
+  return request.post('/chat-analysis/monthly-dates', {}) as unknown as Promise<MonthlyReportDate[]>
 }
 export function getModuleStatus(report_date: string, time_slot: TimeSlot): Promise<ModuleStatusData> {
   return request.post('/chat-analysis/module-status', { report_date, time_slot }) as unknown as Promise<ModuleStatusData>

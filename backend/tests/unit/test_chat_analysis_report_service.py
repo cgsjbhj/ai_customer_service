@@ -548,6 +548,103 @@ class TestStaffTimelinessCounts:
         assert ChatAnalysisReportService._compute_bound_staff_message_counts(groups, None, 0, 1000) == {}
         assert ChatAnalysisReportService._compute_bound_staff_message_counts(groups, {}, 0, 1000) == {}
 
+    def test_compute_staff_message_counts_includes_boundary_reply_msgids(self) -> None:
+        """跨窗边界回复：msgid 命中 extra_reply_msgids 时即使 msgtime 在窗口外也计入。"""
+        groups: Groups = [
+            (
+                "room-1",
+                "群一",
+                [
+                    {"msgid": "q", "sender_type": 3, "from_user": "wx_c", "msgtime": 180},
+                    # 跨窗回复：msgtime=300 在窗口 [100,200) 外，但作为本时段事件的回复消息
+                    {"msgid": "reply-x", "sender_type": 2, "from_user": "wx_a", "msgtime": 300},
+                    # 窗口外且不在回复集合 → 不计
+                    {"msgid": "other", "sender_type": 2, "from_user": "wx_a", "msgtime": 400},
+                ],
+            )
+        ]
+        counts = ChatAnalysisReportService._compute_staff_message_counts(
+            groups, 100, 200, extra_reply_msgids={"reply-x"}
+        )
+        assert counts == {"wx_a": 1}
+
+    def test_compute_bound_staff_message_counts_includes_boundary_reply_msgids(self) -> None:
+        """绑定口径：跨窗边界回复（绑定成员在绑定群）经 extra_reply_msgids 计入。"""
+        groups: Groups = [
+            (
+                "room-bound",
+                "绑定群",
+                [
+                    {"msgid": "q", "sender_type": 3, "from_user": "wx_c", "msgtime": 180},
+                    # 张志高场景：18:2x 提问（窗口内），52 分后回复落在窗口外
+                    {"msgid": "reply-zzg", "sender_type": 2, "from_user": "wx_zzg", "msgtime": 3340000},
+                    {"msgid": "noise", "sender_type": 2, "from_user": "wx_zzg", "msgtime": 3340001},
+                ],
+            )
+        ]
+        bindings_map = {
+            "room-bound": ResponderResolution(
+                responder_wx_user_ids={"wx_zzg"},
+                mode="exclusive",
+                responder_staff_ids={7},
+            )
+        }
+        counts = ChatAnalysisReportService._compute_bound_staff_message_counts(
+            groups, bindings_map, 100, 200, extra_reply_msgids={"reply-zzg"}
+        )
+        assert counts == {"wx_zzg": 1}
+
+
+@pytest.mark.asyncio
+async def test_process_slot_passes_reply_msgids_to_message_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    process_slot 应把本时段事件的 reply_msgid 集合传入两个消息计数函数
+    （跨窗边界回复计入发送消息量的接线验证）。
+    """
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.get_llm",
+        lambda: SimpleNamespace(model_name="test-model"),
+    )
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.map_roomid_to_bound_responders",
+        AsyncMock(return_value={}),
+    )
+    db = AsyncMock()
+    db.add = MagicMock()
+    service = ChatAnalysisReportService(db)
+    record = SimpleNamespace(roomid="room-1", room_name="群一", messages_json=[])
+    service._load_group_records = AsyncMock(return_value=[record])
+    service.repository.get_by_date_and_slot = AsyncMock(return_value=None)
+    service.repository.replace_events = AsyncMock()
+    service.repository.aggregate_overview = AsyncMock(return_value={})
+    service.repository.list_slot_events = AsyncMock(return_value=[])
+    service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
+    # _build_events 返回两条已回复事件（reply_msgid 非空）+ 一条未回复
+    service._build_events = AsyncMock(
+        return_value=(
+            [
+                SimpleNamespace(reply_msgid="m-r1"),
+                SimpleNamespace(reply_msgid="m-r2"),
+                SimpleNamespace(reply_msgid=None),
+            ],
+            {"excluded_msgids": [], "excluded_count": 0},
+        )
+    )
+    service._map_department_names = AsyncMock(return_value={})
+    staff_counter = MagicMock(return_value={})
+    bound_counter = MagicMock(return_value={})
+    service._compute_staff_message_counts = staff_counter  # type: ignore[method-assign]
+    service._compute_bound_staff_message_counts = bound_counter  # type: ignore[method-assign]
+
+    result = await service.process_slot(date(2026, 8, 30), "day", skip_llm=True)
+
+    assert result == "succeeded"
+    expected_ids = {"m-r1", "m-r2"}
+    assert staff_counter.call_args.kwargs.get("extra_reply_msgids") == expected_ids
+    assert bound_counter.call_args.kwargs.get("extra_reply_msgids") == expected_ids
+
 
 def test_slot_window_ms_evening_to_midnight() -> None:
     """晚间时段 eh=24 时等价于次日 00:00，不触发 datetime hour=24 异常。"""
@@ -579,6 +676,12 @@ def test_time_slots_and_labels_include_night() -> None:
     """时段常量与标签同步包含 night。"""
     assert TIME_SLOTS["night"] == (0, 0, 9, 0)
     assert SLOT_LABELS["night"] == "凌晨(00:00-09:00)"
+
+
+def test_slot_labels_include_month_for_monthly_report() -> None:
+    """month 为月报存储/展示槽：有标签、无配对窗口（不进 TIME_SLOTS）。"""
+    assert SLOT_LABELS["month"] == "月报（整月）"
+    assert "month" not in TIME_SLOTS
 
 
 def test_dedup_bursts_drops_large_run_keeps_small() -> None:

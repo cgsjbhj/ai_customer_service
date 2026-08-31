@@ -200,3 +200,133 @@ async def test_list_slot_events_returns_all(db_session: AsyncSession) -> None:
     events = await ChatAnalysisReportRepository(db_session).list_slot_events(report_date, "day")
     assert len(events) == 2
     assert {e.responsibility_mode for e in events} == {"exclusive", "shared"}
+
+
+async def test_clear_by_date_keeps_month_report(db_session: AsyncSession) -> None:
+    """clear_by_date 排除 month 槽：日报清空重生成不误删同日（月末）月报。"""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from app.models.chat_analysis_report import ChatAnalysisReport
+
+    cst = timezone(timedelta(hours=8))
+    report_date = date(2026, 8, 31)
+    day_start = datetime(2026, 8, 31, 9, 0, tzinfo=cst)
+    day_end = datetime(2026, 8, 31, 18, 30, tzinfo=cst)
+    db_session.add_all(
+        [
+            ChatAnalysisReport(
+                report_date=report_date,
+                time_slot="day",
+                status="succeeded",
+                source_fingerprint="f-day",
+                scan_window_start=day_start,
+                scan_window_end=day_end,
+                prompt_version="v1",
+            ),
+            ChatAnalysisReport(
+                report_date=report_date,
+                time_slot="evening",
+                status="succeeded",
+                source_fingerprint="f-evening",
+                scan_window_start=day_end,
+                scan_window_end=datetime(2026, 9, 1, 0, 0, tzinfo=cst),
+                prompt_version="v1",
+            ),
+            ChatAnalysisReport(
+                report_date=report_date,
+                time_slot="month",
+                status="succeeded",
+                source_fingerprint="f-month",
+                scan_window_start=datetime(2026, 8, 1, 0, 0, tzinfo=cst),
+                scan_window_end=datetime(2026, 9, 1, 0, 0, tzinfo=cst),
+                prompt_version="monthly",
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    removed = await ChatAnalysisReportRepository(db_session).clear_by_date(report_date)
+    await db_session.flush()
+
+    assert removed == 2  # 仅日报两槽被删
+    remaining = (
+        (await db_session.execute(select(ChatAnalysisReport).where(ChatAnalysisReport.report_date == report_date)))
+        .scalars()
+        .all()
+    )
+    assert [r.time_slot for r in remaining] == ["month"]
+
+
+async def test_delete_month_report_targets_month_slot_only(db_session: AsyncSession) -> None:
+    """delete_month_report 仅删除 month 槽行（月报幂等重建用）。"""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from app.models.chat_analysis_report import ChatAnalysisReport
+
+    cst = timezone(timedelta(hours=8))
+    report_date = date(2026, 8, 31)
+    db_session.add_all(
+        [
+            ChatAnalysisReport(
+                report_date=report_date,
+                time_slot="day",
+                status="succeeded",
+                source_fingerprint="f-day",
+                scan_window_start=datetime(2026, 8, 31, 9, 0, tzinfo=cst),
+                scan_window_end=datetime(2026, 8, 31, 18, 30, tzinfo=cst),
+                prompt_version="v1",
+            ),
+            ChatAnalysisReport(
+                report_date=report_date,
+                time_slot="month",
+                status="failed",
+                source_fingerprint="f-month",
+                scan_window_start=datetime(2026, 8, 1, 0, 0, tzinfo=cst),
+                scan_window_end=datetime(2026, 9, 1, 0, 0, tzinfo=cst),
+                prompt_version="monthly",
+            ),
+        ]
+    )
+    await db_session.flush()
+
+    removed = await ChatAnalysisReportRepository(db_session).delete_month_report(report_date)
+    await db_session.flush()
+
+    assert removed == 1
+    remaining = (
+        (await db_session.execute(select(ChatAnalysisReport).where(ChatAnalysisReport.report_date == report_date)))
+        .scalars()
+        .all()
+    )
+    assert [r.time_slot for r in remaining] == ["day"]
+
+
+async def test_list_success_date_slots_excludes_month(db_session: AsyncSession) -> None:
+    """dates 列表排除 month 槽：月报行不得进入报告页日期/时段下拉（防 8/31 仅月报日期时段为空）。"""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.chat_analysis_report import ChatAnalysisReport
+
+    cst = timezone(timedelta(hours=8))
+
+    def _mk(d: date, slot: str) -> ChatAnalysisReport:
+        return ChatAnalysisReport(
+            report_date=d,
+            time_slot=slot,
+            status="succeeded",
+            source_fingerprint=f"f-{slot}",
+            scan_window_start=datetime(d.year, d.month, d.day, tzinfo=cst),
+            scan_window_end=datetime(d.year, d.month, d.day, 18, 30, tzinfo=cst),
+            prompt_version="v1",
+        )
+
+    db_session.add_all([_mk(date(2026, 8, 30), "day"), _mk(date(2026, 8, 31), "month")])
+    await db_session.flush()
+
+    pairs = await ChatAnalysisReportRepository(db_session).list_success_date_slots()
+    assert (date(2026, 8, 31), "month") not in pairs
+    assert (date(2026, 8, 30), "day") in pairs

@@ -17,6 +17,7 @@ vi.mock('@/plugins/naive-ui', () => ({
 vi.mock('@/api/modules/chat-analysis-report', () => ({
   SLOT_OPTIONS: [{ label: '白天', value: 'day' }],
   listReportDateSlots: vi.fn().mockResolvedValue([{ report_date: '2026-08-01', time_slot: 'day' }]),
+  getMonthlyReportDates: vi.fn().mockResolvedValue([]),
   getModuleStatus: vi.fn().mockResolvedValue({
     overview: true, behavior: true, staff_timeliness: true, customer_volume: true, demand: true,
     sentiment: true, service_quality: true, product_issues: true, risk: true, segmentation: true, timeout: true,
@@ -74,6 +75,22 @@ const DataTableStub = defineComponent({
 })
 // 注意：naive-ui 组件的 name 不含 N 前缀（NCollapse→Collapse），stubs 必须用真实 name 才能命中
 const CollapseItemStub = { props: ['title'], template: '<div class="collapse-item">{{ title }}<slot /></div>' }
+// RadioGroup/RadioButton 桩：捕获组级 update:value 处理器，按钮点击触发（模拟 v-model 切 Tab）
+let updateRadioValue: ((value: string | number) => void) | null = null
+const RadioGroupStub = {
+  name: 'RadioGroup',
+  setup(_: Record<string, unknown>, ctx: { slots: { default?: () => unknown }; attrs: Record<string, unknown> }) {
+    updateRadioValue = ctx.attrs['onUpdate:value'] as ((v: string | number) => void) | null
+    return () => ctx.slots.default?.()
+  },
+}
+const RadioButtonStub = {
+  name: 'RadioButton',
+  props: { label: { type: [String, Number], default: '' }, value: { type: [String, Number], default: '' } },
+  setup(props: { label: string | number; value: string | number }, ctx: { slots: { default?: () => unknown } }) {
+    return () => h('button', { class: 'radio-btn', onClick: () => updateRadioValue?.(props.value) }, ctx.slots.default?.())
+  },
+}
 const CollapseStub = {
   name: 'Collapse',
   setup(_: Record<string, unknown>, ctx: { slots: { default?: () => unknown }; attrs: Record<string, unknown> }) {
@@ -85,6 +102,7 @@ const CollapseStub = {
 
 function mountView() {
   updateExpandedNames = null
+  updateRadioValue = null
   return mount(ChatAnalysisView, {
     global: {
       stubs: {
@@ -97,6 +115,8 @@ function mountView() {
         Grid: SlotStub,
         GridItem: SlotStub,
         Progress: SlotStub,
+        RadioButton: RadioButtonStub,
+        RadioGroup: RadioGroupStub,
         Select: SlotStub,
         Space: SlotStub,
         Spin: SlotStub,
@@ -330,6 +350,62 @@ describe('ChatAnalysisView lazy load + dual track', () => {
 
     expect(wrapper.text()).not.toContain('下载报告')
     expect(wrapper.text()).not.toContain('(.md)')
+    wrapper.unmount()
+  })
+
+  it('switching to monthly tab queries slot=month and renders only stat sections', async () => {
+    vi.mocked(api.getMonthlyReportDates).mockResolvedValue([
+      { report_month: '2026-08', report_date: '2026-08-31' },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 顶部 Tab：日报 / 月报
+    const tabs = wrapper.findAll('button.radio-btn')
+    expect(tabs.length).toBe(2)
+    expect(tabs[0].text()).toBe('日报')
+    expect(tabs[1].text()).toBe('月报')
+
+    // 切到月报 → 以 (月末日期, 'month') 查询 module-status + overview
+    await tabs[1].trigger('click')
+    await flushPromises()
+    expect(api.getMonthlyReportDates).toHaveBeenCalledTimes(1)
+    expect(api.getModuleStatus).toHaveBeenCalledWith('2026-08-31', 'month')
+    expect(api.getOverview).toHaveBeenCalledWith('2026-08-31', 'month')
+
+    // 月报仅渲染纯统计栏目：LLM 栏目与超时会话清单不出现
+    const text = wrapper.text()
+    expect(text).toContain('一、一览图 KPI')
+    expect(text).toContain('二、员工时效分布（独占 / 共享双轨）')
+    expect(text).toContain('三、员工群回复统计（全群口径）')
+    expect(text).toContain('四、行为数据')
+    expect(text).toContain('五、客户咨询量 TOP')
+    expect(text).not.toContain('超时会话清单')
+    expect(text).not.toContain('诉求内容分析')
+    expect(text).not.toContain('服务效果分析')
+    expect(text).not.toContain('产品 / 活动问题')
+    wrapper.unmount()
+  })
+
+  it('monthly tab with no monthly reports shows empty state and keeps daily intact', async () => {
+    vi.mocked(api.getMonthlyReportDates).mockResolvedValue([])
+    const wrapper = mountView()
+    await flushPromises()
+
+    const tabs = wrapper.findAll('button.radio-btn')
+    await tabs[1].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('暂无已生成的月报')
+    // 月报空态下不再按 month 查询数据
+    expect(api.getModuleStatus).not.toHaveBeenCalledWith('2026-08-31', 'month')
+
+    // 切回日报：恢复日报选中值并重新加载
+    api.getModuleStatus.mockClear()
+    await wrapper.findAll('button.radio-btn')[0].trigger('click')
+    await flushPromises()
+    expect(api.getModuleStatus).toHaveBeenCalledWith('2026-08-01', 'day')
+    expect(wrapper.text()).toContain('六、诉求内容分析')
     wrapper.unmount()
   })
 })

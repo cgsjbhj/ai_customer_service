@@ -7,6 +7,7 @@
 # @Desc: 聊天分析报告 Excel 导出 — openpyxl 生成 xlsx → base64，统一 {code,msg,data} 响应
 
 import base64
+import re
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Any, List, Optional, Tuple
@@ -16,12 +17,31 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.chat_analysis_report import ChatAnalysisReportRepository
+from utils.logger_setup import logger
 
 CST = timezone(timedelta(hours=8))
 
 _HEADER_FILL = PatternFill(start_color="FF2D8CF0", end_color="FF2D8CF0", fill_type="solid")
 _HEADER_FONT = Font(color="FFFFFFFF", bold=True)
 _HEADERS = ["群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时"]
+
+# XML/openpyxl 非法控制字符（\x00-\x08、\x0b、\x0c、\x0e-\x1f；\t\n\r 合法保留）：
+# 微信消息原文可能携带 \x0b 等控制符，未净化直接写单元格会抛 IllegalCharacterError
+_ILLEGAL_XLSX_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _sanitize_cell_text(value: Any) -> str:
+    """
+    剔除 openpyxl/XML 非法控制字符（以空格替换，保持分隔可读）。
+
+    :param value: 原始单元格值（None 转空串）
+    :type value: Any
+    :return: 可安全写入 xlsx 的文本
+    :rtype: str
+    """
+    if value is None:
+        return ""
+    return _ILLEGAL_XLSX_CHARS_RE.sub(" ", str(value))
 
 
 def _format_msgtime(ms: Optional[int]) -> str:
@@ -61,6 +81,9 @@ def build_timeout_xlsx(events: List[Any]) -> bytes:
     """
     把超时会话事件列表渲染为 xlsx 字节（首行表头，列与前端表格一致，文本格式化）。
 
+    所有文本单元格经 ``_sanitize_cell_text`` 净化非法控制字符，
+    避免消息原文携带 \\x0b 等字符触发 IllegalCharacterError。
+
     :param events: ChatAnalysisReplyEvent 列表
     :type events: List[Any]
     :return: xlsx 文件字节
@@ -74,18 +97,24 @@ def build_timeout_xlsx(events: List[Any]) -> bytes:
         cell.fill = _HEADER_FILL
         cell.font = _HEADER_FONT
         cell.alignment = Alignment(horizontal="center", vertical="center")
+    sanitized = 0
     for e in events:
+        question_text = _sanitize_cell_text(e.question_content).replace("\n", " ")
+        if question_text != (e.question_content or "").replace("\n", " "):
+            sanitized += 1
         sheet.append(
             [
-                e.room_name or e.roomid or "-",
-                e.customer_name or e.customer_wx_user_id or "-",
-                (e.question_content or "").replace("\n", " "),
+                _sanitize_cell_text(e.room_name or e.roomid or "-"),
+                _sanitize_cell_text(e.customer_name or e.customer_wx_user_id or "-"),
+                question_text,
                 _format_msgtime(e.question_msgtime),
-                _format_responder(e),
+                _sanitize_cell_text(_format_responder(e)),
                 _format_duration(e.reply_duration_seconds),
                 _format_is_timeout(e),
             ]
         )
+    if sanitized:
+        logger.warning("超时会话导出净化了 {} 条含非法控制字符的消息文本", sanitized)
     # 列宽
     widths = [20, 16, 50, 18, 12, 14, 12]
     for idx, w in enumerate(widths, 1):

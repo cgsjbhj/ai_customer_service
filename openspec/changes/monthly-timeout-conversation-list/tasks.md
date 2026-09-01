@@ -30,6 +30,12 @@
 - [x] 5.1 相关单测/集成文件全过（仓储 8 + 服务/导出 51 + 分享服务 21 + 分享页 16 + 月报单测 = unit 109 通过；API 集成 16 通过），ruff format/check 已跑
 - [ ] 5.2 手工核对：月报分享页清单与导出 Excel 条数一致，且均为 day 槽超时/未回复记录
 
+## 7. 线上修复（2026-09-01 生产 IllegalCharacterError）
+
+- [x] 7.1 根因：微信消息原文携带 XML 非法控制字符 `\x0b`（8 月 11 日事件，月度导出第 7124 行）写入 openpyxl 单元格抛 `IllegalCharacterError`；`build_timeout_xlsx` 既有潜在缺陷（日报/月报导出共用），此前未遇脏数据未暴露
+- [x] 7.2 修复：`chat_analysis_export._sanitize_cell_text` 剔除 `\x00-\x08/\x0b/\x0c/\x0e-\x1f`（替换为空格），应用于全部文本单元格（群名/客户/问题/回复人）；净化条数记 warning 日志
+- [x] 7.3 回归测试：线上实测脏数据形态（`\x0b` 分隔多行问题文本）直调 `build_timeout_xlsx` 与月度导出端到端两用例，53 通过
+
 ## 6. 前端接入（后端合入后追加，2026-09-01）
 
 - [x] 6.1 `api/modules/chat-analysis-report.ts` 新增 `getMonthlyTimeoutConversations` / `exportMonthlyTimeoutConversations`（report_month 口径）

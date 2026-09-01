@@ -1586,3 +1586,60 @@ class TestExportMonthlyTimeoutConversations:
 
         with pytest.raises(ValueError):
             await export_monthly_timeout_conversations(AsyncMock(), "2026/08")
+
+
+# ─ 非法控制字符净化（IllegalCharacterError 回归）───────────────────
+
+
+class TestXlsxIllegalCharSanitize:
+    """消息原文携带 \x0b 等 XML 非法控制字符时导出不抛异常（线上 2026-08 实测回归）。"""
+
+    @staticmethod
+    def _dirty_event() -> SimpleNamespace:
+        """构造含垂直制表符的线上实测形态事件。"""
+        return SimpleNamespace(
+            roomid="room-1",
+            room_name="观麦1群",
+            customer_wx_user_id="c1",
+            customer_name="张三",
+            question_content="为了后续提升贵司的商品识别准确率~\x0b①录单人员数量及上班时段：4个\x0b②每日平均订单量：50多张",
+            question_msgtime=1756080000000,
+            reply_duration_seconds=960,
+            responder_type=2,
+            staff_name="李四\x0b测试",
+            is_timeout=True,
+        )
+
+    def test_build_timeout_xlsx_sanitizes_control_chars(self) -> None:
+        """含 \\x0b 的群名/客户/问题/回复人不抛 IllegalCharacterError，控制符替换为空格。"""
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.services.chat_analysis_export import build_timeout_xlsx
+
+        xlsx_bytes = build_timeout_xlsx([self._dirty_event()])  # 不抛异常即通过
+        rows = list(load_workbook(BytesIO(xlsx_bytes)).active.iter_rows(values_only=True))
+        assert rows[1][2].startswith("为了后续提升贵司的商品识别准确率~ ①")  # \x0b → 空格
+        assert "\x0b" not in rows[1][2] and "\x0b" not in rows[1][4]
+
+    async def test_monthly_export_with_dirty_content_succeeds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """月度导出端到端：区间返回含脏字符事件时正常产出 xlsx。"""
+        import base64
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.services import chat_analysis_export as export_mod
+
+        class _FakeRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def list_all_timeout_conversations_range(self, start_date, end_date, slots):  # type: ignore[no-untyped-def]
+                return [TestXlsxIllegalCharSanitize._dirty_event()]
+
+        monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
+        _, content_b64 = await export_mod.export_monthly_timeout_conversations(AsyncMock(), "2026-08")
+        rows = list(load_workbook(BytesIO(base64.b64decode(content_b64))).active.iter_rows(values_only=True))
+        assert len(rows) == 2  # 表头 + 脏数据行正常写出

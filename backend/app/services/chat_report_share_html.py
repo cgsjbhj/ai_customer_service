@@ -399,7 +399,7 @@ def _section_overview(data: Dict[str, Any]) -> str:
 def _section_timeout(data: Dict[str, Any]) -> str:
     """
     四、超时会话清单：全量表格（与页面模块四对齐，去掉分页/导出）。
-    :param data: {"items": 事件列表, "total": 总数, "truncated": 是否截断}
+    :param data: {"items": 事件列表, "total": 总数, "truncated": 是否截断, "scope_note": 口径说明（月报）}
     :type data: Dict[str, Any]
     :return: 区块内容 HTML
     :rtype: str
@@ -423,13 +423,17 @@ def _section_timeout(data: Dict[str, Any]) -> str:
                 timeout_tag,
             ]
         )
-    parts = [
+    parts: List[str] = []
+    if data.get("scope_note"):
+        # 月报口径说明（日报不带该字段，渲染行为不变）
+        parts.append(f'<p class="hint">{_esc(data.get("scope_note"))}</p>')
+    parts.append(
         _table(
             ["群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时"],
             rows,
             wrap_cols=[2],
         )
-    ]
+    )
     if data.get("truncated"):
         parts.append(f'<p class="hint">共 {data.get("total", 0)} 条，仅展示前 {len(rows)} 条</p>')
     return "".join(parts)

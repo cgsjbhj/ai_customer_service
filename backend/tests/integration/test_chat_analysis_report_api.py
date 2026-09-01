@@ -6,7 +6,7 @@
 # @Date: 2026/8/3
 # @Desc: 聊天分析报告端点集成测试（双轨员工时效 + 模块状态）
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 from httpx import AsyncClient
@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
-from app.models.chat_analysis_report import ChatAnalysisReport
+from app.models.chat_analysis_report import ChatAnalysisReplyEvent, ChatAnalysisReport
 
 _SHARE_SERVICE = "app.api.endpoints.chat_analysis_report.ChatReportShareService"
 
@@ -405,3 +405,163 @@ async def test_monthly_dates_empty(auth_client: AsyncClient) -> None:
     resp = await auth_client.post("/chat-analysis/monthly-dates")
     assert resp.status_code == 200
     assert resp.json()["data"] == []
+
+
+# ─ 月报超时会话清单（仅 day 槽）+ Excel 导出 ────────────────────────
+
+
+async def _seed_month_fixture(db_session: AsyncSession) -> None:
+    """
+    造数：2026-08 月报行 + 两日 day/evening 槽超时与未回复事件。
+
+    :param db_session: 测试数据库会话
+    :type db_session: AsyncSession
+    :return: None
+    :rtype: None
+    """
+    cst = timezone(timedelta(hours=8))
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=date(2026, 8, 31),
+            time_slot="month",
+            status="succeeded",
+            source_fingerprint="f" * 64,
+            scan_window_start=datetime(2026, 8, 1, tzinfo=cst),
+            scan_window_end=datetime(2026, 9, 1, tzinfo=cst),
+            prompt_version="monthly",
+        )
+    )
+    events = [
+        # day 槽：超时 + 未回复（清单应含）
+        ChatAnalysisReplyEvent(
+            report_date=date(2026, 8, 1),
+            time_slot="day",
+            roomid="room-1",
+            room_name="观麦1群",
+            customer_wx_user_id="c1",
+            question_msgid="q-day-timeout",
+            question_msgtime=1_754_000_000_000,
+            reply_msgid="r1",
+            reply_duration_seconds=1200,
+            is_timeout=True,
+            bucket="over_30",
+        ),
+        ChatAnalysisReplyEvent(
+            report_date=date(2026, 8, 2),
+            time_slot="day",
+            roomid="room-1",
+            room_name="观麦1群",
+            customer_wx_user_id="c2",
+            question_msgid="q-day-unanswered",
+            question_msgtime=1_754_100_000_000,
+            bucket="unanswered",
+        ),
+        # evening 槽超时（清单应排除）与 day 槽正常回复（应排除）
+        ChatAnalysisReplyEvent(
+            report_date=date(2026, 8, 1),
+            time_slot="evening",
+            roomid="room-1",
+            room_name="观麦1群",
+            customer_wx_user_id="c3",
+            question_msgid="q-evening-timeout",
+            question_msgtime=1_754_200_000_000,
+            reply_msgid="r3",
+            reply_duration_seconds=999,
+            is_timeout=True,
+            bucket="over_30",
+        ),
+        ChatAnalysisReplyEvent(
+            report_date=date(2026, 8, 2),
+            time_slot="day",
+            roomid="room-1",
+            room_name="观麦1群",
+            customer_wx_user_id="c4",
+            question_msgid="q-day-normal",
+            question_msgtime=1_754_300_000_000,
+            reply_msgid="r4",
+            reply_duration_seconds=30,
+            is_timeout=False,
+            bucket="15_30",
+        ),
+    ]
+    db_session.add_all(events)
+    await db_session.flush()
+
+
+async def test_monthly_timeout_conversations_day_slot_only(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """月度清单仅含 day 槽超时/未回复，按等待时长降序、未回复置后。"""
+    await _seed_month_fixture(db_session)
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations",
+        json={"report_month": "2026-08", "page": 1, "page_size": 20},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()["data"]
+    assert payload["total"] == 2
+    assert [i["question_msgid"] for i in payload["items"]] == ["q-day-timeout", "q-day-unanswered"]
+
+
+async def test_monthly_timeout_conversations_pagination(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """分页参数生效，total 不变。"""
+    await _seed_month_fixture(db_session)
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations",
+        json={"report_month": "2026-08", "page": 2, "page_size": 1},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()["data"]
+    assert payload["total"] == 2
+    assert [i["question_msgid"] for i in payload["items"]] == ["q-day-unanswered"]
+
+
+async def test_monthly_timeout_conversations_month_missing_404(
+    auth_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """月报不存在时返回 404 业务错误，不执行查询。"""
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations",
+        json={"report_month": "2026-07", "page": 1, "page_size": 20},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["code"] == ErrorCode.NOT_FOUND
+
+
+async def test_monthly_timeout_conversations_invalid_month_422(
+    auth_client: AsyncClient, db_session: AsyncSession
+) -> None:
+    """report_month 非 YYYY-MM 结构时参数校验失败。"""
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations",
+        json={"report_month": "2026/08", "page": 1, "page_size": 20},
+    )
+    assert resp.status_code == 422
+
+
+async def test_monthly_timeout_conversations_export(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """月度导出返回 xlsx base64，表头与日报一致、仅含 day 槽超时/未回复。"""
+    import base64
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    await _seed_month_fixture(db_session)
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations/export",
+        json={"report_month": "2026-08"},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()["data"]
+    assert payload["filename"] == "timeout_conversations_2026-08_day.xlsx"
+    rows = list(load_workbook(BytesIO(base64.b64decode(payload["content_base64"]))).active.iter_rows(values_only=True))
+    assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时")
+    assert len(rows) == 3  # 表头 + 2 条 day 槽记录
+
+
+async def test_monthly_timeout_export_month_missing_404(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """导出端点同样校验月报存在性。"""
+    resp = await auth_client.post(
+        "/chat-analysis/monthly-timeout-conversations/export",
+        json={"report_month": "2026-06"},
+    )
+    assert resp.status_code == 404
+    assert resp.json()["code"] == ErrorCode.NOT_FOUND

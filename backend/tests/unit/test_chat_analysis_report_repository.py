@@ -32,6 +32,7 @@ async def _add_event(
     is_timeout: Optional[bool] = None,
     responsibility_mode: Optional[str] = None,
     assigned_staff_id: Optional[int] = None,
+    time_slot: str = "day",
 ) -> None:
     """
     添加一条时效事件。
@@ -62,13 +63,15 @@ async def _add_event(
     :type responsibility_mode: Optional[str]
     :param assigned_staff_id: 指派负责人
     :type assigned_staff_id: Optional[int]
+    :param time_slot: 时段（day/evening/night）
+    :type time_slot: str
     :return: None
     :rtype: None
     """
     db_session.add(
         ChatAnalysisReplyEvent(
             report_date=report_date,
-            time_slot="day",
+            time_slot=time_slot,
             roomid=roomid,
             customer_wx_user_id=f"customer-{question_msgid}",
             question_msgid=question_msgid,
@@ -330,3 +333,50 @@ async def test_list_success_date_slots_excludes_month(db_session: AsyncSession) 
     pairs = await ChatAnalysisReportRepository(db_session).list_success_date_slots()
     assert (date(2026, 8, 31), "month") not in pairs
     assert (date(2026, 8, 30), "day") in pairs
+
+
+# ─ 区间超时清单（月报口径：仅 day 槽）────────────────────────────
+
+
+async def test_list_timeout_conversations_range_day_slot_and_pagination(db_session: AsyncSession) -> None:
+    """
+    区间清单：仅命中指定槽集合（day）的超时/未回复事件，跨日聚合，分页与总数口径一致。
+    """
+    d1, d2 = date(2026, 8, 1), date(2026, 8, 2)
+    await _add_event(db_session, d1, "q-timeout-1", reply_msgid="r1", reply_duration_seconds=960, is_timeout=True)
+    await _add_event(db_session, d1, "q-unanswered-1")  # 未回复
+    await _add_event(db_session, d1, "q-normal-1", reply_msgid="r2", reply_duration_seconds=30, is_timeout=False)
+    await _add_event(db_session, d2, "q-timeout-2", reply_msgid="r3", reply_duration_seconds=1200, is_timeout=True)
+    # evening 槽超时事件：不纳入 day 清单
+    await _add_event(
+        db_session,
+        d1,
+        "q-evening-timeout",
+        reply_msgid="r4",
+        reply_duration_seconds=999,
+        is_timeout=True,
+        time_slot="evening",
+    )
+    await db_session.flush()
+
+    repo = ChatAnalysisReportRepository(db_session)
+    events, total = await repo.list_timeout_conversations_range(d1, d2, ("day",), 1, 2)
+
+    assert total == 3
+    assert [e.question_msgid for e in events] == ["q-timeout-2", "q-timeout-1"]  # 等待时长降序
+    page2, total2 = await repo.list_timeout_conversations_range(d1, d2, ("day",), 2, 2)
+    assert total2 == 3
+    assert [e.question_msgid for e in page2] == ["q-unanswered-1"]  # 未回复排最后
+
+
+async def test_list_all_timeout_conversations_range_full_and_unanswered_last(db_session: AsyncSession) -> None:
+    """全量区间清单：跨日全部命中，未回复（无时长）排在已回复之后。"""
+    d1, d3 = date(2026, 8, 1), date(2026, 8, 3)
+    await _add_event(db_session, d1, "q-short", reply_msgid="r1", reply_duration_seconds=60, is_timeout=True)
+    await _add_event(db_session, d3, "q-long", reply_msgid="r2", reply_duration_seconds=1800, is_timeout=True)
+    await _add_event(db_session, d2_ := date(2026, 8, 2), "q-none")  # noqa: F841 - 未回复
+    await db_session.flush()
+
+    events = await ChatAnalysisReportRepository(db_session).list_all_timeout_conversations_range(d1, d3, ("day",))
+
+    assert [e.question_msgid for e in events] == ["q-long", "q-short", "q-none"]

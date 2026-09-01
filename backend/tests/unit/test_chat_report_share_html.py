@@ -469,3 +469,19 @@ class TestGroupReplySectionDepartmentGrouping:
         assert '<div class="dept-title">' not in doc
         assert "未分配部门" not in doc
         assert "王五" in doc and "wx_777" in doc
+
+
+class TestTimeoutScopeNote:
+    """超时清单区块口径说明：月报带 scope_note 渲染说明行，日报不带不受影响。"""
+
+    def test_scope_note_rendered_as_hint(self):
+        context = _full_context()
+        context["slot_label"] = "月报（整月）"
+        context["modules"]["timeout"]["scope_note"] = "仅统计白天(09:00-18:30)时段"
+        doc = render_share_html(context)
+        assert "仅统计白天(09:00-18:30)时段" in doc
+        assert 'class="hint"' in doc
+
+    def test_daily_context_without_scope_note_unchanged(self):
+        doc = render_share_html(_full_context())
+        assert "仅统计白天" not in doc

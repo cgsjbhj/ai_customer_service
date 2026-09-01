@@ -80,6 +80,7 @@ def _make_service(redis, report=None, file_record_id=123, access_url=None):
     service.report_repo = SimpleNamespace(
         get_by_date_and_slot=AsyncMock(return_value=report),
         list_all_timeout_conversations=AsyncMock(return_value=[_TIMEOUT_EVENT]),
+        list_all_timeout_conversations_range=AsyncMock(return_value=[_TIMEOUT_EVENT]),
         get_group_reply_stats=AsyncMock(
             return_value=[
                 {
@@ -147,6 +148,61 @@ class TestBuildContext:
         with patches[0], patches[1], patches[2]:
             context = await service._build_share_context(report)
         assert context["modules"]["staff"] is None
+
+
+class TestBuildMonthContext:
+    """月报（month 槽）分享上下文：月区间 + day 槽清单、口径说明、空清单省略。"""
+
+    @staticmethod
+    def _month_report() -> SimpleNamespace:
+        """构造已成功月报 fake ORM（report_date=月末，time_slot=month）。"""
+        report = _succeeded_report()
+        report.report_date = date(2026, 8, 31)
+        report.time_slot = "month"
+        # KPI 有超时信号也不影响 month 分支（清单以区间查询结果为准）
+        report.overview_json = {"timeout_count": 3, "unanswered_count": 0, "total_turns": 50}
+        return report
+
+    async def test_month_context_uses_range_day_query_with_scope_note(self):
+        report = self._month_report()
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(report)
+
+        service.report_repo.list_all_timeout_conversations.assert_not_awaited()  # 不再按 month 槽单日查询
+        service.report_repo.list_all_timeout_conversations_range.assert_awaited_once_with(
+            date(2026, 8, 1), date(2026, 8, 31), ("day",)
+        )
+        timeout = context["modules"]["timeout"]
+        assert timeout["total"] == 1
+        assert timeout["items"][0]["room_name"] == "观麦1群"
+        assert timeout["scope_note"] == "仅统计白天(09:00-18:30)时段"
+
+    async def test_month_context_empty_range_omits_timeout_module(self):
+        report = self._month_report()
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+        service.report_repo.list_all_timeout_conversations_range = AsyncMock(return_value=[])
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(report)
+        assert context["modules"]["timeout"] is None
+
+    async def test_daily_report_context_has_no_scope_note(self):
+        """日报（day 槽）清单模块不带口径说明，行为不变。"""
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=_succeeded_report())
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(_succeeded_report())
+        timeout = context["modules"]["timeout"]
+        assert timeout is not None
+        assert "scope_note" not in timeout
+        service.report_repo.list_all_timeout_conversations_range.assert_not_awaited()
+
+
+def test_render_version_bumped_for_month_timeout_scope():
+    """渲染版本随月报清单口径变更升版（旧月报分享链接自动失效重渲染）。"""
+    assert _RENDER_VERSION == 4
 
 
 class TestCreateOrReuse:

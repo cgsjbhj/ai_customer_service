@@ -209,6 +209,21 @@ class TimeoutConversationExportResponse(CSTBaseModel):
     content_base64: str
 
 
+# ── 月报超时会话清单（仅白天 09:00-18:30 时段）──────────────────
+class MonthlyTimeoutConversationsRequest(CSTBaseModel):
+    """月报超时会话清单请求（report_month=YYYY-MM；口径同日报，仅 day 槽）。"""
+
+    report_month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="报告月份 YYYY-MM")
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
+
+
+class MonthlyTimeoutExportRequest(CSTBaseModel):
+    """月报超时会话 Excel 导出请求。"""
+
+    report_month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="报告月份 YYYY-MM")
+
+
 # ── 模块状态信号 ──────────────────────────────────────
 class ModuleStatusResponse(CSTBaseModel):
     """各报告模块是否有非空数据（供前端按需加载）。"""

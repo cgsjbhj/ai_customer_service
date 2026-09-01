@@ -13,10 +13,11 @@ import json
 import random
 from dataclasses import dataclass
 from time import monotonic
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, get_args, get_origin
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pydantic import BaseModel
 
 from app.agents.chat_analysis_report.prompts import SYSTEM_PROMPT
 from app.core.llm_client import get_llm_client
@@ -26,6 +27,8 @@ from utils.logger_setup import logger
 MAX_TRANSCRIPT_CHARS = 12000
 # LLM 并发上限：多协程并行发送请求；DeepSeek 限流（429）由重试退避吸收
 LLM_CONCURRENCY = 200
+# 二分重试最小块字符数：低于该值或单行文本不可再切分，放弃二分直接丢弃
+BISECT_MIN_CHUNK_CHARS = 400
 # LLM 瞬态错误重试次数（不含首次调用）
 LLM_MAX_RETRIES = 2
 # 每次重试递增壁钟超时（秒）：首次 600s → 重试 1: 900s → 重试 2: 1200s（基准 60/90/120 的 10 倍）
@@ -85,12 +88,20 @@ _NON_RETRYABLE_OUTPUT_ERRORS: Tuple[type, ...] = _build_non_retryable_output_err
 
 @dataclass
 class UsageTracker:
-    """LLM token 用量累计器（来自 LLM 响应 usage_metadata 的真实计费值，非估算）。"""
+    """
+    LLM token 用量累计器（来自 LLM 响应 usage_metadata 的真实计费值，非估算）。
+
+    wasted_* 字段统计"输出不可用被废弃"的调用（如 json_mode 解析失败后整块重调）：
+    该部分 token 已实际计费，单独呈现保证日志折算费用与账单一致。
+    """
 
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    wasted_calls: int = 0
+    wasted_input_tokens: int = 0
+    wasted_output_tokens: int = 0
 
     def record(self, usage: Dict[str, int]) -> None:
         """
@@ -106,6 +117,19 @@ class UsageTracker:
         self.output_tokens += usage.get("output_tokens", 0) or 0
         self.total_tokens += usage.get("total_tokens", 0) or 0
 
+    def record_wasted(self, usage: Dict[str, int]) -> None:
+        """
+        记录一次输出不可用（已计费但结果被废弃）调用的用量。
+
+        :param usage: 用量字典（input_tokens/output_tokens/total_tokens，缺失按 0）
+        :type usage: Dict[str, int]
+        :return: None
+        :rtype: None
+        """
+        self.wasted_calls += 1
+        self.wasted_input_tokens += usage.get("input_tokens", 0) or 0
+        self.wasted_output_tokens += usage.get("output_tokens", 0) or 0
+
     def merge(self, other: "UsageTracker") -> None:
         """
         合并另一个累计器（map_invoke 聚合维度用量后并入调用方 tracker）。
@@ -119,6 +143,9 @@ class UsageTracker:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.total_tokens += other.total_tokens
+        self.wasted_calls += other.wasted_calls
+        self.wasted_input_tokens += other.wasted_input_tokens
+        self.wasted_output_tokens += other.wasted_output_tokens
 
 
 def _extract_usage(raw: Any) -> Dict[str, int]:
@@ -166,6 +193,110 @@ def _record_usage(usage: Dict[str, int], label: str, usage_tracker: Optional[Usa
     )
     if usage_tracker is not None:
         usage_tracker.record(usage)
+
+
+def _record_wasted_usage(usage: Dict[str, int], label: str, usage_tracker: Optional[UsageTracker]) -> None:
+    """
+    记录一次"输出不可用被废弃"调用的用量（token 已实际计费，结果未产出可用数据）。
+
+    :param usage: 用量字典
+    :type usage: Dict[str, int]
+    :param label: 用量标签（维度/模型名）
+    :type label: str
+    :param usage_tracker: 调用方累计器，None 时仅打日志
+    :type usage_tracker: Optional[UsageTracker]
+    :return: None
+    :rtype: None
+    """
+    logger.info(
+        "LLM 废弃用量 label={} input_tokens={} output_tokens={} total_tokens={}",
+        label,
+        usage.get("input_tokens", 0),
+        usage.get("output_tokens", 0),
+        usage.get("total_tokens", 0),
+    )
+    if usage_tracker is not None:
+        usage_tracker.record_wasted(usage)
+
+
+def _message_content(raw: Any) -> str:
+    """
+    提取 AIMessage 的文本内容（与 _plain_ainvoke_with_correction 的提取口径一致）。
+
+    :param raw: AIMessage（或含 content 属性的对象）
+    :type raw: Any
+    :return: 文本内容；content 非字符串时序列化为 JSON
+    :rtype: str
+    """
+    content = getattr(raw, "content", "")
+    return content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+
+
+def _validate_item_value(item_type: Any, element: Any) -> Any:
+    """
+    按目标类型校验单个列表元素（BaseModel 子类用 model_validate，其余透传由整体验证兜底）。
+
+    :param item_type: 字段声明的元素类型
+    :type item_type: Any
+    :param element: 待校验元素
+    :type element: Any
+    :return: 校验后的元素（非法时抛异常，由调用方捕获计数）
+    :rtype: Any
+    """
+    if isinstance(element, dict) and isinstance(item_type, type) and issubclass(item_type, BaseModel):
+        return item_type.model_validate(element)
+    return element
+
+
+def _lenient_parse_payload(content: str, payload_model: type) -> Optional[Any]:
+    """
+    逐项容错解析：JSON 本身可解析但整块 Pydantic 校验失败时，对顶层列表字段逐条校验，
+    剔除坏条目（如模型漏写 intent 字段、msgid 抄写错位）后重建 payload_model，
+    避免因单条目错误触发整块重新调用。
+
+    :param content: LLM 原始返回内容（含围栏时自动剥离）
+    :type content: str
+    :param payload_model: 期望的 Pydantic 模型
+    :type payload_model: type
+    :return: 重建的 payload_model 实例；JSON 不可解析/非对象/标量字段非法时 None
+    :rtype: Optional[Any]
+    """
+    try:
+        data = json.loads(strip_code_fence(content))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    fields: Dict[str, Any] = {}
+    for name, field_info in payload_model.model_fields.items():
+        if name not in data:
+            continue
+        value = data[name]
+        annotation = field_info.annotation
+        if isinstance(value, list) and get_origin(annotation) is list:
+            item_type = get_args(annotation)[0] if get_args(annotation) else Any
+            good_items: List[Any] = []
+            dropped = 0
+            for element in value:
+                try:
+                    good_items.append(_validate_item_value(item_type, element))
+                except Exception:
+                    dropped += 1
+            if dropped:
+                logger.warning(
+                    "逐项容错解析剔除坏条目 payload_model={} field={} dropped={} kept={}",
+                    payload_model.__name__,
+                    name,
+                    dropped,
+                    len(good_items),
+                )
+            fields[name] = good_items
+        else:
+            fields[name] = value
+    try:
+        return payload_model.model_validate(fields)
+    except Exception:
+        return None
 
 
 def strip_code_fence(content: str) -> str:
@@ -343,6 +474,16 @@ async def invoke_json(
             # include_raw 返回 {"raw": AIMessage, "parsed": ..., "parsing_error": ...}
             parsing_error = container.get("parsing_error")
             if parsing_error is not None:
+                raw = container.get("raw")
+                usage = _extract_usage(raw)
+                # 逐项容错：JSON 可解析但个别条目非法时剔除坏条目救回整块，避免整块重调
+                salvaged = _lenient_parse_payload(_message_content(raw), payload_model)
+                if salvaged is not None:
+                    _record_usage(usage, label, usage_tracker)
+                    logger.info("json_mode 解析失败但逐项容错救回整块 payload_model={}", payload_model.__name__)
+                    return salvaged
+                # 废弃用量入账（该次调用 token 已计费）后按解析失败语义抛出，触发下方 plain ainvoke 降级
+                _record_wasted_usage(usage, label, usage_tracker)
                 # 解析失败按原语义抛出（触发下方 plain ainvoke 降级），而非静默返回空结果
                 raise parsing_error
             parsed = container.get("parsed")
@@ -408,6 +549,11 @@ async def _plain_ainvoke_with_correction(
     try:
         return payload_model.model_validate_json(strip_code_fence(content))
     except Exception as first_exc:
+        # 逐项容错：整块校验失败先尝试剔除坏条目救回，避免进入纠错重试（额外一次调用）
+        salvaged = _lenient_parse_payload(content, payload_model)
+        if salvaged is not None:
+            logger.info("plain ainvoke 逐项容错救回整块 payload_model={}", payload_model.__name__)
+            return salvaged
         logger.opt(exception=True).warning(
             "plain ainvoke 兜底解析失败 payload_model={} content_head={!r}，触发纠错重试",
             payload_model.__name__,
@@ -415,10 +561,10 @@ async def _plain_ainvoke_with_correction(
         )
         try:
             response2 = await _corrective_reinvoke(llm, messages, payload_model, first_exc)
-        except Exception:
+        except Exception as exc:
             # 纠错调用本身失败（瞬态重试耗尽/网络等）→ 抛首次校验异常，保留可定位信息
             logger.opt(exception=True).warning("纠错重试调用本身失败 payload_model={}", payload_model.__name__)
-            raise first_exc
+            raise first_exc from exc
         _record_usage(_extract_usage(response2), label, usage_tracker)
         content2 = (
             response2.content
@@ -477,6 +623,33 @@ async def _corrective_reinvoke(
     return await invoke_with_retry(lambda: llm.ainvoke(new_messages))
 
 
+def _bisect_text_chunk(text: str) -> Tuple[Optional[str], Optional[str]]:
+    """
+    在最接近中点的换行边界把文本对半切成两段（二分重试用）。
+
+    :param text: 待切分文本
+    :type text: str
+    :return: (左半段, 右半段)；单行、过短或找不到可行边界时 (None, None) 表示不可再分
+    :rtype: Tuple[Optional[str], Optional[str]]
+    """
+    if "\n" not in text or len(text) < BISECT_MIN_CHUNK_CHARS:
+        return None, None
+    mid = len(text) // 2
+    left_idx = text.rfind("\n", 0, mid)
+    right_idx = text.find("\n", mid)
+    if left_idx <= 0 and right_idx == -1:
+        return None, None
+    if left_idx <= 0:
+        split_at = right_idx
+    elif right_idx == -1:
+        split_at = left_idx
+    else:
+        split_at = left_idx if (mid - left_idx) <= (right_idx - mid) else right_idx
+    if split_at <= 0 or split_at >= len(text) - 1:
+        return None, None
+    return text[:split_at], text[split_at + 1 :]
+
+
 async def map_invoke(
     prompt: str,
     model: type,
@@ -488,8 +661,10 @@ async def map_invoke(
 ) -> List[Any]:
     """
     map_reduce 文档链的 map 阶段：对每个文本块并发调用 invoke_json（with_structured_output）。
-    单块失败记录日志后丢弃，不影响其他块；asyncio.gather 保证任一异常不阻断其他块。
-    完成后输出该维度的 token 用量聚合日志，并并入调用方累计器。
+
+    失败块零容忍：单块经完整降级链路仍失败时，在换行边界对半切分递归重试
+    （最小粒度仍失败才丢弃并告警）；asyncio.gather 保证任一异常不阻断其他块。
+    完成后输出该维度的 token 用量聚合日志（含废弃用量），并并入调用方累计器。
 
     :param prompt: 业务 prompt（与 SYSTEM_PROMPT 拼接）
     :type prompt: str
@@ -505,58 +680,115 @@ async def map_invoke(
     :type time_slot: Optional[str]
     :param usage_tracker: 报告级用量累计器，维度聚合后并入
     :type usage_tracker: Optional[UsageTracker]
-    :return: 成功的 payload_model 实例列表（顺序与输入一致）
+    :return: 成功的 payload_model 实例列表（顺序与输入块一致；二分块产出按原顺序展开）
     :rtype: List[Any]
     """
     semaphore = asyncio.Semaphore(LLM_CONCURRENCY)
     dim_tracker = UsageTracker()
 
-    async def call_one(idx: int, chunk_text: str) -> Tuple[int, Optional[Any]]:
-        started_at = monotonic()
-        async with semaphore:
+    async def invoke_chunk(chunk_text: str) -> Any:
+        """单块调用（信号量约束在调用方）。"""
+        return await invoke_json(
+            SYSTEM_PROMPT,
+            f"{prompt}\n\n{chunk_text}",
+            model,
+            usage_label=dimension_label,
+            usage_tracker=dim_tracker,
+        )
+
+    async def bisect_retry(chunk_text: str) -> List[Any]:
+        """块级失败后的二分重试：对半切分递归重试，最小粒度放弃返回空。"""
+        left, right = _bisect_text_chunk(chunk_text)
+        if left is None or right is None:
+            return []
+        logger.info(
+            "LLM 分块二分重试 date={} slot={} dimension={} parent_chars={} left_chars={} right_chars={}",
+            report_date,
+            time_slot,
+            dimension_label,
+            len(chunk_text),
+            len(left),
+            len(right),
+        )
+        results: List[Any] = []
+        for sub_text in (left, right):
             try:
-                r = await invoke_json(
-                    SYSTEM_PROMPT,
-                    f"{prompt}\n\n{chunk_text}",
-                    model,
-                    usage_label=dimension_label,
-                    usage_tracker=dim_tracker,
-                )
+                async with semaphore:
+                    r = await invoke_chunk(sub_text)
+                results.append(r)
+            except Exception:
+                # 递归在信号量外展开，避免嵌套占用并发额度
+                results.extend(await bisect_retry(sub_text))
+        return results
+
+    async def call_one(idx: int, chunk_text: str) -> Tuple[int, List[Any]]:
+        started_at = monotonic()
+        try:
+            async with semaphore:
+                r = await invoke_chunk(chunk_text)
+            logger.info(
+                "LLM 分块完成 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f}",
+                report_date,
+                time_slot,
+                dimension_label,
+                idx + 1,
+                len(chunks_text),
+                len(chunk_text),
+                monotonic() - started_at,
+            )
+            return idx, [r]
+        except Exception as exc:
+            logger.opt(exception=True).warning(
+                "LLM 分块失败 date={} slot={} dimension={} chunk={}/{} input_chars={} "
+                "elapsed_seconds={:.3f} error_type={} error={}",
+                report_date,
+                time_slot,
+                dimension_label,
+                idx + 1,
+                len(chunks_text),
+                len(chunk_text),
+                monotonic() - started_at,
+                type(exc).__name__,
+                str(exc),
+            )
+            salvaged = await bisect_retry(chunk_text)
+            if salvaged:
                 logger.info(
-                    "LLM 分块完成 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f}",
+                    "LLM 分块二分重试救回 date={} slot={} dimension={} chunk={}/{} salvaged={}",
                     report_date,
                     time_slot,
                     dimension_label,
                     idx + 1,
                     len(chunks_text),
-                    len(chunk_text),
-                    monotonic() - started_at,
+                    len(salvaged),
                 )
-                return idx, r
-            except Exception as exc:
-                logger.opt(exception=True).warning(
-                    "LLM 分块失败 date={} slot={} dimension={} chunk={}/{} input_chars={} elapsed_seconds={:.3f} error_type={} error={}",
-                    report_date,
-                    time_slot,
-                    dimension_label,
-                    idx + 1,
-                    len(chunks_text),
-                    len(chunk_text),
-                    monotonic() - started_at,
-                    type(exc).__name__,
-                    str(exc),
-                )
-                return idx, None
+                return idx, salvaged
+            logger.warning(
+                "LLM 分块二分重试仍失败，丢弃 date={} slot={} dimension={} chunk={}/{} input_chars={}",
+                report_date,
+                time_slot,
+                dimension_label,
+                idx + 1,
+                len(chunks_text),
+                len(chunk_text),
+            )
+            return idx, []
 
     pairs = await asyncio.gather(*(call_one(i, c) for i, c in enumerate(chunks_text)))
     logger.info(
-        "LLM 用量聚合 dimension={} calls={} input_tokens={} output_tokens={} total_tokens={}",
+        "LLM 用量聚合 dimension={} calls={} input_tokens={} output_tokens={} total_tokens={} "
+        "wasted_calls={} wasted_output_tokens={}",
         dimension_label,
         dim_tracker.calls,
         dim_tracker.input_tokens,
         dim_tracker.output_tokens,
         dim_tracker.total_tokens,
+        dim_tracker.wasted_calls,
+        dim_tracker.wasted_output_tokens,
     )
     if usage_tracker is not None:
         usage_tracker.merge(dim_tracker)
-    return [r for _, r in pairs if r is not None]
+    ordered: List[Any] = []
+    for _, chunk_results in sorted(pairs, key=lambda pair: pair[0]):
+        ordered.extend(chunk_results)
+    return ordered

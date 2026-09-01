@@ -8,7 +8,7 @@
 
 import os
 from functools import lru_cache
-from typing import Any, Dict, List, Literal
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -104,6 +104,40 @@ class Settings(BaseSettings):
     # 跳过意图分类与三维 LLM 分析（配对/KPI/行为数据照常生成），不改代码即可启停大模型调用
     # 默认关闭：定时任务报告当前仅需时效统计，避免无谓的大模型消耗；需要分析维度时置 True
     CHAT_ANALYSIS_LLM_ENABLED: bool = False
+    # 意图分类确定性预过滤：短文本命中收尾词表直接归 acknowledgment（不送 LLM）；空内容/图片占位归 noise
+    CHAT_ANALYSIS_INTENT_PREFILTER_ENABLED: bool = True
+    CHAT_ANALYSIS_INTENT_ACK_WORDS: List[str] = [
+        "好的",
+        "好嘞",
+        "好滴",
+        "好哟",
+        "嗯",
+        "嗯嗯",
+        "哦",
+        "哦哦",
+        "ok",
+        "OK",
+        "Okay",
+        "收到",
+        "明白",
+        "明白了",
+        "了解",
+        "知道了",
+        "懂了",
+        "谢谢",
+        "多谢",
+        "感谢",
+        "辛苦了",
+        "谢谢啦",
+        "感谢啦",
+        "麻烦你了",
+        "👍",
+        "👌",
+    ]
+    # LLM 分析限定为消息最多的前 N 个群（None=全量；仅影响 LLM 维度，配对/KPI 不受影响）
+    CHAT_ANALYSIS_MAX_LLM_ROOMS: Optional[int] = None
+    # 客户视角/问题视角两批合并为单批调用（省一份 transcript 输入；单次输出变长，默认关闭）
+    CHAT_ANALYSIS_MERGE_BATCHES: bool = False
 
     # ---- CORS ----
     CORS_ORIGINS: List[str] = ["http://localhost:5173"]

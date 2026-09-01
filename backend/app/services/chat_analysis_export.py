@@ -116,3 +116,29 @@ async def export_timeout_conversations(
     filename = f"timeout_conversations_{report_date_str}_{time_slot}.xlsx"
     content_base64 = base64.b64encode(xlsx_bytes).decode("ascii")
     return filename, content_base64
+
+
+async def export_monthly_timeout_conversations(db: AsyncSession, report_month: str) -> Tuple[str, str]:
+    """
+    导出某月超时（is_timeout）或未回复会话为 xlsx（月报栏目口径：仅白天 09:00-18:30 时段）。
+
+    列与格式化复用日报 ``build_timeout_xlsx``（提问时间含 MM-DD 可区分日期）。
+
+    :param db: 数据库会话
+    :param report_month: 报告月份 ``YYYY-MM``
+    :return: (文件名, xlsx 字节 base64)
+    :rtype: Tuple[str, str]
+    """
+    from calendar import monthrange
+    from datetime import date as date_cls
+
+    year_str, month_str = report_month.split("-")
+    month_start = date_cls(int(year_str), int(month_str), 1)
+    month_end = date_cls(month_start.year, month_start.month, monthrange(month_start.year, month_start.month)[1])
+    events = await ChatAnalysisReportRepository(db).list_all_timeout_conversations_range(
+        month_start, month_end, ("day",)
+    )
+    xlsx_bytes = build_timeout_xlsx(events)
+    filename = f"timeout_conversations_{report_month}_day.xlsx"
+    content_base64 = base64.b64encode(xlsx_bytes).decode("ascii")
+    return filename, content_base64

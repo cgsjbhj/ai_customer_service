@@ -35,6 +35,7 @@ function jumpToChatRecord(roomid: string | null | undefined): void {
   window.open(href, '_blank')
 }
 import {
+  exportMonthlyTimeoutConversations,
   exportTimeoutConversations,
   getBehavior,
   getCustomerVolume,
@@ -42,6 +43,7 @@ import {
   getGroupReplyStats,
   getModuleStatus,
   getMonthlyReportDates,
+  getMonthlyTimeoutConversations,
   getOverview,
   getProductIssues,
   getServiceQuality,
@@ -119,14 +121,14 @@ const loaded = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior:
 const loading = reactive<Record<ModuleKey, boolean>>({ overview: false, behavior: false, staff: false, groupReply: false, volume: false, demand: false, service: false, product: false, timeout: false })
 const expandedNames = ref<string[]>(['overview'])
 
-// ── 栏目编号：日报九栏（一~九）；月报仅纯统计五栏重排（一~五） ──
+// ── 栏目编号：日报九栏（一~九）；月报六栏重排（一~六，含超时会话清单，仅统计白天时段） ──
 const DAILY_SECTION_NOS = ['一', '二', '三', '四', '五', '六', '七', '八', '九']
-const MONTHLY_SECTION_NOS = ['一', '二', '三', '四', '五']
+const MONTHLY_SECTION_NOS = ['一', '二', '三', '四', '五', '六']
 const DAILY_SECTION_INDEX: Partial<Record<ModuleKey, number>> = {
   overview: 0, staff: 1, groupReply: 2, timeout: 3, behavior: 4, demand: 5, service: 6, product: 7, volume: 8,
 }
 const MONTHLY_SECTION_INDEX: Partial<Record<ModuleKey, number>> = {
-  overview: 0, staff: 1, groupReply: 2, behavior: 3, volume: 4,
+  overview: 0, staff: 1, groupReply: 2, timeout: 3, behavior: 4, volume: 5,
 }
 function sectionNo(key: ModuleKey): string {
   const idx = (isMonthly.value ? MONTHLY_SECTION_INDEX : DAILY_SECTION_INDEX)[key] ?? 0
@@ -425,10 +427,16 @@ async function loadTimeout(): Promise<void> {
   if (!selectedDate.value) return
   loading.timeout = true
   try {
-    const res = await getTimeoutConversations({
-      report_date: selectedDate.value, time_slot: selectedSlot.value,
-      page: timeoutPagination.page, page_size: timeoutPagination.pageSize,
-    })
+    // 月报模式走月度端点（月区间 + 仅白天时段）；selectedDate=月末日期，取前 7 位为月份
+    const res = isMonthly.value
+      ? await getMonthlyTimeoutConversations({
+          report_month: selectedDate.value.slice(0, 7),
+          page: timeoutPagination.page, page_size: timeoutPagination.pageSize,
+        })
+      : await getTimeoutConversations({
+          report_date: selectedDate.value, time_slot: selectedSlot.value,
+          page: timeoutPagination.page, page_size: timeoutPagination.pageSize,
+        })
     timeoutItems.value = res.items
     timeoutPagination.itemCount = res.total
   } catch { timeoutItems.value = []; timeoutPagination.itemCount = 0 }
@@ -569,7 +577,9 @@ async function onExportTimeout(): Promise<void> {
   if (!selectedDate.value) return
   exportingTimeout.value = true
   try {
-    const res = await exportTimeoutConversations({ report_date: selectedDate.value, time_slot: selectedSlot.value })
+    const res = isMonthly.value
+      ? await exportMonthlyTimeoutConversations({ report_month: selectedDate.value.slice(0, 7) })
+      : await exportTimeoutConversations({ report_date: selectedDate.value, time_slot: selectedSlot.value })
     const bin = atob(res.content_base64)
     const bytes = new Uint8Array(bin.length)
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
@@ -759,13 +769,13 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 四、超时会话清单（按超时阈值）—— 月报无事件流水，不渲染 -->
-        <n-collapse-item v-if="!isMonthly" name="timeout">
-          <template #header>四、超时会话清单（按超时阈值）</template>
+        <!-- 四、超时会话清单（按超时阈值）—— 月报模式仅统计白天(09:00-18:30)时段 -->
+        <n-collapse-item name="timeout" :title="`${sectionNo('timeout')}、超时会话清单（按超时阈值）`">
           <template #header-extra>
             <n-button type="primary" ghost size="small" :loading="exportingTimeout" :disabled="!timeoutPagination.itemCount" @click.stop="onExportTimeout">导出 Excel</n-button>
           </template>
           <n-spin :show="loading.timeout">
+            <div v-if="isMonthly" class="mb-2 text-xs text-gray-400">仅统计白天(09:00-18:30)时段</div>
             <n-empty v-if="!timeoutItems.length && !timeoutPagination.itemCount" description="暂无超时会话" />
             <n-data-table
               v-else

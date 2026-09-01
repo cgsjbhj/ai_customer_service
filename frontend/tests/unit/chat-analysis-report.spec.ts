@@ -102,3 +102,33 @@ describe('chat analysis report API', () => {
     })
   })
 })
+
+describe('monthly timeout conversations API', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('requests monthly timeout conversations with report_month + pagination', async () => {
+    const response = { items: [], page: 1, page_size: 20, total: 3 }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { getMonthlyTimeoutConversations } = await import('@/api/modules/chat-analysis-report')
+    await expect(getMonthlyTimeoutConversations({ report_month: '2026-08', page: 1, page_size: 20 })).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/monthly-timeout-conversations', {
+      report_month: '2026-08',
+      page: 1,
+      page_size: 20,
+    })
+  })
+
+  it('requests monthly timeout conversations export', async () => {
+    const response = { filename: 'timeout_conversations_2026-08_day.xlsx', content_base64: 'aGk=' }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { exportMonthlyTimeoutConversations } = await import('@/api/modules/chat-analysis-report')
+    await expect(exportMonthlyTimeoutConversations({ report_month: '2026-08' })).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/monthly-timeout-conversations/export', {
+      report_month: '2026-08',
+    })
+  })
+})

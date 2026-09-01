@@ -29,3 +29,9 @@
 
 - [x] 5.1 相关单测/集成文件全过（仓储 8 + 服务/导出 51 + 分享服务 21 + 分享页 16 + 月报单测 = unit 109 通过；API 集成 16 通过），ruff format/check 已跑
 - [ ] 5.2 手工核对：月报分享页清单与导出 Excel 条数一致，且均为 day 槽超时/未回复记录
+
+## 6. 前端接入（后端合入后追加，2026-09-01）
+
+- [x] 6.1 `api/modules/chat-analysis-report.ts` 新增 `getMonthlyTimeoutConversations` / `exportMonthlyTimeoutConversations`（report_month 口径）
+- [x] 6.2 `ChatAnalysisView.vue`：月报栏目映射加入 `timeout`（第四栏，月报共六栏，行为/咨询量顺延为五/六）；清单加载与 Excel 导出按模式分流（月报 → 月度端点）；区块内标注「仅统计白天(09:00-18:30)时段」；移除月报不渲染清单的 `v-if` 与过时注释
+- [x] 6.3 vitest：API 模块 2 用例（月度清单/导出请求路径与参数）；视图月报模式断言更新（六栏含超时清单+口径标注、LLM 栏目仍不出现）+ 新增「月报展开清单走月度端点」用例；前端全量 105 通过、type-check/eslint 干净

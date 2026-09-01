@@ -37,6 +37,8 @@ vi.mock('@/api/modules/chat-analysis-report', () => ({
   getSegmentation: vi.fn().mockResolvedValue(null),
   getTimeoutConversations: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   exportTimeoutConversations: vi.fn().mockResolvedValue({ filename: 'x.xlsx', content_base64: '' }),
+  getMonthlyTimeoutConversations: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  exportMonthlyTimeoutConversations: vi.fn().mockResolvedValue({ filename: 'x.xlsx', content_base64: '' }),
   getGroupReplyStats: vi.fn().mockResolvedValue({ items: [] }),
   pushReportShare: vi.fn().mockResolvedValue({ share_url: 'https://cos.example.com/report.html', reused: false }),
 }))
@@ -353,7 +355,7 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     wrapper.unmount()
   })
 
-  it('switching to monthly tab queries slot=month and renders only stat sections', async () => {
+  it('switching to monthly tab queries slot=month and renders stat + timeout sections', async () => {
     vi.mocked(api.getMonthlyReportDates).mockResolvedValue([
       { report_month: '2026-08', report_date: '2026-08-31' },
     ])
@@ -373,17 +375,47 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(api.getModuleStatus).toHaveBeenCalledWith('2026-08-31', 'month')
     expect(api.getOverview).toHaveBeenCalledWith('2026-08-31', 'month')
 
-    // 月报仅渲染纯统计栏目：LLM 栏目与超时会话清单不出现
+    // 月报渲染纯统计栏目 + 超时会话清单（仅白天时段，第四栏）；LLM 栏目不出现
     const text = wrapper.text()
     expect(text).toContain('一、一览图 KPI')
     expect(text).toContain('二、员工时效分布（独占 / 共享双轨）')
     expect(text).toContain('三、员工群回复统计（全群口径）')
-    expect(text).toContain('四、行为数据')
-    expect(text).toContain('五、客户咨询量 TOP')
-    expect(text).not.toContain('超时会话清单')
+    expect(text).toContain('四、超时会话清单（按超时阈值）')
+    expect(text).toContain('仅统计白天(09:00-18:30)时段')
+    expect(text).toContain('五、行为数据')
+    expect(text).toContain('六、客户咨询量 TOP')
     expect(text).not.toContain('诉求内容分析')
     expect(text).not.toContain('服务效果分析')
     expect(text).not.toContain('产品 / 活动问题')
+    wrapper.unmount()
+  })
+
+  it('expanding timeout in monthly tab calls monthly endpoint with report_month', async () => {
+    vi.mocked(api.getMonthlyReportDates).mockResolvedValue([
+      { report_month: '2026-08', report_date: '2026-08-31' },
+    ])
+    vi.mocked(api.getMonthlyTimeoutConversations).mockResolvedValue({
+      items: [
+        {
+          id: 1, report_date: '2026-08-01', roomid: 'r1', room_name: '观麦1群', customer_wx_user_id: 'c1',
+          question_msgid: 'q1', question_msgtime: 1754000000000, question_content: '怎么下单',
+          reply_duration_seconds: 960, responder_type: 2, staff_name: '李四', is_timeout: true,
+        },
+      ],
+      page: 1, page_size: 10, total: 1,
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('button.radio-btn')[1].trigger('click')
+    await flushPromises()
+
+    // 展开超时会话清单 → 走月度端点（report_month=2026-08），不走日报单日端点
+    updateExpandedNames?.(['overview', 'timeout'])
+    await flushPromises()
+    expect(api.getMonthlyTimeoutConversations).toHaveBeenCalledWith({ report_month: '2026-08', page: 1, page_size: 10 })
+    expect(api.getTimeoutConversations).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('观麦1群')
     wrapper.unmount()
   })
 

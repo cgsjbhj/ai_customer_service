@@ -27,5 +27,5 @@
 
 - 后端：`app/repositories/chat_analysis_report.py`（区间清单查询）、`app/services/chat_analysis_export.py`（月度导出）、`app/api/endpoints/chat_analysis_report.py`（2 个新端点）、`app/schemas/chat_analysis_report.py`（月度请求 schema）、`app/services/chat_report_share_service.py`（month 槽上下文分支 + 渲染版本）
 - 口径说明：月报 KPI（overview）的超时数统计 day+evening 两槽，清单仅 day 槽，两者条数 intentionally 不一致（需求如此）；清单内「提问时间」列含 MM-DD 可区分日期
-- **前端不在本变更范围**（代码隔离红线）：月报页栏目 UI 与导出按钮走后续前端变更；分享页（后端渲染）即刻可见
-- 测试：仓储区间查询单测、导出服务单测、端点集成测试、分享页 month 槽渲染测试
+- 前端（后端合入后追加接入）：月报 Tab 栏目映射加入 timeout（第四栏，月报共六栏）、清单加载/导出按模式分流到月度端点、区块内标注「仅统计白天(09:00-18:30)时段」；`ChatAnalysisView.vue` + `api/modules/chat-analysis-report.ts` + vitest 用例
+- 测试：仓储区间查询单测、导出服务单测、端点集成测试、分享页 month 槽渲染测试、前端 vitest（API 模块 + 视图月报模式）

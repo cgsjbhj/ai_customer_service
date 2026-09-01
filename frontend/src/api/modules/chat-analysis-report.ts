@@ -297,6 +297,20 @@ export function exportTimeoutConversations(requestData: {
   return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
 }
 
+// ── 月报超时会话清单（口径同日报，仅统计白天 09:00-18:30 时段） ──
+export function getMonthlyTimeoutConversations(requestData: {
+  report_month: string
+  page?: number
+  page_size?: number
+}): Promise<TimeoutConversationsResponse> {
+  return request.post('/chat-analysis/monthly-timeout-conversations', requestData) as unknown as Promise<TimeoutConversationsResponse>
+}
+export function exportMonthlyTimeoutConversations(requestData: {
+  report_month: string
+}): Promise<TimeoutConversationExportData> {
+  return request.post('/chat-analysis/monthly-timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
+}
+
 // ── 员工群回复统计（全群口径，不区分绑定关系） ──────────
 export interface GroupReplyStatsItem {
   responder_wx_user_id: string

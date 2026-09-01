@@ -11,6 +11,7 @@ import hashlib
 import json
 import unicodedata
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from time import monotonic
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -28,11 +29,13 @@ from app.agents.chat_analysis_report.prompts import (
     CUSTOMER_VIEW_BATCH_PROMPT,
     INTENT_CLASSIFY_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
+    MERGED_VIEW_BATCH_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
 )
 from app.agents.chat_analysis_report.schemas import (
     CustomerViewBatchResult,
+    DayViewBatchResult,
     DemandAnalysisResult,
     DemandTopic,
     IntentClassificationResult,
@@ -67,10 +70,12 @@ from utils.logger_setup import logger
 
 MAX_RETRY_COUNT = 3
 # 意图分类单 chunk 最多容纳的客户消息条数。
-# 按消息条数（而非字符数）切分：意图分类输出复杂度随条数线性增长，
-# 每块 ≤50 条可把单次 LLM 输出控制在 ~5KB，显著降低 DeepSeek json_mode
-# 在长输出下漏闭合引号的概率（线上已观测到 100+ 条/块时偶发 JSONDecodeError）。
-INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK = 50
+# 按消息条数（而非字符数）切分：意图分类输出复杂度随条数线性增长。
+# v4 起输出仅 msgid(短编号)+intent 枚举（无 reason），单块体积约减半，
+# 块上限由 50 回调到 80（配合逐项容错解析 + 二分重试兜底）。
+INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK = 80
+# 意图预过滤短文本长度上限：≤该长度且命中收尾词表直接归 acknowledgment，不送 LLM
+INTENT_PREFILTER_MAX_CHARS = 8
 
 CST = timezone(timedelta(hours=8))
 
@@ -100,6 +105,81 @@ def _time_slot(hour: int) -> str:
     return "night"
 
 
+class _TranscriptCodec:
+    """
+    msgid ↔ 短编号编解码器（date 级构建）。
+
+    transcript 与意图分类输入用短编号（m1、m2…）替代 44 字符长数字 msgid，
+    压缩输入/输出双侧 token，并消灭模型抄写长数字串的错位类解析失败；
+    LLM 返回的短编号经 ``decode`` 回映射为真实 msgid。decode 幂等：
+    入参本身是真实 msgid 时原样返回（模型偶尔回写真实 id 时不出错）。
+    """
+
+    def __init__(self) -> None:
+        self._forward: Dict[str, str] = {}
+        self._backward: Dict[str, str] = {}
+        self._counter: int = 0
+
+    def assign(self, msgid: str) -> str:
+        """
+        为 msgid 分配稳定短码（首见分配、后续复用）。
+
+        :param msgid: 真实消息 ID
+        :type msgid: str
+        :return: 短编号（如 m1、m27）
+        :rtype: str
+        """
+        code = self._forward.get(msgid)
+        if code is not None:
+            return code
+        self._counter += 1
+        code = f"m{self._counter}"
+        self._forward[msgid] = code
+        self._backward[code] = msgid
+        return code
+
+    def decode(self, value: str) -> Optional[str]:
+        """
+        短编号 → 真实 msgid。
+
+        :param value: LLM 返回的消息引用（短编号或真实 msgid）
+        :type value: str
+        :return: 真实 msgid；未知引用返回 None
+        :rtype: Optional[str]
+        """
+        mapped = self._backward.get(value)
+        if mapped is not None:
+            return mapped
+        if value in self._forward:
+            return value
+        return None
+
+
+@dataclass
+class DateLLMContext:
+    """
+    date 级 LLM 分析上下文：意图分类与三维分析对全天消息只计算一次，三个时段报告复用。
+
+    :param records: 全天群日记录（含 roomid/room_name/messages_json）
+    :param exclude_msgids: 意图排除集（确定性收尾话术 ∪ LLM 意图分类；msgid 级、时段无关）
+    :param intent_summary: 意图分类摘要（落库 intent_classification_json）
+    :param demand_result: 诉求分析结果
+    :param service_result: 服务效果分析结果
+    :param product_result: 产品/活动问题结果
+    :param model_name: 生成模型名快照
+    :param last_error: date 级 LLM 阶段异常类型（无异常为 None；槽位落库时透传到 last_error 字段）
+    """
+
+    records: List[Any]
+    exclude_msgids: Set[str]
+    intent_summary: Dict[str, Any]
+    demand_result: DemandAnalysisResult
+    service_result: ServiceQualityResult
+    product_result: ProductIssuesResult
+    model_name: Optional[str] = None
+    last_error: Optional[str] = None
+
+
 class ChatAnalysisReportService:
     """聊天分析报告编排：意图分类过滤、配对落库、3 维 LLM 分析、行为聚合。"""
 
@@ -110,12 +190,51 @@ class ChatAnalysisReportService:
         self._report_date: Optional[date] = None
         self._time_slot: Optional[str] = None
         self._usage_tracker: UsageTracker = UsageTracker()
+        self._ack_words: Set[str] = set(settings.CHAT_ANALYSIS_INTENT_ACK_WORDS)
 
     # ---------------- 源数据 ----------------
 
     async def _load_group_records(self, report_date: date) -> List[Any]:
         """加载某日采集成功的全部群日记录（走 ChatRecordRepository）。"""
         return await ChatRecordRepository(self.db).list_completed_by_date(report_date)
+
+    def _build_groups_raw(self, records: List[Any]) -> Tuple[List[Tuple[str, str, List[Dict[str, Any]]]], int, int]:
+        """
+        从群日记录构建规整后的多群消息列表（normalize → 通知标识过滤 → 连续爆发去重）。
+
+        :param records: 群日记录列表
+        :return: (groups, 通知标识丢弃条数, 爆发去重丢弃条数)
+        :rtype: Tuple[List[Tuple[str, str, List[Dict[str, Any]]]], int, int]
+        """
+        burst_threshold = settings.CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+        dropped_notices = 0
+        dropped_bursts = 0
+        for rec in records:
+            normalized = self.normalize_messages(rec.messages_json or [])
+            filtered_notices = self._drop_notice_messages(normalized)
+            dropped_notices += len(normalized) - len(filtered_notices)
+            deduped = self._dedup_bursts(filtered_notices, burst_threshold)
+            dropped_bursts += len(filtered_notices) - len(deduped)
+            groups.append((rec.roomid, rec.room_name or "", deduped))
+        return groups, dropped_notices, dropped_bursts
+
+    @staticmethod
+    def _build_transcript_codec(groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> _TranscriptCodec:
+        """
+        按消息顺序为全部 msgid 构建短编号编解码器（同一次报告生成周期内稳定）。
+
+        :param groups: 多群消息列表
+        :return: 编解码器
+        :rtype: _TranscriptCodec
+        """
+        codec = _TranscriptCodec()
+        for _, _, msgs in groups:
+            for m in msgs:
+                msgid = str(m.get("msgid") or "")
+                if msgid:
+                    codec.assign(msgid)
+        return codec
 
     def normalize_messages(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """规范化并稳定排序源消息。"""
@@ -218,8 +337,17 @@ class ChatAnalysisReportService:
                 result.append(item)
         return result
 
-    def _format_multi_group_transcript(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> Tuple[str, set]:
-        """渲染多群合并 transcript（带群分隔标记），返回 (text, 全部合法 msgid 集合)。"""
+    def _format_multi_group_transcript(
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], codec: Optional[_TranscriptCodec] = None
+    ) -> Tuple[str, set]:
+        """
+        渲染多群合并 transcript（带群分隔标记）。
+
+        :param groups: 多群消息列表 (roomid, room_name, msgs)
+        :param codec: 短编号编解码器；传入时 transcript 用短编号替代 msgid（valid 集合仍为真实 msgid）
+        :return: (text, 全部合法 msgid 集合)
+        :rtype: Tuple[str, set]
+        """
         lines: List[str] = []
         valid: set = set()
         for roomid, room_name, msgs in groups:
@@ -228,8 +356,9 @@ class ChatAnalysisReportService:
             lines.append(f"===== 群: {room_name or roomid} ({roomid}) =====")
             for item in msgs:
                 valid.add(item["msgid"])
+                msgid_ref = codec.assign(item["msgid"]) if codec is not None else item["msgid"]
                 lines.append(
-                    f"[{item['msgid']}] {item['msgtime']} "
+                    f"[{msgid_ref}] {item['msgtime']} "
                     f"{item.get('from_user_name') or item.get('from_user') or '未知'}"
                     f"({item['sender_type']}): {item['content']}"
                 )
@@ -306,7 +435,7 @@ class ChatAnalysisReportService:
     # ---------------- 0. 消息意图分类（收尾话术过滤）----------------
 
     def _pack_customer_messages_for_intent(
-        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], codec: Optional[_TranscriptCodec] = None
     ) -> Tuple[List[str], Set[str]]:
         """
         渲染仅含客户消息的文本，并按消息条数打包成多个 chunk。
@@ -317,10 +446,10 @@ class ChatAnalysisReportService:
 
         设计理由：意图分类的 LLM 输出条目数与输入消息条数 1:1，按字符切分会导致
         单 chunk 仍含 100+ 条 → 输出 ~10KB → DeepSeek json_mode 在长输出下偶发漏引号。
-        按消息条数切分（每块 ≤50 条）把单次输出控制在 ~5KB，显著提升稳定性。
+        按消息条数切分把单次输出控制在稳定体量；短编号（codec）进一步压缩双侧 token。
 
         :param groups: 多群消息列表 (roomid, room_name, msgs)
-        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param codec: 短编号编解码器；传入时 chunk 内用短编号替代 msgid（valid 集合仍为真实 msgid）
         :return: (chunks 文本列表, 全部客户 msgid 集合)
         :rtype: Tuple[List[str], Set[str]]
         """
@@ -340,8 +469,9 @@ class ChatAnalysisReportService:
                     # chunk 开头：若处于某群中段，重新 emit 该群头；否则 emit 当前群头
                     current_lines.append(pending_group_header or group_header)
                 valid.add(m["msgid"])
+                msgid_ref = codec.assign(m["msgid"]) if codec is not None else m["msgid"]
                 content = (m.get("content") or "")[:120]
-                current_lines.append(f"[{m['msgid']}] {content}")
+                current_lines.append(f"[{msgid_ref}] {content}")
                 current_count += 1
                 if current_count >= INTENT_CLASSIFY_MAX_MESSAGES_PER_CHUNK:
                     current_lines.append("")
@@ -356,22 +486,60 @@ class ChatAnalysisReportService:
             chunks.append("\n".join(current_lines))
         return chunks, valid
 
-    async def _classify_message_intents(self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]) -> Set[str]:
+    def _intent_prefilter_label(self, message: Dict[str, Any]) -> Optional[str]:
         """
-        LLM 分类客户消息意图，返回应从配对中排除的 msgid 集合（acknowledgment + noise）。
-        失败时返回空集（不过滤）。map_reduce 文档链：客户消息按条数打包 → 并发意图分类。
+        确定性意图预过滤（CHAT_ANALYSIS_INTENT_PREFILTER_ENABLED）。
+
+        :param message: 消息字典
+        :type message: Dict[str, Any]
+        :return: 命中返回 "acknowledgment" / "noise"（直接排除、不送 LLM）；未命中 None
+        :rtype: Optional[str]
+        """
+        if not settings.CHAT_ANALYSIS_INTENT_PREFILTER_ENABLED:
+            return None
+        content = unicodedata.normalize("NFKC", str(message.get("content") or "")).strip()
+        if content in ("", "【图片】"):
+            return "noise"
+        if len(content) <= INTENT_PREFILTER_MAX_CHARS and content in self._ack_words:
+            return "acknowledgment"
+        return None
+
+    async def _classify_message_intents(
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], codec: Optional[_TranscriptCodec] = None
+    ) -> Set[str]:
+        """
+        分类客户消息意图，返回应从配对中排除的 msgid 集合（acknowledgment + noise）。
+
+        确定性预过滤命中的消息直接排除（不送 LLM）；其余打包送 LLM 意图分类，
+        结果短编号回映射为真实 msgid。LLM 失败时返回预过滤集合（不过滤其余）。
 
         :param groups: 多群消息列表
-        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param codec: 短编号编解码器（date 级构建；None 时用真实 msgid）
         :return: 应排除的 msgid 集合
         :rtype: Set[str]
         """
         non_empty = [g for g in groups if any(int(m.get("sender_type") or 0) == 3 for m in g[2])]
         if not non_empty:
             return set()
-        chunks_text, valid = self._pack_customer_messages_for_intent(non_empty)
+        # 确定性预过滤：命中的客户消息直接排除，不进入 LLM 打包
+        direct_exclude: Set[str] = set()
+        llm_groups: List[Tuple[str, str, List[Dict[str, Any]]]] = []
+        for roomid, room_name, msgs in non_empty:
+            kept = []
+            for m in msgs:
+                if int(m.get("sender_type") or 0) != 3:
+                    kept.append(m)
+                    continue
+                if self._intent_prefilter_label(m) is not None:
+                    direct_exclude.add(m["msgid"])
+                else:
+                    kept.append(m)
+            llm_groups.append((roomid, room_name, kept))
+        if direct_exclude:
+            logger.info("意图预过滤直接排除 {} 条收尾/占位消息（不送 LLM）", len(direct_exclude))
+        chunks_text, valid = self._pack_customer_messages_for_intent(llm_groups, codec)
         if not chunks_text:
-            return set()
+            return direct_exclude
         try:
             results = await map_invoke(
                 INTENT_CLASSIFY_PROMPT,
@@ -388,45 +556,55 @@ class ChatAnalysisReportService:
                 type(exc).__name__,
                 str(exc),
             )
-            return set()
-        exclude: Set[str] = set()
+            return direct_exclude
+        exclude: Set[str] = set(direct_exclude)
+        unknown_refs = 0
         for result in results:
             for item in result.items:
+                if codec is not None:
+                    real = codec.decode(item.msgid)
+                    if real is None:
+                        unknown_refs += 1
+                        continue
+                    item.msgid = real
                 if item.msgid in valid and item.intent in ("acknowledgment", "noise"):
                     exclude.add(item.msgid)
+        if unknown_refs:
+            logger.warning("意图分类结果含未知短编号引用，已剔除 {} 条", unknown_refs)
         logger.info(
-            "意图分类完成：排除 {} 条收尾/噪声消息（共 {} 条客户消息）",
+            "意图分类完成：排除 {} 条收尾/噪声消息（LLM 分类 {} 条，预过滤直接排除 {} 条）",
             len(exclude),
             len(valid),
+            len(direct_exclude),
         )
         return exclude
 
     # ---------------- 1-3 三维分析（两批合并调用）----------------
 
     async def _analyze_dimensions(
-        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], codec: Optional[_TranscriptCodec] = None
     ) -> Tuple[
         DemandAnalysisResult,
         ServiceQualityResult,
         ProductIssuesResult,
     ]:
         """
-        三维分析合并执行：同一份 transcript 切块后，对两批各跑一次 map_invoke 并行调用。
+        三维分析合并执行：同一份 transcript 切块后调用 LLM。
 
-        - 批 A（客户视角）：诉求 → CustomerViewBatchResult
-        - 批 B（问题视角）：服务效果 + 产品问题 → IssueViewBatchResult
+        - 默认两批并行：批 A（客户视角）CustomerViewBatchResult + 批 B（问题视角）IssueViewBatchResult
+        - ``CHAT_ANALYSIS_MERGE_BATCHES=true`` 时合为单批 DayViewBatchResult（省一份 transcript 输入）
         - 各维度沿用原 reduce 逻辑（证据过滤 / 来源反查 / 名称回填 / 跨块主题合并）
         - 批内全部 chunk 失败时该批输出空模型；两批互不影响
 
         :param groups: 多群消息列表 (roomid, room_name, msgs)
-        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param codec: 短编号编解码器（传入时 transcript 用短编号，结果回映射真实 msgid）
         :return: (诉求, 服务效果, 产品问题) 三个维度结果
         :rtype: Tuple[DemandAnalysisResult, ServiceQualityResult, ProductIssuesResult]
         """
         non_empty = [g for g in groups if g[2]]
         if not non_empty:
             return DemandAnalysisResult(), ServiceQualityResult(), ProductIssuesResult()
-        full_transcript, all_valid = self._format_multi_group_transcript(non_empty)
+        full_transcript, all_valid = self._format_multi_group_transcript(non_empty, codec)
         chunks_text = split_transcript(full_transcript)
         logger.info(
             "LLM 分块开始 date={} slot={} dimension=DimensionBatches chunks={} input_chars={}",
@@ -435,26 +613,44 @@ class ChatAnalysisReportService:
             len(chunks_text),
             len(full_transcript),
         )
-        results_a, results_b = await asyncio.gather(
-            map_invoke(
-                CUSTOMER_VIEW_BATCH_PROMPT,
-                CustomerViewBatchResult,
+        if settings.CHAT_ANALYSIS_MERGE_BATCHES:
+            merged_results = await map_invoke(
+                MERGED_VIEW_BATCH_PROMPT,
+                DayViewBatchResult,
                 chunks_text,
-                "CustomerViewBatchResult",
+                "DayViewBatchResult",
                 report_date=self._report_date,
                 time_slot=self._time_slot,
                 usage_tracker=self._usage_tracker,
-            ),
-            map_invoke(
-                ISSUE_VIEW_BATCH_PROMPT,
-                IssueViewBatchResult,
-                chunks_text,
-                "IssueViewBatchResult",
-                report_date=self._report_date,
-                time_slot=self._time_slot,
-                usage_tracker=self._usage_tracker,
-            ),
-        )
+            )
+            results_a = [CustomerViewBatchResult(demand=m.demand) for m in merged_results]
+            results_b = [
+                IssueViewBatchResult(service_quality=m.service_quality, product_issues=m.product_issues)
+                for m in merged_results
+            ]
+        else:
+            results_a, results_b = await asyncio.gather(
+                map_invoke(
+                    CUSTOMER_VIEW_BATCH_PROMPT,
+                    CustomerViewBatchResult,
+                    chunks_text,
+                    "CustomerViewBatchResult",
+                    report_date=self._report_date,
+                    time_slot=self._time_slot,
+                    usage_tracker=self._usage_tracker,
+                ),
+                map_invoke(
+                    ISSUE_VIEW_BATCH_PROMPT,
+                    IssueViewBatchResult,
+                    chunks_text,
+                    "IssueViewBatchResult",
+                    report_date=self._report_date,
+                    time_slot=self._time_slot,
+                    usage_tracker=self._usage_tracker,
+                ),
+            )
+        if codec is not None:
+            self._decode_batch_evidence(results_a, results_b, codec)
         demand_result: DemandAnalysisResult = DemandAnalysisResult()
         if results_a:
             try:
@@ -506,6 +702,39 @@ class ChatAnalysisReportService:
             service_result,
             product_result,
         )
+
+    @staticmethod
+    def _decode_batch_evidence(results_a: List[Any], results_b: List[Any], codec: _TranscriptCodec) -> None:
+        """
+        批结果 evidence_message_ids 短编号回映射为真实 msgid（就地修改；未知引用剔除）。
+
+        :param results_a: 客户视角批结果列表
+        :param results_b: 问题视角批结果列表
+        :param codec: 短编号编解码器
+        :return: None
+        :rtype: None
+        """
+
+        def _decode_ids(ids: Optional[List[str]]) -> List[str]:
+            decoded = []
+            for value in ids or []:
+                real = codec.decode(value)
+                if real is not None:
+                    decoded.append(real)
+            return decoded
+
+        for result in results_a:
+            for topic in result.demand.topics:
+                topic.evidence_message_ids = _decode_ids(topic.evidence_message_ids)
+            for demand in result.demand.demands:
+                demand.evidence_message_ids = _decode_ids(demand.evidence_message_ids)
+            for question in result.demand.top_questions:
+                question.evidence_message_ids = _decode_ids(question.evidence_message_ids)
+        for result in results_b:
+            for issue in result.service_quality.issues:
+                issue.evidence_message_ids = _decode_ids(issue.evidence_message_ids)
+            for item in result.product_issues.items:
+                item.evidence_message_ids = _decode_ids(item.evidence_message_ids)
 
     async def _consolidate_topics(
         self, partial_topics: List[List[DemandTopic]], all_valid_ids: set
@@ -700,38 +929,37 @@ class ChatAnalysisReportService:
         time_slot: str,
         skip_llm: bool = False,
         max_llm_rooms: Optional[int] = None,
+        llm_context: Optional[DateLLMContext] = None,
     ) -> str:
         """
         处理某日某时段的跨群聊天分析报告。
+
+        LLM 分析（意图分类 + 三维）默认由 ``process_date`` 在 date 级执行一次并经
+        ``llm_context`` 传入复用（用量已在 date 级汇总，槽内不再重置累计器）；
+        直调本方法（单槽手动重跑）且未传 context 时，退回槽内自行执行 LLM 的原行为。
+
         :param report_date: 报告日期
         :param time_slot: day / evening / night
         :param skip_llm: True 时跳过 LLM 分析
-        :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
+        :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析（仅槽内自跑路径生效）
+        :param llm_context: date 级 LLM 分析上下文（process_date 传入）
         :return: succeeded / skipped / failed
         :rtype: str
         """
         started_at = monotonic()
         self._report_date = report_date
         self._time_slot = time_slot
-        # 每个时段重置用量累计器（意图分类 + 六维批量分析共用）
-        self._usage_tracker = UsageTracker()
+        # date 级上下文复用时用量已在 date 级汇总打点，槽内不再重置累计器
+        owns_usage_tracker = llm_context is None
+        if owns_usage_tracker:
+            self._usage_tracker = UsageTracker()
         logger.info("聊天分析报告时段开始 date={} slot={}", report_date, time_slot)
         slot_start_ms, slot_end_ms = self._slot_window_ms(report_date, time_slot)
         scan_start = datetime.fromtimestamp(slot_start_ms / 1000, tz=CST)
         scan_end = datetime.fromtimestamp(slot_end_ms / 1000, tz=CST)
 
-        records = await self._load_group_records(report_date)
-        burst_threshold = settings.CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD
-        groups_raw: List[Tuple[str, str, List[Dict[str, Any]]]] = []
-        dropped_burst_msgs = 0
-        dropped_notice_msgs = 0
-        for rec in records:
-            normalized = self.normalize_messages(rec.messages_json or [])
-            filtered_notices = self._drop_notice_messages(normalized)
-            dropped_notice_msgs += len(normalized) - len(filtered_notices)
-            deduped = self._dedup_bursts(filtered_notices, burst_threshold)
-            dropped_burst_msgs += len(filtered_notices) - len(deduped)
-            groups_raw.append((rec.roomid, rec.room_name or "", deduped))
+        records = llm_context.records if llm_context is not None else await self._load_group_records(report_date)
+        groups_raw, dropped_notice_msgs, dropped_burst_msgs = self._build_groups_raw(records)
         if dropped_notice_msgs:
             logger.info(
                 "聊天分析报告通知标识消息过滤: date={} slot={} dropped={} type=maiqing_consult_notice",
@@ -745,7 +973,7 @@ class ChatAnalysisReportService:
                 report_date,
                 time_slot,
                 dropped_burst_msgs,
-                burst_threshold,
+                settings.CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD,
             )
         fingerprint = self.source_fingerprint([(roomid, msgs) for roomid, _, msgs in groups_raw])
 
@@ -791,17 +1019,22 @@ class ChatAnalysisReportService:
             report = existing
         await self.db.commit()
 
-        last_error: Optional[str] = None
+        last_error: Optional[str] = llm_context.last_error if llm_context is not None else None
         try:
-            # 0. 意图分类（过滤收尾话术）——skip_llm 时跳过
+            # 0. 意图分类（过滤收尾话术）——date 级复用 / 槽内自跑 / skip_llm 跳过
             exclude_msgids: Set[str] = self._deterministic_ending_msgids(groups_raw)
             intent_summary: Dict[str, Any] = {
                 "excluded_msgids": list(exclude_msgids),
                 "excluded_count": len(exclude_msgids),
             }
-            if not skip_llm:
+            codec: Optional[_TranscriptCodec] = None
+            if llm_context is not None:
+                exclude_msgids = set(llm_context.exclude_msgids)
+                intent_summary = dict(llm_context.intent_summary)
+            elif not skip_llm:
                 try:
-                    exclude_msgids |= await self._classify_message_intents(groups_raw)
+                    codec = self._build_transcript_codec(groups_raw)
+                    exclude_msgids |= await self._classify_message_intents(groups_raw, codec)
                     intent_summary = {
                         "excluded_msgids": list(exclude_msgids),
                         "excluded_count": len(exclude_msgids),
@@ -834,11 +1067,15 @@ class ChatAnalysisReportService:
             # 2. 行为数据（算法算，始终全量）
             behavior = self._compute_behavior_analysis(groups_raw)
 
-            # 3. 三维 LLM 分析（两批合并 map_reduce 调用；skip_llm 时跳过）
+            # 3. 三维 LLM 分析（date 级复用 / 两批或合批 map_invoke；skip_llm 时跳过）
             demand_result = DemandAnalysisResult()
             service_result = ServiceQualityResult()
             product_result = ProductIssuesResult()
-            if skip_llm:
+            if llm_context is not None:
+                demand_result = llm_context.demand_result
+                service_result = llm_context.service_result
+                product_result = llm_context.product_result
+            elif skip_llm:
                 logger.info("已跳过 LLM 分析（skip_llm=True）slot={}", time_slot)
             else:
                 groups_for_llm = groups_raw
@@ -850,11 +1087,13 @@ class ChatAnalysisReportService:
                         len(groups_raw),
                     )
                 try:
+                    if codec is None:
+                        codec = self._build_transcript_codec(groups_for_llm)
                     (
                         demand_result,
                         service_result,
                         product_result,
-                    ) = await self._analyze_dimensions(groups_for_llm)
+                    ) = await self._analyze_dimensions(groups_for_llm, codec)
                 except Exception as exc:
                     last_error = last_error or type(exc).__name__[:200]
                     logger.opt(exception=True).warning(
@@ -918,7 +1157,9 @@ class ChatAnalysisReportService:
                 "issues": [i.model_dump() for i in service_result.issues],
                 "script_shortcomings": service_result.script_shortcomings,
             }
-            report.model_name = getattr(get_llm(), "model_name", None)
+            report.model_name = (
+                llm_context.model_name if llm_context is not None else getattr(get_llm(), "model_name", None)
+            )
             report.status = "succeeded"
             report.generated_at = datetime.now(timezone.utc)
             report.last_error = last_error
@@ -937,15 +1178,20 @@ class ChatAnalysisReportService:
                     type(share_exc).__name__,
                     str(share_exc),
                 )
-            logger.info(
-                "聊天分析报告 LLM 用量汇总 date={} slot={} calls={} input_tokens={} output_tokens={} total_tokens={}",
-                report_date,
-                time_slot,
-                self._usage_tracker.calls,
-                self._usage_tracker.input_tokens,
-                self._usage_tracker.output_tokens,
-                self._usage_tracker.total_tokens,
-            )
+            # 槽内自跑（单槽手动重跑）时打槽级汇总；date 级复用时已在 _prepare_date_llm_context 打点
+            if owns_usage_tracker:
+                logger.info(
+                    "聊天分析报告 LLM 用量汇总 date={} slot={} calls={} input_tokens={} output_tokens={} "
+                    "total_tokens={} wasted_calls={} wasted_output_tokens={}",
+                    report_date,
+                    time_slot,
+                    self._usage_tracker.calls,
+                    self._usage_tracker.input_tokens,
+                    self._usage_tracker.output_tokens,
+                    self._usage_tracker.total_tokens,
+                    self._usage_tracker.wasted_calls,
+                    self._usage_tracker.wasted_output_tokens,
+                )
             logger.info(
                 "聊天分析报告时段完成 date={} slot={} result=succeeded rooms={} events={} excluded={} elapsed_seconds={:.3f}",
                 report_date,
@@ -984,8 +1230,16 @@ class ChatAnalysisReportService:
         clear_existing: bool = False,
     ) -> Dict[str, str]:
         """
-        处理某日的全部时段报告（编排层：循环 day + evening 两槽）。
-        :param time_slots: 指定时段子集，默认 ["day", "evening"]
+        处理某日的全部时段报告（编排层）。
+
+        LLM 分析按 date 级执行一次（``_prepare_date_llm_context``：意图分类 + 三维分析，
+        对全天消息只算一遍），随后循环各时段（默认 day + evening + night 三槽）做
+        配对/KPI/行为聚合与落库，三槽复用同一份 LLM 结果与意图排除集。
+
+        :param report_date: 报告日期
+        :param skip_llm: True 时跳过 LLM 分析
+        :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
+        :param time_slots: 指定时段子集，默认 day + evening + night 全部三槽
         :param clear_existing: True 时先硬删除该日全部时段的报告+事件，强制重生成（跳过幂等）
         :return: {time_slot: outcome}
         :rtype: Dict[str, str]
@@ -995,6 +1249,9 @@ class ChatAnalysisReportService:
             await self.db.commit()
             logger.info("已清空 {} 旧报告 {} 份（含事件），即将重生成", report_date, cleared)
         slots = time_slots or list(TIME_SLOTS.keys())
+        llm_context: Optional[DateLLMContext] = None
+        if not skip_llm:
+            llm_context = await self._prepare_date_llm_context(report_date, slots, max_llm_rooms)
         results: Dict[str, str] = {}
         for slot in slots:
             results[slot] = await self.process_slot(
@@ -1002,8 +1259,119 @@ class ChatAnalysisReportService:
                 slot,
                 skip_llm=skip_llm,
                 max_llm_rooms=max_llm_rooms,
+                llm_context=llm_context,
             )
         return results
+
+    async def _prepare_date_llm_context(
+        self, report_date: date, slots: List[str], max_llm_rooms: Optional[int] = None
+    ) -> Optional[DateLLMContext]:
+        """
+        date 级 LLM 分析（意图分类 + 三维），一次计算、三槽复用。
+
+        全部目标时段均满足幂等跳过条件（已 succeeded 且源数据指纹一致，或同指纹重试
+        耗尽）时返回 None——各槽自行 skipped，不产生任何 LLM 费用。LLM 阶段异常
+        不上抛：产出空结果 + last_error 记录异常类型，槽位报告仍可生成（降级语义）。
+
+        :param report_date: 报告日期
+        :param slots: 目标时段列表
+        :param max_llm_rooms: 仅对消息最多的前 N 个群跑 LLM 分析
+        :return: date 级 LLM 上下文；无需 LLM 时 None
+        :rtype: Optional[DateLLMContext]
+        """
+        started_at = monotonic()
+        records = await self._load_group_records(report_date)
+        groups_raw, _dropped_notices, _dropped_bursts = self._build_groups_raw(records)
+        fingerprint = self.source_fingerprint([(roomid, msgs) for roomid, _, msgs in groups_raw])
+        # 幂等预检（与 process_slot 的跳过条件一致）：全部槽位可跳过则不产生 LLM 费用
+        pending_slots: List[str] = []
+        for slot in slots:
+            existing = await self.repository.get_by_date_and_slot(report_date, slot)
+            skippable = (
+                existing is not None
+                and existing.source_fingerprint == fingerprint
+                and (existing.status == "succeeded" or existing.retry_count >= MAX_RETRY_COUNT)
+            )
+            if not skippable:
+                pending_slots.append(slot)
+        if not pending_slots:
+            logger.info(
+                "date 级 LLM 分析跳过（全部时段源数据指纹一致且已完成）: date={} rooms={}",
+                report_date,
+                len(groups_raw),
+            )
+            return None
+
+        self._report_date = report_date
+        self._time_slot = None
+        self._usage_tracker = UsageTracker()
+        codec = self._build_transcript_codec(groups_raw)
+        last_error: Optional[str] = None
+        exclude_msgids: Set[str] = self._deterministic_ending_msgids(groups_raw)
+        intent_summary: Dict[str, Any] = {
+            "excluded_msgids": list(exclude_msgids),
+            "excluded_count": len(exclude_msgids),
+        }
+        try:
+            exclude_msgids |= await self._classify_message_intents(groups_raw, codec)
+            intent_summary = {
+                "excluded_msgids": list(exclude_msgids),
+                "excluded_count": len(exclude_msgids),
+            }
+        except Exception as exc:
+            last_error = type(exc).__name__[:200]
+            logger.opt(exception=True).warning(
+                "意图分类异常: error_type={} error={}",
+                type(exc).__name__,
+                str(exc),
+            )
+        demand_result = DemandAnalysisResult()
+        service_result = ServiceQualityResult()
+        product_result = ProductIssuesResult()
+        try:
+            groups_for_llm = groups_raw
+            if max_llm_rooms is not None:
+                groups_for_llm = sorted(groups_raw, key=lambda g: len(g[2]), reverse=True)[:max_llm_rooms]
+                logger.info(
+                    "LLM 分析限定为消息最多的 {} 个群（共 {} 群）",
+                    len(groups_for_llm),
+                    len(groups_raw),
+                )
+            (
+                demand_result,
+                service_result,
+                product_result,
+            ) = await self._analyze_dimensions(groups_for_llm, codec)
+        except Exception as exc:
+            last_error = last_error or type(exc).__name__[:200]
+            logger.opt(exception=True).warning(
+                "维度批量分析失败: error_type={} error={}",
+                type(exc).__name__,
+                str(exc),
+            )
+        model_name = getattr(get_llm(), "model_name", None)
+        logger.info(
+            "聊天分析报告 LLM 用量汇总 date={} slot=all calls={} input_tokens={} output_tokens={} "
+            "total_tokens={} wasted_calls={} wasted_output_tokens={} elapsed_seconds={:.3f}",
+            report_date,
+            self._usage_tracker.calls,
+            self._usage_tracker.input_tokens,
+            self._usage_tracker.output_tokens,
+            self._usage_tracker.total_tokens,
+            self._usage_tracker.wasted_calls,
+            self._usage_tracker.wasted_output_tokens,
+            monotonic() - started_at,
+        )
+        return DateLLMContext(
+            records=records,
+            exclude_msgids=exclude_msgids,
+            intent_summary=intent_summary,
+            demand_result=demand_result,
+            service_result=service_result,
+            product_result=product_result,
+            model_name=model_name,
+            last_error=last_error,
+        )
 
     async def _map_department_names(self, department_ids: List[int]) -> Dict[int, str]:
         """批量查询部门 id → 名称映射（走 DepartmentRepository）。"""

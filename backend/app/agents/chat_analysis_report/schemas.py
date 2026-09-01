@@ -6,7 +6,7 @@
 # @Date: 2026/7/31
 # @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 3 维分析）
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import Field
 
@@ -22,11 +22,10 @@ class _EvidenceBase(CSTBaseModel):
 
 # ── 0. 消息意图分类（收尾话术过滤）─────────────────────
 class MessageIntentItem(CSTBaseModel):
-    """单条客户消息的意图分类。"""
+    """单条客户消息的意图分类（不输出 reason：排除逻辑只用 intent，省输出 token）。"""
 
     msgid: str
-    intent: str  # consultation / acknowledgment / noise
-    reason: str = ""
+    intent: Literal["consultation", "acknowledgment", "noise"]
 
 
 class IntentClassificationResult(CSTBaseModel):
@@ -115,6 +114,14 @@ class CustomerViewBatchResult(CSTBaseModel):
 class IssueViewBatchResult(CSTBaseModel):
     """问题视角批：服务效果 + 产品/活动问题，单次调用合并输出。"""
 
+    service_quality: ServiceQualityResult = Field(default_factory=ServiceQualityResult)
+    product_issues: ProductIssuesResult = Field(default_factory=ProductIssuesResult)
+
+
+class DayViewBatchResult(CSTBaseModel):
+    """全维度合批（CHAT_ANALYSIS_MERGE_BATCHES=true）：三段单次调用合并输出，省一份 transcript 输入。"""
+
+    demand: DemandAnalysisResult = Field(default_factory=DemandAnalysisResult)
     service_quality: ServiceQualityResult = Field(default_factory=ServiceQualityResult)
     product_issues: ProductIssuesResult = Field(default_factory=ProductIssuesResult)
 

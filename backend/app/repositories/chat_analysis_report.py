@@ -444,13 +444,89 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         time_slot: str,
     ) -> List[ChatAnalysisReplyEvent]:
         """列出超时或未回复会话事件全量（不分页，供 Excel 导出）。"""
-        conditions = [
-            *self._slot_conds(report_date, time_slot),
+        result = await self.db.execute(
+            select(ChatAnalysisReplyEvent)
+            .where(*self._timeout_conds(self._slot_conds(report_date, time_slot)))
+            .order_by(
+                ChatAnalysisReplyEvent.reply_duration_seconds.desc().nulls_last(),
+                ChatAnalysisReplyEvent.id.asc(),
+            )
+        )
+        return list(result.scalars().all())
+
+    @staticmethod
+    def _timeout_conds(base: List[Any]) -> List[Any]:
+        """在通用条件上叠加超时清单口径：is_timeout 或未回复（纯时长单一口径）。"""
+        return [
+            *base,
             or_(
                 ChatAnalysisReplyEvent.is_timeout.is_(True),
                 ChatAnalysisReplyEvent.reply_msgid.is_(None),
             ),
         ]
+
+    async def list_timeout_conversations_range(
+        self,
+        start_date: date,
+        end_date: date,
+        slots: Tuple[str, ...],
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Tuple[List[ChatAnalysisReplyEvent], int]:
+        """
+        列出日期区间内指定时段集合的超时或未回复会话事件，支持分页（月报清单口径）。
+
+        过滤与排序规则与单日 ``list_timeout_conversations`` 完全一致，
+        仅日期维度从单日扩展为区间。
+
+        :param start_date: 起始日期（含）
+        :type start_date: date
+        :param end_date: 结束日期（含）
+        :type end_date: date
+        :param slots: 纳入的时段集合（月报取 ``("day",)``）
+        :type slots: Tuple[str, ...]
+        :param page: 页码（1 起）
+        :type page: int
+        :param page_size: 每页条数
+        :type page_size: int
+        :return: (事件列表, 总数)
+        :rtype: Tuple[List[ChatAnalysisReplyEvent], int]
+        """
+        conditions = self._timeout_conds(self._range_conds(start_date, end_date, slots))
+        total = (
+            await self.db.execute(select(func.count()).select_from(ChatAnalysisReplyEvent).where(*conditions))
+        ).scalar() or 0
+        result = await self.db.execute(
+            select(ChatAnalysisReplyEvent)
+            .where(*conditions)
+            .order_by(
+                ChatAnalysisReplyEvent.reply_duration_seconds.desc().nulls_last(),
+                ChatAnalysisReplyEvent.id.asc(),
+            )
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        return list(result.scalars().all()), int(total)
+
+    async def list_all_timeout_conversations_range(
+        self,
+        start_date: date,
+        end_date: date,
+        slots: Tuple[str, ...],
+    ) -> List[ChatAnalysisReplyEvent]:
+        """
+        列出日期区间内指定时段集合的超时或未回复会话事件全量（不分页，供月度导出/分享页）。
+
+        :param start_date: 起始日期（含）
+        :type start_date: date
+        :param end_date: 结束日期（含）
+        :type end_date: date
+        :param slots: 纳入的时段集合（月报取 ``("day",)``）
+        :type slots: Tuple[str, ...]
+        :return: 事件列表（等待时长降序，未回复排最后）
+        :rtype: List[ChatAnalysisReplyEvent]
+        """
+        conditions = self._timeout_conds(self._range_conds(start_date, end_date, slots))
         result = await self.db.execute(
             select(ChatAnalysisReplyEvent)
             .where(*conditions)

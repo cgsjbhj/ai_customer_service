@@ -649,3 +649,145 @@ class TestMapInvoke:
         monkeypatch.setattr("app.agents.chat_analysis_report.invoker.invoke_json", slow_invoke)
         await map_invoke("D", DemandAnalysisResult, ["c"] * 6, "D")
         assert active["peak"] <= 2
+
+
+# ─ 逐项容错解析（_lenient_parse_payload）────────────────────────
+
+
+class TestLenientItemParsing:
+    """单条目坏不再炸整块：json_mode/plain 双路径先剔除坏条目救回，避免整块重调。"""
+
+    @staticmethod
+    def _bad_item_items() -> List[Dict[str, Any]]:
+        # 线上实测失败形态：个别条目 msgid 抄写错位（尾部多逗号）且 intent 缺失
+        items = [{"msgid": f"m{i}", "intent": "consultation"} for i in range(49)]
+        items.insert(28, {"msgid": "4865311036274816_external,", "reason": "x"})
+        return items
+
+    async def test_json_mode_parse_error_salvages_bad_item(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """json_mode 整块校验失败时剔除坏条目救回，不触发 plain ainvoke 整块重调。"""
+        llm = _mock_llm_chain(monkeypatch)
+        raw_json = json.dumps({"items": self._bad_item_items()}, ensure_ascii=False)
+        usage = {"input_tokens": 100, "output_tokens": 200, "total_tokens": 300}
+        structured = MagicMock()
+        structured.ainvoke = AsyncMock(
+            return_value={
+                "raw": _raw_msg(raw_json, usage),
+                "parsed": None,
+                "parsing_error": OutputParserException("validation failed"),
+            }
+        )
+        llm.with_structured_output.return_value = structured
+        llm.ainvoke = AsyncMock()
+        tracker = UsageTracker()
+
+        result = await invoke_json("system", "user", IntentClassificationResult, usage_tracker=tracker)
+
+        assert isinstance(result, IntentClassificationResult)
+        assert len(result.items) == 49  # 50 条中 1 条坏条目被剔除
+        assert llm.ainvoke.await_count == 0  # 不再整块重调
+        assert (tracker.calls, tracker.wasted_calls) == (1, 0)  # 救回按正常用量入账
+
+    async def test_unparseable_output_records_wasted_then_falls_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """JSON 完全不可解析时废弃用量入账（token 已计费），再降级 plain ainvoke。"""
+        llm = _mock_llm_chain(monkeypatch)
+        usage = {"input_tokens": 100, "output_tokens": 8800, "total_tokens": 8900}
+        structured = MagicMock()
+        structured.ainvoke = AsyncMock(
+            return_value={
+                "raw": _raw_msg("截断的半截 JSON{{{" + "x" * 3000, usage),
+                "parsed": None,
+                "parsing_error": OutputParserException("invalid json"),
+            }
+        )
+        llm.with_structured_output.return_value = structured
+        valid_json = '{"items": [{"msgid": "m1", "intent": "noise"}]}'
+        llm.ainvoke = AsyncMock(return_value=_ai_msg(valid_json))
+        tracker = UsageTracker()
+
+        result = await invoke_json("system", "user", IntentClassificationResult, usage_tracker=tracker)
+
+        assert isinstance(result, IntentClassificationResult)
+        assert llm.ainvoke.await_count == 1  # 降级重调一次
+        assert tracker.wasted_calls == 1  # 失败调用已计费 token 入废弃账
+        assert tracker.wasted_output_tokens == 8800
+        assert tracker.calls == 1  # 降级调用按正常用量入账
+
+    async def test_plain_ainvoke_lenient_salvage_avoids_corrective(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """plain ainvoke 整块校验失败先容错救回，不进入纠错重试（省一次调用）。"""
+        llm = _mock_llm_chain(monkeypatch)
+        structured = MagicMock()
+        structured.ainvoke = AsyncMock(side_effect=RuntimeError("json_mode unavailable"))
+        llm.with_structured_output.return_value = structured
+        llm.ainvoke = AsyncMock(return_value=_ai_msg(json.dumps({"items": self._bad_item_items()})))
+
+        result = await invoke_json("system", "user", IntentClassificationResult)
+
+        assert isinstance(result, IntentClassificationResult)
+        assert len(result.items) == 49
+        assert llm.ainvoke.await_count == 1  # 无纠错重试
+
+
+# ─ 废弃用量累计 ─────────────────────────────────────────────────
+
+
+class TestWastedUsageTracking:
+    """UsageTracker wasted 字段的记录与合并。"""
+
+    def test_tracker_wasted_record_and_merge(self) -> None:
+        """record_wasted 累计、merge 并入 wasted 字段。"""
+        a = UsageTracker()
+        a.record_wasted({"input_tokens": 10, "output_tokens": 30, "total_tokens": 40})
+        b = UsageTracker()
+        b.record_wasted({"input_tokens": 1, "output_tokens": 2, "total_tokens": 3})
+        a.merge(b)
+        assert (a.wasted_calls, a.wasted_input_tokens, a.wasted_output_tokens) == (2, 11, 32)
+
+
+# ─ 失败块二分重试 ────────────────────────────────────────────────
+
+
+class TestBisectRetry:
+    """map_invoke 块失败后对半切分重试；最小粒度放弃。"""
+
+    @staticmethod
+    def _multiline_chunk(line_count: int = 50) -> str:
+        lines = [f"[{i:03d}] 客户咨询内容测试" for i in range(line_count)]
+        return "\n".join(lines)
+
+    async def test_failed_chunk_bisected_and_recovered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """父块（长文本）失败 → 对半切分 → 两个子块成功，结果按序合并、无丢弃。"""
+        chunk = self._multiline_chunk()
+        assert len(chunk) >= 400  # 满足二分最小块要求
+        calls = {"n": 0}
+
+        async def fake_invoke_json(system_prompt, user_prompt, payload_model, usage_label=None, usage_tracker=None):  # type: ignore[no-untyped-def]
+            calls["n"] += 1
+            if len(user_prompt) > 500:  # 父块长 → 失败；子块短 → 成功
+                raise RuntimeError("simulated provider error")
+            return DemandAnalysisResult(topics=[DemandTopic(topic=f"t{calls['n']}", count=1)])
+
+        monkeypatch.setattr("app.agents.chat_analysis_report.invoker.invoke_json", fake_invoke_json)
+        sink: List[Dict[str, Any]] = []
+        sink_id = logger.add(lambda message: sink.append(message.record), level="INFO")
+        try:
+            results = await map_invoke("D", DemandAnalysisResult, [chunk], "D")
+        finally:
+            logger.remove(sink_id)
+
+        assert calls["n"] == 3  # 父块 1 次 + 两个子块各 1 次
+        assert [t.topic for t in [r.topics[0] for r in results]] == ["t2", "t3"]
+        assert any("LLM 分块二分重试" in rec["message"] for rec in sink)
+
+    async def test_min_size_chunk_failure_still_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """单行小块不可再分：失败即丢弃（不无限二分）。"""
+        calls = {"n": 0}
+
+        async def always_fail(system_prompt, user_prompt, payload_model, usage_label=None, usage_tracker=None):  # type: ignore[no-untyped-def]
+            calls["n"] += 1
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr("app.agents.chat_analysis_report.invoker.invoke_json", always_fail)
+        results = await map_invoke("D", DemandAnalysisResult, ["tiny-fail-line"], "D")
+        assert results == []
+        assert calls["n"] == 1  # 未发生二分重试

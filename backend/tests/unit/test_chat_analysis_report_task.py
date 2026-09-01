@@ -61,6 +61,12 @@ class TestLlmEnabledSwitch:
         captured = await self._run_with_settings(monkeypatch, llm_enabled=True)
         assert captured.get("skip_llm") is False
 
+    async def test_max_llm_rooms_passed_to_process_date(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """CHAT_ANALYSIS_MAX_LLM_ROOMS 配置透传到 process_date（默认 None 全量）。"""
+        monkeypatch.setattr(settings, "CHAT_ANALYSIS_MAX_LLM_ROOMS", 30)
+        captured = await self._run_with_settings(monkeypatch, llm_enabled=True)
+        assert captured.get("max_llm_rooms") == 30
+
 
 class TestMonthlyChainedTrigger:
     """每月 1 号：日报任务末尾链式触发月报；月报异常不污染日报结果。"""

@@ -23,6 +23,7 @@ from app.core.redis import get_redis_client
 from app.core.wecom_app_client import send_markdown_to_configured
 from app.repositories.chat_analysis_report import (
     DEFAULT_TOP_N,
+    MONTH_SLOT,
     ChatAnalysisReportRepository,
 )
 from app.repositories.file_record_repository import FileRecordRepository
@@ -43,9 +44,32 @@ _COS_MODULE = "chat-analysis-report"
 # 静态页超时会话清单嵌入上限（超出截断并在页面提示，控制 HTML 体积）
 _MAX_TIMEOUT_ITEMS = 1000
 
+
+def _timeout_event_dict(e: Any) -> Dict[str, Any]:
+    """
+    事件 ORM → 分享页清单条目字典（单日/月报共用映射）。
+
+    :param e: ChatAnalysisReplyEvent
+    :return: 清单条目字典
+    :rtype: Dict[str, Any]
+    """
+    return {
+        "roomid": e.roomid,
+        "room_name": e.room_name,
+        "customer_wx_user_id": e.customer_wx_user_id,
+        "customer_name": e.customer_name,
+        "question_content": e.question_content,
+        "question_msgtime": e.question_msgtime,
+        "reply_duration_seconds": e.reply_duration_seconds,
+        "responder_type": e.responder_type,
+        "staff_name": e.staff_name,
+        "is_timeout": e.is_timeout,
+    }
+
+
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 3
+_RENDER_VERSION = 4  # v4: 月报分享页超时清单改为月区间+day 槽查询并标注口径
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -103,27 +127,26 @@ class ChatReportShareService:
         )
 
         timeout_module: Optional[Dict[str, Any]] = None
-        if has_timeout:
-            events = await self.report_repo.list_all_timeout_conversations(report_date, time_slot)
-            items: List[Dict[str, Any]] = [
-                {
-                    "roomid": e.roomid,
-                    "room_name": e.room_name,
-                    "customer_wx_user_id": e.customer_wx_user_id,
-                    "customer_name": e.customer_name,
-                    "question_content": e.question_content,
-                    "question_msgtime": e.question_msgtime,
-                    "reply_duration_seconds": e.reply_duration_seconds,
-                    "responder_type": e.responder_type,
-                    "staff_name": e.staff_name,
-                    "is_timeout": e.is_timeout,
+        if time_slot == MONTH_SLOT:
+            # 月报清单：月区间 + day 槽（09:00-18:30）实时查询；清单非空才挂模块
+            # （月报 KPI 的 has_timeout 统计 day+evening，与 day-only 清单口径不同，不作挂载依据）
+            month_start = report_date.replace(day=1)
+            month_events = await self.report_repo.list_all_timeout_conversations_range(
+                month_start, report_date, ("day",)
+            )
+            if month_events:
+                timeout_module = {
+                    "items": [_timeout_event_dict(e) for e in month_events[:_MAX_TIMEOUT_ITEMS]],
+                    "total": len(month_events),
+                    "truncated": len(month_events) > _MAX_TIMEOUT_ITEMS,
+                    "scope_note": "仅统计白天(09:00-18:30)时段",
                 }
-                for e in events
-            ]
+        elif has_timeout:
+            events = await self.report_repo.list_all_timeout_conversations(report_date, time_slot)
             timeout_module = {
-                "items": items[:_MAX_TIMEOUT_ITEMS],
-                "total": len(items),
-                "truncated": len(items) > _MAX_TIMEOUT_ITEMS,
+                "items": [_timeout_event_dict(e) for e in events[:_MAX_TIMEOUT_ITEMS]],
+                "total": len(events),
+                "truncated": len(events) > _MAX_TIMEOUT_ITEMS,
             }
 
         group_reply_items = await self.report_repo.get_group_reply_stats(report_date, time_slot)

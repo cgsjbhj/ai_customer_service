@@ -199,6 +199,8 @@ class LLMClient:
             api_key=self._api_key,
             base_url=self._base_url,
             request_timeout=self._request_timeout,
+            # 显式输出上限：避免 provider 默认 max_tokens 截断长结构化输出（DeepSeek 截断会引发 JSON 解析失败）
+            max_tokens=settings.LLM_MAX_TOKENS,
             # SDK 层提供重试 (max_retries=2), 覆盖 get_llm().ainvoke 等直连调用方,
             # 避免绕过 LLMClient.ainvoke 装饰器时零重试 (DeepSeek 超时场景)
             max_retries=2,

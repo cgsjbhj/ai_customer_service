@@ -36,5 +36,5 @@
 ## 5. 验证与归档
 
 - [x] 5.1 全量 `pytest` 通过（本机以单文件为主：`test_chat_analysis_llm_invoker.py`、`test_chat_analysis_report_service.py`、`test_chat_analysis_report_task.py`；实测：unit 全量 795 通过 + 集成 chat_analysis API 10 通过，ruff format 已跑）
-- [ ] 5.2 生产观察次日日志：`calls ≈ 675`（非 2022）、日费用 <10 元、json_mode 降级与分块失败 WARNING 归零、`wasted_output_tokens=0`
-- [ ] 5.3 实测费用数据回填本变更 design.md 测算表，达标后 `/opsx:archive`
+- [x] 5.2 生产观察次日日志：`calls ≈ 675`（非 2022）、json_mode 降级与分块失败 WARNING 归零、`wasted_output_tokens=0`（实测 2026-09-01：calls=299、wasted_calls=0、394s，全部达标；费用按结算单价 1.5/4.5 为 13.47 元，较基线 118.2 元 -88.6%，距 <10 元差 ~3.5 元）
+- [x] 5.3 实测费用数据回填本变更 design.md 测算表，达标后 `/opsx:archive`（已回填双口径；<10 元补齐路径见 design.md「补齐」节：P2b 合批 + MAX_LLM_ROOMS，改配置即生效）

@@ -361,7 +361,7 @@ def _bucket_total(item: Dict[str, Any]) -> int:
     return sum(int(buckets.get(b["key"], 0) or 0) for b in _REPLY_BUCKETS)
 
 
-def _section_overview(data: Dict[str, Any]) -> str:
+def _section_overview(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     一、一览图 KPI：8 个统计卡 + 回复时长分桶分布表（与页面模块一对齐）。
     :param data: overview_json
@@ -396,7 +396,7 @@ def _section_overview(data: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _section_timeout(data: Dict[str, Any]) -> str:
+def _section_timeout(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     四、超时会话清单：全量表格（与页面模块四对齐，去掉分页/导出）。
     :param data: {"items": 事件列表, "total": 总数, "truncated": 是否截断, "scope_note": 口径说明（月报）}
@@ -463,40 +463,102 @@ def _staff_rows(staffs: List[Dict[str, Any]]) -> List[List[str]]:
     ]
 
 
-_EXCLUSIVE_HEADERS = [
-    "员工 / 回复人",
-    "回复量(群)",
-    "发送消息量",
-    "平均等待",
-    "中位等待",
-    "P90",
-    "超时数",
-    "超时率",
-    "漏接",
-]
-_SHARED_HEADERS = [
-    "首响员工",
-    "回复量(群)",
-    "首响次数",
-    "发送消息量",
-    "平均等待",
-    "P90",
-    "超时数",
-    "超时率",
-]
-_GROUP_REPLY_HEADERS = ["企微id", "员工名", "回复量(群)", "发送消息总数"]
+def _replied_room_header(monthly: bool) -> str:
+    """
+    回复量表头文案：月报为群·日口径（每自然日每群记 1 整月累加），日报为时段内去重群数。
+
+    :param monthly: 是否月报
+    :type monthly: bool
+    :return: 表头文案
+    :rtype: str
+    """
+    return "回复量(群·日)" if monthly else "回复量(群)"
 
 
-def _section_staff(data: Dict[str, Any]) -> str:
+_MONTHLY_ROOM_SCOPE_NOTE = "回复量口径：每个自然日每个群记 1 次，整月累加"
+
+
+def _exclusive_headers(monthly: bool) -> List[str]:
+    """
+    独占组员工表表头（与页面 exclusiveColumns 对齐，回复量列随报告口径切换）。
+
+    :param monthly: 是否月报
+    :type monthly: bool
+    :return: 表头列表
+    :rtype: List[str]
+    """
+    return [
+        "员工 / 回复人",
+        _replied_room_header(monthly),
+        "发送消息量",
+        "平均等待",
+        "中位等待",
+        "P90",
+        "超时数",
+        "超时率",
+        "漏接",
+    ]
+
+
+def _shared_headers(monthly: bool) -> List[str]:
+    """
+    共享组个人首响贡献表表头（与页面 sharedContribColumns 对齐，回复量列随报告口径切换）。
+
+    :param monthly: 是否月报
+    :type monthly: bool
+    :return: 表头列表
+    :rtype: List[str]
+    """
+    return [
+        "首响员工",
+        _replied_room_header(monthly),
+        "首响次数",
+        "发送消息量",
+        "平均等待",
+        "P90",
+        "超时数",
+        "超时率",
+    ]
+
+
+def _unmatched_headers(monthly: bool) -> List[str]:
+    """
+    未匹配回复人表表头（与页面 unmatchedColumns 对齐，回复量列随报告口径切换）。
+
+    :param monthly: 是否月报
+    :type monthly: bool
+    :return: 表头列表
+    :rtype: List[str]
+    """
+    return ["回复人企微ID", _replied_room_header(monthly), "回合数", "发送消息量"]
+
+
+def _group_reply_headers(monthly: bool) -> List[str]:
+    """
+    员工群回复统计表表头（与页面 groupReplyColumns 对齐，回复量列随报告口径切换）。
+
+    :param monthly: 是否月报
+    :type monthly: bool
+    :return: 表头列表
+    :rtype: List[str]
+    """
+    return ["企微id", "员工名", _replied_room_header(monthly), "发送消息总数"]
+
+
+def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     二、员工时效分布（独占 / 共享双轨）：覆盖统计卡、部门表、共享团队卡、个人首响贡献、
     分桶矩阵、未匹配回复人（与页面模块二对齐，P50/P90 以 title 提示）。
     :param data: staff_snapshot_json
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（True 时回复量列采用群·日口径并附口径注记）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
     parts: List[str] = []
+    if monthly:
+        parts.append(f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>')
     exclusive = data.get("exclusive") or {}
     coverage = exclusive.get("coverage") or {}
 
@@ -519,7 +581,7 @@ def _section_staff(data: Dict[str, Any]) -> str:
         if not staffs:
             continue
         dept_tables.append(_dept_title(dept.get("department_name") or "未命名部门"))
-        dept_tables.append(_table(_EXCLUSIVE_HEADERS, _staff_rows(staffs)))
+        dept_tables.append(_table(_exclusive_headers(monthly), _staff_rows(staffs)))
     # 未分配部门员工不纳入双轨统计：历史 JSON 残留数据也不再渲染
     if dept_tables:
         parts.append("".join(dept_tables))
@@ -562,7 +624,7 @@ def _section_staff(data: Dict[str, Any]) -> str:
             for s in contrib
         ]
         parts.append(_sub_title("个人首响贡献"))
-        parts.append(_table(_SHARED_HEADERS, contrib_rows))
+        parts.append(_table(_shared_headers(monthly), contrib_rows))
 
     # 绑定员工回复时间细分矩阵（行=员工，列=回复时间段，值=次数）
     matrix_rows: List[List[str]] = []
@@ -617,7 +679,7 @@ def _section_staff(data: Dict[str, Any]) -> str:
             ]
             for u in unmatched
         ]
-        parts.append(_table(["回复人企微ID", "回复量(群)", "回合数", "发送消息量"], unmatched_rows))
+        parts.append(_table(_unmatched_headers(monthly), unmatched_rows))
     return "".join(parts)
 
 
@@ -640,18 +702,21 @@ def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
     ]
 
 
-def _section_group_reply(items: List[Dict[str, Any]]) -> str:
+def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     """
     三、员工群回复统计（全群口径，与页面模块三对齐）：按部门分表展示，分组规则与前端一致——
     存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
     部门为空的项归入末尾「未分配部门」表；全部无部门信息（历史数据）回退单张总表。
     :param items: 统计项列表
     :type items: List[Dict[str, Any]]
+    :param monthly: 是否月报（True 时回复量列采用群·日口径并附口径注记）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
     if not any(i.get("department_id") is not None for i in items):
-        return _table(_GROUP_REPLY_HEADERS, _group_reply_rows(items))
+        table = _table(_group_reply_headers(monthly), _group_reply_rows(items))
+        return f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>{table}' if monthly else table
 
     grouped: Dict[int, Dict[str, Any]] = {}
     unassigned: List[Dict[str, Any]] = []
@@ -665,17 +730,19 @@ def _section_group_reply(items: List[Dict[str, Any]]) -> str:
         ].append(i)
 
     parts: List[str] = []
+    if monthly:
+        parts.append(f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>')
     for department_id in sorted(grouped):
         entry = grouped[department_id]
         parts.append(_dept_title(entry["department_name"] or "未命名部门"))
-        parts.append(_table(_GROUP_REPLY_HEADERS, _group_reply_rows(entry["items"])))
+        parts.append(_table(_group_reply_headers(monthly), _group_reply_rows(entry["items"])))
     if unassigned:
         parts.append(_dept_title("未分配部门"))
-        parts.append(_table(_GROUP_REPLY_HEADERS, _group_reply_rows(unassigned)))
+        parts.append(_table(_group_reply_headers(monthly), _group_reply_rows(unassigned)))
     return "".join(parts)
 
 
-def _section_behavior(data: Dict[str, Any]) -> str:
+def _section_behavior(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     五、行为数据：统计卡 + 发言时段分布标签（与页面模块五对齐）。
     :param data: behavior_analysis_json
@@ -705,7 +772,7 @@ def _section_behavior(data: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _section_demand(data: Dict[str, Any]) -> str:
+def _section_demand(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     六、诉求内容分析：主题分布列表 + 诉求分类表（与页面模块六对齐，去掉"查看聊天"操作列）。
     :param data: demand_analysis_json
@@ -752,7 +819,7 @@ def _section_demand(data: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _section_service(data: Dict[str, Any]) -> str:
+def _section_service(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     七、服务效果分析：解决率进度条 + 闭环统计 + 话术短板 + 问题表（与页面模块七对齐）。
     :param data: service_quality_json
@@ -794,7 +861,7 @@ def _section_service(data: Dict[str, Any]) -> str:
     return "".join(parts)
 
 
-def _section_product(data: Dict[str, Any]) -> str:
+def _section_product(data: Dict[str, Any], monthly: bool = False) -> str:
     """
     八、产品/活动问题表（与页面模块八对齐，去掉"查看聊天"操作列）。
     :param data: product_issues_json
@@ -818,7 +885,7 @@ def _section_product(data: Dict[str, Any]) -> str:
     return _table(["类别", "问题", "建议", "严重度", "客户", "群"], rows, wrap_cols=[1, 2])
 
 
-def _section_volume(items: List[Dict[str, Any]]) -> str:
+def _section_volume(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     """
     九、客户咨询量 TOP：排名/客户/咨询回合数（与页面模块九对齐）。
     :param items: 咨询量统计项列表
@@ -856,13 +923,14 @@ def render_share_html(context: Dict[str, Any]) -> str:
     把分享上下文渲染为完整自包含 HTML 页面（与前端报告页面观感一致，免登录可直开）。
     空模块（None）整块省略；全部为空时渲染空态提示。
     折叠策略：默认仅展开第一个区块，其余区块折叠（点击区块头可展开）。
-    :param context: {"report_date": str, "slot_label": str, "modules": {模块键: 数据或 None}}
+    :param context: {"report_date": str, "slot_label": str, "monthly": bool, "modules": {模块键: 数据或 None}}
     :type context: Dict[str, Any]
     :return: 完整 HTML 文档字符串
     :rtype: str
     """
     report_date = _esc(context.get("report_date"))
     slot_label = _esc(context.get("slot_label"))
+    monthly = bool(context.get("monthly"))
     modules = context.get("modules") or {}
 
     sections: List[str] = []
@@ -870,7 +938,7 @@ def render_share_html(context: Dict[str, Any]) -> str:
         data = modules.get(key)
         if not data:
             continue
-        body = renderer(data)
+        body = renderer(data, monthly)
         if body:
             sections.append(_section(title, body, closed=bool(sections)))
 

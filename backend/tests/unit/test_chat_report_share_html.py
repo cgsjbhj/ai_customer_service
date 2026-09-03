@@ -485,3 +485,33 @@ class TestTimeoutScopeNote:
     def test_daily_context_without_scope_note_unchanged(self):
         doc = render_share_html(_full_context())
         assert "仅统计白天" not in doc
+
+
+class TestMonthlyReplyRoomScope:
+    """回复量口径：月报（monthly=True）表头「回复量(群·日)」+ 口径注记，日报保持「回复量(群)」。"""
+
+    def test_monthly_headers_and_scope_note(self):
+        context = _full_context()
+        context["slot_label"] = "月报（整月）"
+        context["monthly"] = True
+        doc = render_share_html(context)
+        # 员工时效（独占/共享/未匹配）与群回复统计各表均为群·日表头
+        assert doc.count("回复量(群·日)") >= 4
+        assert "回复量(群)" not in doc.replace("回复量(群·日)", "")
+        # 口径注记渲染为 hint 行
+        assert "每个自然日每个群记 1 次，整月累加" in doc
+        assert 'class="hint"' in doc
+
+    def test_daily_headers_unchanged_without_note(self):
+        doc = render_share_html(_full_context())
+        assert "回复量(群)" in doc
+        assert "回复量(群·日)" not in doc
+        assert "每个自然日每个群记 1 次" not in doc
+
+    def test_monthly_flag_defaults_false_for_legacy_context(self):
+        """历史 context 无 monthly 键时按日报渲染（向后兼容）。"""
+        context = _full_context()
+        context["slot_label"] = "月报（整月）"
+        doc = render_share_html(context)
+        assert "回复量(群)" in doc
+        assert "回复量(群·日)" not in doc

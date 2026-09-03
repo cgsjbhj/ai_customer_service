@@ -440,4 +440,37 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     expect(wrapper.text()).toContain('六、诉求内容分析')
     wrapper.unmount()
   })
+
+  it('monthly tab groupReply uses room-day scope header and note', async () => {
+    vi.mocked(api.getMonthlyReportDates).mockResolvedValue([
+      { report_month: '2026-08', report_date: '2026-08-31' },
+    ])
+    vi.mocked(api.getGroupReplyStats).mockResolvedValue({
+      items: [
+        { responder_wx_user_id: 'wx-a', staff_name: '张三', department_id: 10, department_name: '客服部', replied_room_count: 30, message_count: 300 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.findAll('button.radio-btn')[1].trigger('click')
+    await flushPromises()
+
+    updateExpandedNames!(['overview', 'groupReply'])
+    await flushPromises()
+
+    // 月报：回复量列标题为群·日口径，区块带口径注记；日报标题不含 ·日 后缀、无注记
+    const text = wrapper.text()
+    expect(text).toContain('回复量(群·日)')
+    expect(text).toContain('每个自然日每个群记 1 次，整月累加')
+    expect(text).toContain('30')
+    wrapper.unmount()
+
+    // 日报模式回归：无群·日标题与口径注记
+    const daily = mountView()
+    await flushPromises()
+    expect(daily.text()).not.toContain('回复量(群·日)')
+    expect(daily.text()).not.toContain('每个自然日每个群记 1 次，整月累加')
+    daily.unmount()
+  })
 })

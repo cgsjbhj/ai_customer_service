@@ -31,6 +31,7 @@ from app.agents.chat_analysis_report.schemas import (
 )
 from app.repositories.binding_group import ResponderResolution
 from app.core.config import settings
+from app.services.attribution_strategy import AttributionEvent
 from app.services.chat_analysis_report import (
     CST,
     SLOT_LABELS,
@@ -1006,6 +1007,7 @@ def _reply_event(
     duration: Any = 30,
     responder_type: int = 2,
     department_id: Any = None,
+    report_date: Any = None,
 ) -> Any:
     """
     构造归责事件轻量对象（_aggregate_group_reply_stats 用）。
@@ -1021,6 +1023,8 @@ def _reply_event(
     :type responder_type: int
     :param department_id: 部门 ID 快照（未匹配员工为 None）
     :type department_id: Any
+    :param report_date: 事件报告日期（群·日口径去重键用）
+    :type report_date: Any
     :return: 事件命名空间
     :rtype: Any
     """
@@ -1031,6 +1035,7 @@ def _reply_event(
         roomid=roomid,
         staff_name=staff_name,
         department_id=department_id,
+        report_date=report_date,
     )
 
 
@@ -1185,6 +1190,147 @@ class TestAggregateGroupReplyStats:
         ]
         result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [])
         assert [i["responder_wx_user_id"] for i in result["items"]] == ["wx-a", "wx-b"]
+
+
+class TestGroupReplyStatsRoomDayScope:
+    """群·日口径（distinct_by_day=True，月报）：每自然日每群记 1 整月累加。"""
+
+    async def test_room_day_scope_counts_per_day(self) -> None:
+        """
+        同群跨 3 个自然日记 3；另一群 1 个自然日记 1；合计 4。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 1)),
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 2)),
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 15)),
+            _reply_event("wx-a", "room-2", report_date=date(2026, 8, 2)),
+        ]
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [], distinct_by_day=True)
+        assert result["items"][0]["replied_room_count"] == 4
+
+    async def test_same_day_dual_slot_same_room_counted_once(self) -> None:
+        """
+        同一自然日 day/evening 两槽命中同群只记 1（月报口径与用户期望 30 天=30 一致）。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 2)),
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 2)),
+        ]
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [], distinct_by_day=True)
+        assert result["items"][0]["replied_room_count"] == 1
+
+    async def test_default_scope_keeps_room_dedup(self) -> None:
+        """
+        默认参数（日报）行为回归：跨日同群仍只记 1 个群。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 1)),
+            _reply_event("wx-a", "room-1", report_date=date(2026, 8, 2)),
+        ]
+        result = await _group_reply_service()._aggregate_group_reply_stats(events, {}, [])
+        assert result["items"][0]["replied_room_count"] == 1
+
+
+class TestStaffTimelinessRoomDayScope:
+    """员工时效双轨 + 未匹配回复人的群·日口径（distinct_by_day=True，月报）。"""
+
+    @staticmethod
+    def _event(roomid: str, report_day: date, **kw: Any) -> AttributionEvent:
+        """
+        构造带报告日期的归责事件（默认独占模式已回复事件）。
+        :param roomid: 群 ID
+        :type roomid: str
+        :param report_day: 事件报告日期
+        :type report_day: date
+        :param kw: 其余字段覆盖
+        :type kw: Any
+        :return: 归责事件
+        :rtype: AttributionEvent
+        """
+        base: Dict[str, Any] = {
+            "staff_id": 1,
+            "staff_name": "张三",
+            "department_id": 10,
+            "responder_wx_user_id": "wx-a",
+            "roomid": roomid,
+            "responsibility_mode": "exclusive",
+            "reply_duration_seconds": 30,
+            "is_timeout": False,
+            "responder_type": 2,
+            "assigned_staff_id": None,
+            "report_date": report_day,
+        }
+        base.update(kw)
+        return AttributionEvent(**base)
+
+    async def test_exclusive_track_room_day_scope(self) -> None:
+        """
+        独占轨：同群跨 2 日记 2（群·日）；默认口径记 1（回归）。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            self._event("room-1", date(2026, 8, 1)),
+            self._event("room-1", date(2026, 8, 2)),
+            self._event("room-1", date(2026, 8, 2)),
+        ]
+        service = _group_reply_service({10: "交付服务组"})
+        monthly = await service._aggregate_staff_timeliness(events, {}, {}, distinct_by_day=True)
+        daily = await service._aggregate_staff_timeliness(events, {}, {})
+        staff = monthly["exclusive"]["departments"][0]["staffs"][0]
+        assert staff["replied_room_count"] == 2
+        assert daily["exclusive"]["departments"][0]["staffs"][0]["replied_room_count"] == 1
+
+    async def test_shared_track_room_day_scope(self) -> None:
+        """
+        共享轨个人首响贡献：同群跨 2 日记 2（群·日）。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            self._event("room-1", date(2026, 8, 1), responsibility_mode="shared"),
+            self._event("room-1", date(2026, 8, 2), responsibility_mode="shared"),
+        ]
+        service = _group_reply_service({10: "交付服务组"})
+        monthly = await service._aggregate_staff_timeliness(events, {}, {}, distinct_by_day=True)
+        contrib = monthly["shared"]["individual_contrib"][0]
+        assert contrib["replied_room_count"] == 2
+
+    async def test_unmatched_room_day_scope(self) -> None:
+        """
+        未匹配回复人：同群跨 2 日记 2（群·日）；默认口径记 1（回归）。
+        :return: None
+        :rtype: None
+        """
+        events = [
+            self._event(
+                "room-9",
+                date(2026, 8, 1),
+                staff_id=None,
+                staff_name=None,
+                department_id=None,
+                responsibility_mode=None,
+            ),
+            self._event(
+                "room-9",
+                date(2026, 8, 3),
+                staff_id=None,
+                staff_name=None,
+                department_id=None,
+                responsibility_mode=None,
+            ),
+        ]
+        service = _group_reply_service()
+        monthly = await service._aggregate_staff_timeliness(events, {}, {}, distinct_by_day=True)
+        daily = await service._aggregate_staff_timeliness(events, {}, {})
+        assert monthly["unmatched_responders"][0]["replied_room_count"] == 2
+        assert daily["unmatched_responders"][0]["replied_room_count"] == 1
 
 
 # ─ date 级 LLM 分析（一次计算、三槽复用）─────────────────────────

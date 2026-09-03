@@ -147,13 +147,14 @@ class ChatAnalysisMonthlyService:
             # 2. 消息量逐日逐槽重放（与日报计数口径一致）+ 整月原始消息（行为数据用）
             bound_counts, all_counts, month_groups = await self._replay_month_message_counts(month_days, month_events)
 
-            # 3. 员工时效双轨 + 员工群回复统计（复用日报聚合实现，事件快照自带负责模式/部门）
+            # 3. 员工时效双轨 + 员工群回复统计（复用日报聚合实现，事件快照自带负责模式/部门；
+            #    各处回复量均为群·日口径：每自然日每群记 1 整月累加，同日 day/evening 同群不重复计）
             attribution_events = self._project_attribution_events(month_events)
             staff_snapshot = await self.report_service._aggregate_staff_timeliness(
-                attribution_events, bound_counts, all_counts
+                attribution_events, bound_counts, all_counts, distinct_by_day=True
             )
             group_reply_stats = await self.report_service._aggregate_group_reply_stats(
-                attribution_events, all_counts, month_groups
+                attribution_events, all_counts, month_groups, distinct_by_day=True
             )
 
             # 4. 行为数据：整月原始消息全日口径（与日报行为数据同算法）
@@ -287,6 +288,7 @@ class ChatAnalysisMonthlyService:
                 is_timeout=e.is_timeout,
                 responder_type=e.responder_type,
                 assigned_staff_id=e.assigned_staff_id,
+                report_date=e.report_date,
             )
             for e in month_events
         ]

@@ -69,7 +69,7 @@ def _timeout_event_dict(e: Any) -> Dict[str, Any]:
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 4  # v4: 月报分享页超时清单改为月区间+day 槽查询并标注口径
+_RENDER_VERSION = 5  # v5: 月报分享页回复量改群·日口径并标注；v4: 月报分享页超时清单改为月区间+day 槽查询并标注口径
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -111,7 +111,7 @@ class ChatReportShareService:
         空模块判定与 /chat-analysis/module-status 同口径，空模块值为 None 由渲染器整块省略。
         :param report: 已成功的报告 ORM
         :type report: Any
-        :return: {"report_date", "slot_label", "modules": {模块键: 数据或 None}}
+        :return: {"report_date", "slot_label", "monthly", "modules": {模块键: 数据或 None}}
         :rtype: Dict[str, Any]
         """
         report_date: date = report.report_date
@@ -155,6 +155,7 @@ class ChatReportShareService:
         return {
             "report_date": report_date.isoformat(),
             "slot_label": SLOT_LABELS.get(time_slot, time_slot),
+            "monthly": time_slot == MONTH_SLOT,
             "modules": {
                 "overview": overview or None,
                 "timeout": timeout_module,

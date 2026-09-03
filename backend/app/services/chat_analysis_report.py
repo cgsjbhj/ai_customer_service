@@ -1126,6 +1126,7 @@ class ChatAnalysisReportService:
                     is_timeout=e.is_timeout,
                     responder_type=e.responder_type,
                     assigned_staff_id=e.assigned_staff_id,
+                    report_date=e.report_date,
                 )
                 for e in slot_events
             ]
@@ -1466,6 +1467,7 @@ class ChatAnalysisReportService:
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]] = None,
+        distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
         按负责模式双轨聚合员工时效（独占 / 共享 + 未匹配回复人）。
@@ -1477,6 +1479,9 @@ class ChatAnalysisReportService:
         :param unmatched_message_count_by_wx: 未匹配回复人的全群口径消息量（未绑定群无绑定概念）；
             None 时回退使用 message_count_by_wx
         :type unmatched_message_count_by_wx: Optional[Dict[Optional[str], int]]
+        :param distinct_by_day: True 时各轨回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)，
+            每个自然日每个群记 1、整月累加；False（默认，日报）去重键为群id，同一群只计 1
+        :type distinct_by_day: bool
         :return: {exclusive, shared, unmatched_responders}
         :rtype: Dict[str, Any]
         """
@@ -1486,14 +1491,15 @@ class ChatAnalysisReportService:
         dept_ids = {e.department_id for e in events if e.department_id is not None}
         dept_name_map = await self._map_department_names(list(dept_ids))
         exclusive_track = AttributionStrategyFactory.resolve(MODE_EXCLUSIVE).aggregate(
-            exclusive_events, message_count_by_wx, dept_name_map
+            exclusive_events, message_count_by_wx, dept_name_map, distinct_by_day
         )
         shared_track = AttributionStrategyFactory.resolve(MODE_SHARED).aggregate(
-            shared_events, message_count_by_wx, dept_name_map
+            shared_events, message_count_by_wx, dept_name_map, distinct_by_day
         )
         unmatched_responders = self._aggregate_unmatched(
             none_events,
             unmatched_message_count_by_wx if unmatched_message_count_by_wx is not None else message_count_by_wx,
+            distinct_by_day,
         )
         return {
             "exclusive": exclusive_track,
@@ -1506,6 +1512,7 @@ class ChatAnalysisReportService:
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         groups: List[Tuple[str, str, List[Dict[str, Any]]]],
+        distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
         全群口径员工群回复统计（不区分绑定关系）：回复量(群)=该员工回复过的去重群数，发送消息总数=时段内消息量。
@@ -1521,6 +1528,9 @@ class ChatAnalysisReportService:
         :type message_count_by_wx: Dict[Optional[str], int]
         :param groups: 多群消息列表（用于未匹配回复人姓名兜底）
         :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)，
+            每个自然日每个群记 1、整月累加；False（默认，日报）去重键为群id，同一群只计 1
+        :type distinct_by_day: bool
         :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序），单项含 department_id/department_name
         :rtype: Dict[str, Any]
         """
@@ -1541,7 +1551,7 @@ class ChatAnalysisReportService:
             entry = by_wx.setdefault(
                 e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None, "department_id": None}
             )
-            entry["replied_rooms"].add(e.roomid)
+            entry["replied_rooms"].add((e.report_date, e.roomid) if distinct_by_day else e.roomid)
             if not entry["staff_name"] and e.staff_name:
                 entry["staff_name"] = e.staff_name
             if entry["department_id"] is None and e.department_id is not None:
@@ -1568,11 +1578,23 @@ class ChatAnalysisReportService:
     def _aggregate_unmatched(
         none_events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
+        distinct_by_day: bool = False,
     ) -> List[Dict[str, Any]]:
-        """未绑定群（mode=None）的人工回复按回复人聚合（去重群数 + 回合数 + 发送消息量）。
+        """
+        未绑定群（mode=None）的人工回复按回复人聚合（去重群数 + 回合数 + 发送消息量）。
 
         注意：此处仅收 staff_id 为 None 的未匹配回复人；未绑定群中已匹配员工的回复不进入任何轨道
         （设计意图：仅绑定组覆盖的群参与员工时效考核），如需考核请先完成绑定。
+
+        :param none_events: 未绑定模式全部事件
+        :type none_events: List[AttributionEvent]
+        :param message_count_by_wx: wx_user_id → 时段内发送消息量
+        :type message_count_by_wx: Dict[Optional[str], int]
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)；
+            False（默认，日报）去重键为群id
+        :type distinct_by_day: bool
+        :return: 未匹配回复人统计列表
+        :rtype: List[Dict[str, Any]]
         """
         by_wx: Dict[str, Dict[str, Any]] = {}
         for e in none_events:
@@ -1584,7 +1606,7 @@ class ChatAnalysisReportService:
                 e.responder_wx_user_id,
                 {"responder_wx_user_id": e.responder_wx_user_id, "replied_rooms": set(), "reply_count": 0},
             )
-            entry["replied_rooms"].add(e.roomid)
+            entry["replied_rooms"].add((e.report_date, e.roomid) if distinct_by_day else e.roomid)
             entry["reply_count"] += 1
         return [
             {

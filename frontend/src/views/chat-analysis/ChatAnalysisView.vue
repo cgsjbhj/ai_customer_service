@@ -235,9 +235,11 @@ const bucketColumns: DataTableColumns<BucketRow> = [
 ]
 
 // ── 表格列 ────────────────────────────────────────────
-const exclusiveColumns: DataTableColumns<StaffTimelinessItem> = [
+// 回复量列标题随报告模式区分：月报为群·日口径（每自然日每群记 1 整月累加），日报为时段内去重群数
+const repliedRoomTitle = computed(() => (isMonthly.value ? '回复量(群·日)' : '回复量(群)'))
+const exclusiveColumns = computed<DataTableColumns<StaffTimelinessItem>>(() => [
   { title: '员工 / 回复人', key: 'staff_name', width: 150, render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-' },
-  { title: '回复量(群)', key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: repliedRoomTitle.value, key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '发送消息量', key: 'message_count', width: 100, render: (r) => String(r.message_count ?? 0) },
   { title: '平均等待', key: 'avg_reply_seconds', width: 100, render: (r) => formatDuration(r.avg_reply_seconds) },
   { title: '中位等待', key: 'median_reply_seconds', width: 100, render: (r) => formatDuration(r.median_reply_seconds) },
@@ -245,17 +247,17 @@ const exclusiveColumns: DataTableColumns<StaffTimelinessItem> = [
   { title: '超时数', key: 'timeout_count', width: 80, render: (r) => String(r.timeout_count ?? 0) },
   { title: '超时率', key: 'timeout_rate', width: 80, render: (r) => formatRate(r.timeout_rate) },
   { title: '漏接', key: 'miss_count', width: 70, render: (r) => String(r.miss_count ?? 0) },
-]
-const sharedContribColumns: DataTableColumns<SharedIndividualContrib> = [
+])
+const sharedContribColumns = computed<DataTableColumns<SharedIndividualContrib>>(() => [
   { title: '首响员工', key: 'staff_name', width: 150, render: (r) => r.staff_name ?? r.responder_wx_user_id ?? '-' },
-  { title: '回复量(群)', key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: repliedRoomTitle.value, key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '首响次数', key: 'first_response_count', width: 90, render: (r) => String(r.first_response_count ?? 0) },
   { title: '发送消息量', key: 'message_count', width: 100, render: (r) => String(r.message_count ?? 0) },
   { title: '平均等待', key: 'avg_reply_seconds', width: 100, render: (r) => formatDuration(r.avg_reply_seconds) },
   { title: renderMetricHeader('P90', P90_TIP), key: 'p90_reply_seconds', width: 100, render: (r) => formatDuration(r.p90_reply_seconds) },
   { title: '超时数', key: 'timeout_count', width: 80, render: (r) => String(r.timeout_count ?? 0) },
   { title: '超时率', key: 'timeout_rate', width: 80, render: (r) => formatRate(r.timeout_rate) },
-]
+])
 
 // ── 员工回复时间分桶矩阵（行=员工姓名，列=回复时间段，值=次数）────────
 const REPLY_BUCKET_COLS: Array<{ key: keyof ReplyTimeBuckets; label: string }> = [
@@ -325,19 +327,19 @@ const sharedBucketRows = computed<StaffBucketMatrixRow[]>(() => {
   if (!shared) return []
   return shared.individual_contrib.map((s) => toMatrixRow(`s-s${s.staff_id}`, '', s))
 })
-const unmatchedColumns: DataTableColumns<UnmatchedResponder> = [
+const unmatchedColumns = computed<DataTableColumns<UnmatchedResponder>>(() => [
   { title: '回复人企微ID', key: 'responder_wx_user_id', width: 180 },
-  { title: '回复量(群)', key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: repliedRoomTitle.value, key: 'replied_room_count', width: 100, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '回合数', key: 'reply_count', width: 90, render: (r) => String(r.reply_count ?? 0) },
   { title: '发送消息量', key: 'message_count', width: 100, render: (r) => String(r.message_count ?? 0) },
-]
-// 员工群回复统计（全群口径，不区分绑定关系）
-const groupReplyColumns: DataTableColumns<GroupReplyStatsItem> = [
+])
+// 员工群回复统计（全群口径，不区分绑定关系）——回复量列标题随报告模式区分（月报群·日口径）
+const groupReplyColumns = computed<DataTableColumns<GroupReplyStatsItem>>(() => [
   { title: '企微id', key: 'responder_wx_user_id', width: 200 },
   { title: '员工名', key: 'staff_name', width: 140, render: (r) => r.staff_name || '-' },
-  { title: '回复量(群)', key: 'replied_room_count', width: 110, render: (r) => String(r.replied_room_count ?? 0) },
+  { title: repliedRoomTitle.value, key: 'replied_room_count', width: 110, render: (r) => String(r.replied_room_count ?? 0) },
   { title: '发送消息总数', key: 'message_count', width: 120, render: (r) => String(r.message_count ?? 0) },
-]
+])
 // 按部门分组展示：部门id升序、无部门归末尾「未分配部门」、组内保持回复量(群)降序；
 // 全部无部门信息（历史数据）返回 null，模板回退单张总表
 interface GroupReplyDepartmentGroup {
@@ -670,9 +672,10 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 二、员工时效（独占 / 共享 双轨） -->
+        <!-- 二、员工时效（独占 / 共享 双轨）—— 月报回复量为群·日口径 -->
         <n-collapse-item :title="`${sectionNo('staff')}、员工时效分布（独占 / 共享双轨）`" name="staff">
           <n-spin :show="loading.staff">
+            <div v-if="isMonthly" class="mb-2 text-xs text-gray-400">回复量口径：每个自然日每个群记 1 次，整月累加</div>
             <n-empty v-if="!staffTimeliness" description="暂无员工时效统计" />
             <template v-else>
               <!-- 独占组 -->
@@ -748,9 +751,10 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 三、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表） -->
+        <!-- 三、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表）—— 月报回复量为群·日口径 -->
         <n-collapse-item :title="`${sectionNo('groupReply')}、员工群回复统计（全群口径）`" name="groupReply">
           <n-spin :show="loading.groupReply">
+            <div v-if="isMonthly" class="mb-2 text-xs text-gray-400">回复量口径：每个自然日每个群记 1 次，整月累加</div>
             <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
             <template v-else-if="groupReplyGroups">
               <div v-for="group in groupReplyGroups" :key="group.departmentId" class="dept-group">

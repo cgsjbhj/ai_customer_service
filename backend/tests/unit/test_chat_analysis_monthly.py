@@ -18,6 +18,7 @@ from app.services.chat_analysis_monthly import (
     _month_days,
     _month_end,
 )
+from app.services.chat_analysis_report import ChatAnalysisReportService
 
 
 def _month_event(day: date, slot: str, **kw: Any) -> SimpleNamespace:
@@ -209,6 +210,51 @@ class TestProcessMonth:
         report = db.add.call_args[0][0]
         assert report.time_slot == "month"
         assert report.status == "succeeded"
+
+    async def test_aggregates_pass_room_day_scope(self) -> None:
+        """两处聚合调用均传 distinct_by_day=True（月报群·日口径）。"""
+        service, _db = _make_service()
+        service._replay_month_message_counts = AsyncMock(return_value=({}, {}, []))
+
+        await service.process_month(date(2026, 8, 1))
+
+        assert service.report_service._aggregate_staff_timeliness.await_args.kwargs.get("distinct_by_day") is True
+        assert service.report_service._aggregate_group_reply_stats.await_args.kwargs.get("distinct_by_day") is True
+
+    async def test_group_reply_stats_room_day_scope_end_to_end(self) -> None:
+        """
+        真实聚合链路：整月事件并集经群·日口径聚合——同群跨 2 日记 2、同日双槽只记 1。
+        :return: None
+        :rtype: None
+        """
+        service, db = _make_service()
+        events = [
+            _month_event(date(2026, 8, 1), "day"),
+            _month_event(date(2026, 8, 2), "day"),
+            _month_event(date(2026, 8, 2), "evening"),  # 同日同群不重复计
+        ]
+        service.repository.list_month_events = AsyncMock(return_value=events)
+        service._replay_month_message_counts = AsyncMock(return_value=({}, {"wx_zzg": 3}, []))
+        # 群回复统计走真实实现（部门名映射打桩，不触库），员工时效保持 mock
+        real_report_service = ChatAnalysisReportService(db)  # type: ignore[arg-type]
+
+        async def _stub_map(department_ids: List[int]) -> Dict[int, str]:
+            return {10: "交付服务组"}
+
+        real_report_service._map_department_names = _stub_map  # type: ignore[method-assign]
+        real_report_service._aggregate_staff_timeliness = AsyncMock(  # type: ignore[method-assign]
+            return_value={"exclusive": {}, "shared": {}, "unmatched_responders": []}
+        )
+        service.report_service = real_report_service
+
+        result = await service.process_month(date(2026, 8, 1))
+
+        assert result == "succeeded"
+        report = db.add.call_args[0][0]
+        items = report.group_reply_stats_json["items"]
+        assert len(items) == 1
+        assert items[0]["responder_wx_user_id"] == "wx_zzg"
+        assert items[0]["replied_room_count"] == 2
 
 
 class TestCorrespondenceCheck:

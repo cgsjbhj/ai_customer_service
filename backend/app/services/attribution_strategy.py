@@ -7,6 +7,7 @@
 # @Desc: 员工时效归责策略（Strategy 模式）— 独占个人归责 / 共享首响归属 + 团队漏接
 
 from dataclasses import dataclass
+from datetime import date
 from statistics import mean, median
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -70,6 +71,7 @@ class AttributionEvent:
     :ivar is_timeout: 是否超时（未回复为 None）
     :ivar responder_type: 回复人类型 1=机器人/2=员工/None=未回复
     :ivar assigned_staff_id: 指派负责人（独占群单人时回填，未回复归个人用）
+    :ivar report_date: 事件所属报告日期（月报群·日口径去重键用；日报单槽聚合不依赖）
     """
 
     staff_id: Optional[int]
@@ -82,6 +84,7 @@ class AttributionEvent:
     is_timeout: Optional[bool]
     responder_type: Optional[int]
     assigned_staff_id: Optional[int]
+    report_date: Optional[date] = None
 
 
 def _percentile(values: List[int], pct: float) -> Optional[float]:
@@ -143,6 +146,7 @@ class AttributionStrategy:
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         dept_name_map: Dict[int, str],
+        distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
         聚合本模式事件为双轨结构中的一轨。
@@ -153,6 +157,9 @@ class AttributionStrategy:
         :type message_count_by_wx: Dict[Optional[str], int]
         :param dept_name_map: 部门 ID → 名称
         :type dept_name_map: Dict[int, str]
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)；
+            False（默认，日报）去重键为群id
+        :type distinct_by_day: bool
         :return: 该轨聚合结果
         :rtype: Dict[str, Any]
         """
@@ -171,6 +178,7 @@ class ExclusiveAttribution(AttributionStrategy):
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         dept_name_map: Dict[int, str],
+        distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
         独占轨聚合：已回复归个人、未回复归 assigned_staff_id 漏接，按部门分组。
@@ -184,6 +192,9 @@ class ExclusiveAttribution(AttributionStrategy):
         :type message_count_by_wx: Dict[Optional[str], int]
         :param dept_name_map: 部门 ID → 名称
         :type dept_name_map: Dict[int, str]
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)；
+            False（默认，日报）去重键为群id
+        :type distinct_by_day: bool
         :return: {coverage, departments, unassigned_department_staffs}
         :rtype: Dict[str, Any]
         """
@@ -221,7 +232,7 @@ class ExclusiveAttribution(AttributionStrategy):
 
         for e in answered:
             entry = ensure(e.staff_id, e.staff_name, e.department_id, e.responder_wx_user_id)
-            entry["replied_rooms"].add(e.roomid)
+            entry["replied_rooms"].add((e.report_date, e.roomid) if distinct_by_day else e.roomid)
             entry["durations"].append(e.reply_duration_seconds)
             if e.is_timeout:
                 entry["timeout_count"] += 1
@@ -278,6 +289,7 @@ class SharedAttribution(AttributionStrategy):
         events: List[AttributionEvent],
         message_count_by_wx: Dict[Optional[str], int],
         dept_name_map: Dict[int, str],
+        distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
         共享轨聚合：首响归属记个人贡献；全员未回复计团队漏接。
@@ -289,6 +301,9 @@ class SharedAttribution(AttributionStrategy):
         :type message_count_by_wx: Dict[Optional[str], int]
         :param dept_name_map: 部门 ID → 名称
         :type dept_name_map: Dict[int, str]
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)；
+            False（默认，日报）去重键为群id
+        :type distinct_by_day: bool
         :return: {coverage, team, individual_contrib}
         :rtype: Dict[str, Any]
         """
@@ -316,14 +331,28 @@ class SharedAttribution(AttributionStrategy):
                 "team_miss_count": team_miss_count,
                 "team_miss_rate": _rate(team_miss_count, len(events)),
             },
-            "individual_contrib": _individual_contrib(answered, message_count_by_wx),
+            "individual_contrib": _individual_contrib(answered, message_count_by_wx, distinct_by_day),
         }
 
 
 def _individual_contrib(
-    answered: List[AttributionEvent], message_count_by_wx: Dict[Optional[str], int]
+    answered: List[AttributionEvent],
+    message_count_by_wx: Dict[Optional[str], int],
+    distinct_by_day: bool = False,
 ) -> List[Dict[str, Any]]:
-    """共享组个人首响贡献：按首回复人聚合；未分配部门员工（department_id 为空）不纳入统计。"""
+    """
+    共享组个人首响贡献：按首回复人聚合；未分配部门员工（department_id 为空）不纳入统计。
+
+    :param answered: 已回复且匹配员工的首响事件
+    :type answered: List[AttributionEvent]
+    :param message_count_by_wx: wx_user_id → 时段内发送消息量
+    :type message_count_by_wx: Dict[Optional[str], int]
+    :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)；
+        False（默认，日报）去重键为群id
+    :type distinct_by_day: bool
+    :return: 个人首响贡献列表
+    :rtype: List[Dict[str, Any]]
+    """
     per_staff: Dict[int, Dict[str, Any]] = {}
     for e in answered:
         entry = per_staff.get(e.staff_id)
@@ -340,7 +369,7 @@ def _individual_contrib(
             per_staff[e.staff_id] = entry
         if entry["department_id"] is None and e.department_id is not None:
             entry["department_id"] = e.department_id
-        entry["replied_rooms"].add(e.roomid)
+        entry["replied_rooms"].add((e.report_date, e.roomid) if distinct_by_day else e.roomid)
         entry["durations"].append(e.reply_duration_seconds)
         if e.is_timeout:
             entry["timeout_count"] += 1

@@ -69,7 +69,7 @@ def _timeout_event_dict(e: Any) -> Dict[str, Any]:
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 5  # v5: 月报分享页回复量改群·日口径并标注；v4: 月报分享页超时清单改为月区间+day 槽查询并标注口径
+_RENDER_VERSION = 6  # v6: 群回复统计改纯消息口径（发送即计入）并更新注记；v5: 月报回复量改群·日口径并标注
 
 
 def _extract_cos_key(access_url: str) -> str:

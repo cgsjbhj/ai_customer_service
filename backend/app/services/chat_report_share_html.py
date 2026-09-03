@@ -476,6 +476,7 @@ def _replied_room_header(monthly: bool) -> str:
 
 
 _MONTHLY_ROOM_SCOPE_NOTE = "回复量口径：每个自然日每个群记 1 次，整月累加"
+_GROUP_REPLY_SCOPE_NOTE_MONTHLY = "回复量口径：员工在群发送过消息即计入，每个自然日每个群记 1 次，整月累加"
 
 
 def _exclusive_headers(monthly: bool) -> List[str]:
@@ -704,8 +705,8 @@ def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
 
 def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     """
-    三、员工群回复统计（全群口径，与页面模块三对齐）：按部门分表展示，分组规则与前端一致——
-    存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
+    三、员工群回复统计（全群口径，纯消息口径：发送过消息即计入，与页面模块三对齐）：按部门分表展示，
+    分组规则与前端一致——存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
     部门为空的项归入末尾「未分配部门」表；全部无部门信息（历史数据）回退单张总表。
     :param items: 统计项列表
     :type items: List[Dict[str, Any]]
@@ -716,7 +717,7 @@ def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> 
     """
     if not any(i.get("department_id") is not None for i in items):
         table = _table(_group_reply_headers(monthly), _group_reply_rows(items))
-        return f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>{table}' if monthly else table
+        return f'<p class="hint">{_esc(_GROUP_REPLY_SCOPE_NOTE_MONTHLY)}</p>{table}' if monthly else table
 
     grouped: Dict[int, Dict[str, Any]] = {}
     unassigned: List[Dict[str, Any]] = []
@@ -731,7 +732,7 @@ def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> 
 
     parts: List[str] = []
     if monthly:
-        parts.append(f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>')
+        parts.append(f'<p class="hint">{_esc(_GROUP_REPLY_SCOPE_NOTE_MONTHLY)}</p>')
     for department_id in sorted(grouped):
         entry = grouped[department_id]
         parts.append(_dept_title(entry["department_name"] or "未命名部门"))

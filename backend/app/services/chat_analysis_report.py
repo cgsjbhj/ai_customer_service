@@ -1130,13 +1130,11 @@ class ChatAnalysisReportService:
                 )
                 for e in slot_events
             ]
-            # 员工时效双轨用绑定群口径；群回复统计与未匹配回复人保持全群口径
+            # 员工时效双轨用绑定群口径（配对事件）；群回复统计为纯消息口径（发送即计入，不受绑定过滤）
             staff_snapshot = await self._aggregate_staff_timeliness(
                 attribution_events, bound_message_count_by_wx, message_count_by_wx
             )
-            group_reply_stats = await self._aggregate_group_reply_stats(
-                attribution_events, message_count_by_wx, groups_raw
-            )
+            group_reply_stats = await self._aggregate_group_reply_stats(groups_raw, message_count_by_wx)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
@@ -1507,69 +1505,85 @@ class ChatAnalysisReportService:
             "unmatched_responders": unmatched_responders,
         }
 
+    async def _map_active_staff_by_wx(self, wx_user_ids: List[str]) -> Dict[str, Any]:
+        """
+        企微 userid → 在职员工映射（群回复统计的员工主数据匹配，独立方法便于测试打桩）。
+
+        :param wx_user_ids: 企微 userid 列表
+        :type wx_user_ids: List[str]
+        :return: wx_user_id → 员工 ORM（含 name / department_id）
+        :rtype: Dict[str, Any]
+        """
+        return await StaffRepository(self.db).map_active_by_wx_user_ids(wx_user_ids)
+
     async def _aggregate_group_reply_stats(
         self,
-        events: List[AttributionEvent],
+        messages_groups: List[Tuple[str, str, List[Dict[str, Any]]]],
         message_count_by_wx: Dict[Optional[str], int],
-        groups: List[Tuple[str, str, List[Dict[str, Any]]]],
         distinct_by_day: bool = False,
     ) -> Dict[str, Any]:
         """
-        全群口径员工群回复统计（不区分绑定关系）：回复量(群)=该员工回复过的去重群数，发送消息总数=时段内消息量。
+        全群口径员工群回复统计（纯消息口径，不依赖配对事件、不受绑定过滤）：回复量(群)=该员工
+        发送过消息的去重群数（发送即计入，无需客户提问配对），发送消息总数=时段内消息量。
 
-        与员工时效分析的区别：不按 responsibility_mode 过滤任何群（独占/共享/未绑定全部纳入）。
-        员工名三级兜底：事件 staff_name → 消息 from_user_name → "-"。
-        部门维度：department_id 取事件部门快照（生成时刻员工主数据所属部门，与员工时效口径一致）首个
-        非空值，department_name 为生成时刻部门名称快照；未匹配回复人两字段为空（渲染端归入"未分配部门"）。
+        与员工时效分析的区别：时效双轨走配对事件（绑定考核口径，非绑定员工回复被过滤）；
+        本统计直接扫过滤后群消息（sender_type=2），任何员工的发送都计入，衡量发言活跃度。
+        员工名三级兜底：在职员工主数据 name → 消息 from_user_name → "-"。
+        部门维度：department_id 取生成时刻在职员工主数据所属部门，department_name 为生成时刻部门名称
+        快照；未匹配员工主数据者两字段为空（渲染端归入"未分配部门"）。
 
-        :param events: 时段全部归责事件
-        :type events: List[AttributionEvent]
+        :param messages_groups: 多群过滤后消息列表（与消息量计数同一份口径）
+        :type messages_groups: List[Tuple[str, str, List[Dict[str, Any]]]]
         :param message_count_by_wx: wx_user_id → 时段内发送消息量
         :type message_count_by_wx: Dict[Optional[str], int]
-        :param groups: 多群消息列表（用于未匹配回复人姓名兜底）
-        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
-        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为 (报告日期, 群id)，
-            每个自然日每个群记 1、整月累加；False（默认，日报）去重键为群id，同一群只计 1
+        :param distinct_by_day: True 时回复量采用群·日口径（月报）：去重键为
+            (消息时间上海时区日期, 群id)，每个自然日每个群记 1、整月累加；
+            False（默认，日报）去重键为群id，同一群只计 1
         :type distinct_by_day: bool
         :return: {"items": [...]}，按回复量(群)降序（同量按企微id字典序），单项含 department_id/department_name
         :rtype: Dict[str, Any]
         """
         wx_name_map: Dict[str, str] = {}
-        for _roomid, _room_name, msgs in groups:
+        by_wx: Dict[str, Dict[str, Any]] = {}
+        for roomid, _room_name, msgs in messages_groups:
             for m in msgs:
                 if int(m.get("sender_type") or 0) != 2:
                     continue
                 uid = str(m.get("from_user") or "")
+                if not uid:
+                    continue
                 name = str(m.get("from_user_name") or "").strip()
-                if uid and name and uid not in wx_name_map:
+                if name and uid not in wx_name_map:
                     wx_name_map[uid] = name
+                entry = by_wx.setdefault(uid, {"replied_rooms": set()})
+                if distinct_by_day:
+                    day = datetime.fromtimestamp(int(m.get("msgtime") or 0) / 1000, tz=CST).date()
+                    entry["replied_rooms"].add((day, roomid))
+                else:
+                    entry["replied_rooms"].add(roomid)
 
-        by_wx: Dict[str, Dict[str, Any]] = {}
-        for e in events:
-            if e.responder_type != 2 or e.reply_duration_seconds is None or not e.responder_wx_user_id:
-                continue
-            entry = by_wx.setdefault(
-                e.responder_wx_user_id, {"replied_rooms": set(), "staff_name": None, "department_id": None}
-            )
-            entry["replied_rooms"].add((e.report_date, e.roomid) if distinct_by_day else e.roomid)
-            if not entry["staff_name"] and e.staff_name:
-                entry["staff_name"] = e.staff_name
-            if entry["department_id"] is None and e.department_id is not None:
-                entry["department_id"] = e.department_id
-
-        dept_ids = {v["department_id"] for v in by_wx.values() if v["department_id"] is not None}
+        staff_map = await self._map_active_staff_by_wx(list(by_wx.keys()))
+        dept_ids = {
+            getattr(staff, "department_id", None)
+            for staff in staff_map.values()
+            if getattr(staff, "department_id", None) is not None
+        }
         dept_name_map = await self._map_department_names(sorted(dept_ids))
 
         items = [
             {
                 "responder_wx_user_id": wx,
-                "staff_name": v["staff_name"] or wx_name_map.get(wx) or "-",
-                "department_id": v["department_id"],
-                "department_name": dept_name_map.get(v["department_id"], "") if v["department_id"] is not None else "",
-                "replied_room_count": len(v["replied_rooms"]),
+                "staff_name": getattr(staff_map.get(wx), "name", None) or wx_name_map.get(wx) or "-",
+                "department_id": getattr(staff_map.get(wx), "department_id", None),
+                "department_name": (
+                    dept_name_map.get(getattr(staff_map.get(wx), "department_id", None), "")
+                    if getattr(staff_map.get(wx), "department_id", None) is not None
+                    else ""
+                ),
+                "replied_room_count": len(entry["replied_rooms"]),
                 "message_count": message_count_by_wx.get(wx, 0),
             }
-            for wx, v in by_wx.items()
+            for wx, entry in by_wx.items()
         ]
         items.sort(key=lambda item: (-item["replied_room_count"], item["responder_wx_user_id"]))
         return {"items": items}

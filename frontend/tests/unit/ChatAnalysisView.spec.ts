@@ -459,9 +459,10 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     updateExpandedNames!(['overview', 'groupReply'])
     await flushPromises()
 
-    // 月报：回复量列标题为群·日口径，区块带口径注记；日报标题不含 ·日 后缀、无注记
+    // 月报：回复量列标题为群·日口径，区块带口径注记（消息口径：发送过消息即计入）；日报标题不含 ·日 后缀、无注记
     const text = wrapper.text()
     expect(text).toContain('回复量(群·日)')
+    expect(text).toContain('员工在群发送过消息即计入')
     expect(text).toContain('每个自然日每个群记 1 次，整月累加')
     expect(text).toContain('30')
     wrapper.unmount()
@@ -470,6 +471,7 @@ describe('ChatAnalysisView lazy load + dual track', () => {
     const daily = mountView()
     await flushPromises()
     expect(daily.text()).not.toContain('回复量(群·日)')
+    expect(daily.text()).not.toContain('发送过消息即计入')
     expect(daily.text()).not.toContain('每个自然日每个群记 1 次，整月累加')
     daily.unmount()
   })

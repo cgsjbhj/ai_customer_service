@@ -498,7 +498,8 @@ class TestMonthlyReplyRoomScope:
         # 员工时效（独占/共享/未匹配）与群回复统计各表均为群·日表头
         assert doc.count("回复量(群·日)") >= 4
         assert "回复量(群)" not in doc.replace("回复量(群·日)", "")
-        # 口径注记渲染为 hint 行
+        # 口径注记渲染为 hint 行：员工时效（事件口径）与群回复统计（消息口径）文案并存
+        assert "员工在群发送过消息即计入" in doc
         assert "每个自然日每个群记 1 次，整月累加" in doc
         assert 'class="hint"' in doc
 
@@ -507,6 +508,7 @@ class TestMonthlyReplyRoomScope:
         assert "回复量(群)" in doc
         assert "回复量(群·日)" not in doc
         assert "每个自然日每个群记 1 次" not in doc
+        assert "发送过消息即计入" not in doc
 
     def test_monthly_flag_defaults_false_for_legacy_context(self):
         """历史 context 无 monthly 键时按日报渲染（向后兼容）。"""

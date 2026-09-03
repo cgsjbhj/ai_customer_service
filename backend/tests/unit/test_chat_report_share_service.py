@@ -201,8 +201,8 @@ class TestBuildMonthContext:
 
 
 def test_render_version_bumped_for_month_timeout_scope():
-    """渲染版本随月报清单口径变更升版（旧月报分享链接自动失效重渲染）。"""
-    assert _RENDER_VERSION == 4
+    """渲染版本随报告口径变更升版（旧分享链接自动失效重渲染）：v6=群回复统计消息口径，v5=回复量群·日口径。"""
+    assert _RENDER_VERSION == 6
 
 
 class TestCreateOrReuse:

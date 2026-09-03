@@ -6,7 +6,7 @@
 # @Date: 2026/8/31
 # @Desc: 聊天分析月报服务单测 — month 槽落库 / 无 LLM 栏目 / 幂等重建 / 对应性核对告警
 
-from datetime import date
+from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
@@ -18,7 +18,7 @@ from app.services.chat_analysis_monthly import (
     _month_days,
     _month_end,
 )
-from app.services.chat_analysis_report import ChatAnalysisReportService
+from app.services.chat_analysis_report import CST, ChatAnalysisReportService
 
 
 def _month_event(day: date, slot: str, **kw: Any) -> SimpleNamespace:
@@ -221,27 +221,43 @@ class TestProcessMonth:
         assert service.report_service._aggregate_staff_timeliness.await_args.kwargs.get("distinct_by_day") is True
         assert service.report_service._aggregate_group_reply_stats.await_args.kwargs.get("distinct_by_day") is True
 
-    async def test_group_reply_stats_room_day_scope_end_to_end(self) -> None:
+    async def test_group_reply_stats_message_scope_end_to_end(self) -> None:
         """
-        真实聚合链路：整月事件并集经群·日口径聚合——同群跨 2 日记 2、同日双槽只记 1。
+        真实聚合链路（纯消息口径）：整月过滤后消息按群·日聚合——同群跨 2 日记 2、
+        同日 day/evening 只记 1；不依赖配对事件（events 为空亦计入，不受绑定过滤）。
         :return: None
         :rtype: None
         """
+
+        def _msg_at(day: int, hour: int) -> Dict[str, Any]:
+            ts = int(datetime(2026, 8, day, hour, 0, tzinfo=CST).timestamp() * 1000)
+            return {
+                "msgid": f"m-{day}-{hour}",
+                "sender_type": 2,
+                "from_user": "wx_zzg",
+                "from_user_name": "张志高",
+                "msgtime": ts,
+                "content": "x",
+            }
+
         service, db = _make_service()
-        events = [
-            _month_event(date(2026, 8, 1), "day"),
-            _month_event(date(2026, 8, 2), "day"),
-            _month_event(date(2026, 8, 2), "evening"),  # 同日同群不重复计
+        service.repository.list_month_events = AsyncMock(return_value=[])  # 无任何配对事件
+        month_groups: List[Tuple[str, str, List[Dict[str, Any]]]] = [
+            ("room-1", "群一", [_msg_at(1, 10), _msg_at(2, 10)]),
+            ("room-1", "群一", [_msg_at(2, 21)]),  # 同日 evening 槽，与同日 day 消息不重复计
         ]
-        service.repository.list_month_events = AsyncMock(return_value=events)
-        service._replay_month_message_counts = AsyncMock(return_value=({}, {"wx_zzg": 3}, []))
-        # 群回复统计走真实实现（部门名映射打桩，不触库），员工时效保持 mock
+        service._replay_month_message_counts = AsyncMock(return_value=({}, {"wx_zzg": 3}, month_groups))
+        # 群回复统计走真实实现（部门名/在职主数据打桩，不触库），员工时效保持 mock
         real_report_service = ChatAnalysisReportService(db)  # type: ignore[arg-type]
 
         async def _stub_map(department_ids: List[int]) -> Dict[int, str]:
             return {10: "交付服务组"}
 
+        async def _stub_staff(wx_user_ids: List[str]) -> Dict[str, Any]:
+            return {"wx_zzg": SimpleNamespace(name="张志高", department_id=10)}
+
         real_report_service._map_department_names = _stub_map  # type: ignore[method-assign]
+        real_report_service._map_active_staff_by_wx = _stub_staff  # type: ignore[method-assign]
         real_report_service._aggregate_staff_timeliness = AsyncMock(  # type: ignore[method-assign]
             return_value={"exclusive": {}, "shared": {}, "unmatched_responders": []}
         )
@@ -254,7 +270,9 @@ class TestProcessMonth:
         items = report.group_reply_stats_json["items"]
         assert len(items) == 1
         assert items[0]["responder_wx_user_id"] == "wx_zzg"
+        assert items[0]["staff_name"] == "张志高"
         assert items[0]["replied_room_count"] == 2
+        assert items[0]["message_count"] == 3
 
 
 class TestCorrespondenceCheck:

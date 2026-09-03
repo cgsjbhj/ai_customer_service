@@ -751,10 +751,10 @@ async function onSharePush(): Promise<void> {
           </n-spin>
         </n-collapse-item>
 
-        <!-- 三、员工群回复统计（全群口径，不区分绑定关系；按部门分表，历史数据回退单表）—— 月报回复量为群·日口径 -->
+        <!-- 三、员工群回复统计（全群口径，纯消息口径：发送过消息即计入，不依赖配对/绑定；按部门分表，历史数据回退单表） -->
         <n-collapse-item :title="`${sectionNo('groupReply')}、员工群回复统计（全群口径）`" name="groupReply">
           <n-spin :show="loading.groupReply">
-            <div v-if="isMonthly" class="mb-2 text-xs text-gray-400">回复量口径：每个自然日每个群记 1 次，整月累加</div>
+            <div v-if="isMonthly" class="mb-2 text-xs text-gray-400">回复量口径：员工在群发送过消息即计入，每个自然日每个群记 1 次，整月累加</div>
             <n-empty v-if="!groupReplyStats || !groupReplyStats.length" description="暂无员工群回复统计" />
             <template v-else-if="groupReplyGroups">
               <div v-for="group in groupReplyGroups" :key="group.departmentId" class="dept-group">

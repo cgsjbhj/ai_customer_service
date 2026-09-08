@@ -248,10 +248,13 @@ async def _send_message_webhook(
     """
     Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
     """
-    # 取真实客户端 IP: 经 ingress 转发后 TCP 对端是 ingress pod, 有机云真实 IP 在 X-Forwarded-For 首位
+    # 取真实客户端 IP: 经 ingress 转发后 TCP 对端是 ingress pod, 真实来源在 X-Forwarded-For 链上
     # (信任前提: pod 不直接暴露公网, 流量必经 ingress, 外部无法伪造 XFF)
-    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    client_host = forwarded or (request.client.host if request.client else "unknown")
+    xff_chain = request.headers.get("X-Forwarded-For", "")
+    forwarded = xff_chain.split(",")[0].strip()
+    peer_host = request.client.host if request.client else "unknown"
+    client_host = forwarded or peer_host
+    logger.info(f"webhook 来源 IP 解析: xff_chain=[{xff_chain}], peer={peer_host}, resolved={client_host}")
     whitelist = settings.WEBHOOK_IP_WHITELIST
     if whitelist and client_host not in whitelist:
         logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")

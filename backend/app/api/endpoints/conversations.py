@@ -248,9 +248,12 @@ async def _send_message_webhook(
     """
     Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
     """
-    client_host = request.client.host if request.client else "unknown"
+    # 取真实客户端 IP: 经 ingress 转发后 TCP 对端是 ingress pod, 有机云真实 IP 在 X-Forwarded-For 首位
+    # (信任前提: pod 不直接暴露公网, 流量必经 ingress, 外部无法伪造 XFF)
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    client_host = forwarded or (request.client.host if request.client else "unknown")
     whitelist = settings.WEBHOOK_IP_WHITELIST
-    if whitelist and request.client and request.client.host not in whitelist:
+    if whitelist and client_host not in whitelist:
         logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
         raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 

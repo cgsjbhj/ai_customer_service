@@ -102,7 +102,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """
-    将请求参数校验异常映射为统一错误响应 (422)
+    将请求参数校验异常映射为统一错误响应 (422), 并记录原始请求体与字段级错误详情日志
     :param request: 请求对象
     :type request: Request
     :param exc: 校验异常
@@ -110,6 +110,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     :return: 统一错误响应
     :rtype: JSONResponse
     """
+    body_bytes = await request.body()
+    body_text = body_bytes.decode("utf-8", errors="replace")
+    logger.warning(
+        f"请求参数校验失败: {request.method} {request.url.path}, "
+        f"body={body_text[:2000]}(len={len(body_text)}), errors={exc.errors()}"
+    )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content=build_error_body(ErrorCode.INVALID_REQUEST, "请求参数校验失败", data=exc.errors()),

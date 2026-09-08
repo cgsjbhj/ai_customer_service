@@ -92,6 +92,10 @@ class ImageMergeStage(WebhookStage):
                 logger.info(f"webhook 图片两段合并完成: message_id={request.messageId}")
                 ctx.request = merged
                 return StageResult.CONTINUE
+            logger.warning(
+                f"webhook 图片二段无缓存, 短路丢弃: message_id={request.messageId}, "
+                f"conversation_id={request.conversationId}"
+            )
             return StageResult.SHORT_CIRCUIT
 
         if request.pic:
@@ -122,7 +126,16 @@ class MentionStripStage(WebhookStage):
         robot_name = ctx.config_entry.get("robot_name", "")
         original = ctx.request.content
         stripped = MentionParser.parse(original, robot_name, ctx.request.isGroupChat)
+        if original != stripped:
+            logger.info(
+                f"webhook @剥离: message_id={ctx.request.messageId}, robot_name={robot_name}, "
+                f"before={original[:50]}(len={len(original)}), after={stripped[:50]}(len={len(stripped)})"
+            )
         if original and not stripped:
+            logger.warning(
+                f"webhook @剥离后为空, 短路不发任务: message_id={ctx.request.messageId}, "
+                f"robot_name={robot_name}, original={original[:50]}(len={len(original)})"
+            )
             return StageResult.SHORT_CIRCUIT
         ctx.request = ctx.request.model_copy(update={"content": stripped})
         return StageResult.CONTINUE
@@ -161,7 +174,9 @@ class PublishStage(WebhookStage):
         producer = RedisStreamProducer(stream=WEBHOOK_TASK_STREAM)
         await producer.publish_json(payload.model_dump(), stream=WEBHOOK_TASK_STREAM)
         logger.info(
-            f"webhook 任务已发布: session_id={ctx.session_id}, agent_id={ctx.agent_id}, robot_key={ctx.robot_key}"
+            f"webhook 任务已发布: session_id={ctx.session_id}, agent_id={ctx.agent_id}, "
+            f"robot_key={ctx.robot_key}, message_id={request.messageId}, "
+            f"conversation_id={request.conversationId}, msg_type={request.contentType}"
         )
         return StageResult.CONTINUE
 
@@ -191,6 +206,9 @@ class WebhookPipeline:
         """
         for stage in self._stages:
             result = await stage.process(ctx)
+            logger.info(
+                f"webhook stage 完成: stage={stage.name}, result={result.value}, message_id={ctx.request.messageId}"
+            )
             if result is not StageResult.CONTINUE:
                 return result
         return StageResult.CONTINUE

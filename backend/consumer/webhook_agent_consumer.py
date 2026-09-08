@@ -19,6 +19,7 @@ from app.models.conversation import Conversation
 from consumer.base_consumer import BaseConsumer, PermanentConsumerError
 from consumer.queue_names import WEBHOOK_AGENT_TASK_QUEUE
 from utils.logger_setup import logger, set_request_id
+from utils.time_utils import _now_ms
 
 
 class WebhookAgentConsumer(BaseConsumer):
@@ -58,19 +59,27 @@ class WebhookAgentConsumer(BaseConsumer):
         pic = task.get("pic", "")
         is_group_chat = task.get("is_group_chat", False)
         history = task.get("history", [])
+        message_id = task.get("message_id", "")
 
         set_request_id(session_id)
         logger.info(
-            "webhook 消费开始: session_id={}, agent_id={}, robot_key={}, send_source={}".format(
-                session_id, agent_id, robot_key, send_source
-            )
+            f"webhook 消费开始: session_id={session_id}, agent_id={agent_id}, robot_key={robot_key}, "
+            f"send_source={send_source}, conversation_id={conversation_id}, message_id={message_id}, "
+            f"msg_type={msg_type}, is_group_chat={is_group_chat}, "
+            f"content={content[:50]}(len={len(content)}), pic={'yes' if pic else 'no'}"
         )
 
+        start_ms = _now_ms()
         try:
             reply = await call_agent(agent_id, session_id, user_id, history, content)
         except Exception as exc:
-            logger.exception("call_agent 失败: session_id={}".format(session_id))
+            logger.exception(f"call_agent 失败: session_id={session_id}")
             raise PermanentConsumerError("call_agent 异常") from exc
+        reply_text = str(reply or "")
+        logger.info(
+            f"webhook call_agent 完成: session_id={session_id}, duration={_now_ms() - start_ms}ms, "
+            f"reply={reply_text[:50]}(len={len(reply_text)})"
+        )
 
         # 通过适配器回发
         cfg = webhook_config.resolve(robot_key)
@@ -80,12 +89,21 @@ class WebhookAgentConsumer(BaseConsumer):
         adapter = YJYAdapter(robot_key, cfg)
         msg_type_str = "image" if (msg_type == 7 and pic) else "text"
         send_ok = await adapter.send_message(reply, conversation_id, is_group_chat, msg_type_str, pic)
-        if not send_ok:
-            logger.error("webhook 回发失败: robot_key={}, conversation_id={}".format(robot_key, conversation_id))
+        if send_ok:
+            logger.info(
+                f"webhook 回发成功: robot_key={robot_key}, conversation_id={conversation_id}, "
+                f"msg_type_str={msg_type_str}"
+            )
+        else:
+            logger.error(
+                f"webhook 回发失败: robot_key={robot_key}, conversation_id={conversation_id}, "
+                f"msg_type_str={msg_type_str}"
+            )
 
         # PG 写入
         async with AsyncSessionLocal() as db:
             await _write_conversation(db, session_id, agent_id, content, reply, client, user_id)
+        logger.info(f"webhook 消费完成: session_id={session_id}, conversation_id={conversation_id}")
 
 
 async def _write_conversation(

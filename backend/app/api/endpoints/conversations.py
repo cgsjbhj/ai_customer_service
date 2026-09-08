@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AGENT_META, AGENT_REGISTRY
 from app.api.deps import get_current_user, get_current_user_optional, get_db
-from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
@@ -44,6 +43,8 @@ from app.services.webhook_service import WebhookService
 from utils.logger_setup import logger
 from utils.producer import TaskPayload, create_producer
 from utils.time_utils import _now_ms
+
+# 恢复 IP 白名单时需: ① 取消下方 _send_message_webhook 中白名单校验的注释 ② 恢复 settings import
 
 router = APIRouter(tags=["conversations"])
 
@@ -251,14 +252,20 @@ async def _send_message_webhook(
     # 取真实客户端 IP: 经 ingress 转发后 TCP 对端是 ingress pod, 真实来源在 X-Forwarded-For 链上
     # (信任前提: pod 不直接暴露公网, 流量必经 ingress, 外部无法伪造 XFF)
     xff_chain = request.headers.get("X-Forwarded-For", "")
+    x_real_ip = request.headers.get("X-Real-IP", "")
     forwarded = xff_chain.split(",")[0].strip()
     peer_host = request.client.host if request.client else "unknown"
     client_host = forwarded or peer_host
-    logger.info(f"webhook 来源 IP 解析: xff_chain=[{xff_chain}], peer={peer_host}, resolved={client_host}")
-    whitelist = settings.WEBHOOK_IP_WHITELIST
-    if whitelist and client_host not in whitelist:
-        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
-        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+    logger.info(
+        f"webhook 来源 IP 解析: xff_chain=[{xff_chain}], x_real_ip=[{x_real_ip}], "
+        f"peer={peer_host}, resolved={client_host}"
+    )
+    # TODO: 临时禁用 IP 白名单 (2026-09-08 排障): 有机云真实 IP 被公司 LB + ingress 双跳覆盖,
+    #       XFF 取到的只有网关 IP; 待 ingress 开启 use-forwarded-headers 透传后恢复校验
+    # whitelist = settings.WEBHOOK_IP_WHITELIST
+    # if whitelist and client_host not in whitelist:
+    #     logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
+    #     raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 
     content_text = req.content or ""
     logger.info(

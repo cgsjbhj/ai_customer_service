@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AGENT_META, AGENT_REGISTRY
 from app.api.deps import get_current_user, get_current_user_optional, get_db
+from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
@@ -262,10 +263,10 @@ async def _send_message_webhook(
     )
     # TODO: 临时禁用 IP 白名单 (2026-09-08 排障): 有机云真实 IP 被公司 LB + ingress 双跳覆盖,
     #       XFF 取到的只有网关 IP; 待 ingress 开启 use-forwarded-headers 透传后恢复校验
-    # whitelist = settings.WEBHOOK_IP_WHITELIST
-    # if whitelist and client_host not in whitelist:
-    #     logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
-    #     raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+    whitelist = settings.WEBHOOK_IP_WHITELIST
+    if whitelist and client_host not in whitelist:
+        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
+        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 
     content_text = req.content or ""
     logger.info(

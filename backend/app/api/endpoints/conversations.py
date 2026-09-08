@@ -249,6 +249,11 @@ async def _send_message_webhook(
     Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
     """
     client_host = request.client.host if request.client else "unknown"
+    whitelist = settings.WEBHOOK_IP_WHITELIST
+    if whitelist and request.client and request.client.host not in whitelist:
+        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
+        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+
     content_text = req.content or ""
     logger.info(
         f"webhook 请求进入: robotKey={req.robotKey}, conversationId={req.conversationId}, "
@@ -256,10 +261,6 @@ async def _send_message_webhook(
         f"isGroupChat={req.isGroupChat}, pic={'yes' if req.pic else 'no'}, "
         f"content={content_text[:50]}(len={len(content_text)}), ip={client_host}"
     )
-    whitelist = settings.WEBHOOK_IP_WHITELIST
-    if whitelist and request.client and request.client.host not in whitelist:
-        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}, whitelist={whitelist}")
-        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 
     config_entry = webhook_config.resolve(req.robotKey)
     if config_entry is None:

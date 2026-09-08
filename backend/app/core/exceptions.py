@@ -6,6 +6,7 @@
 # @Date: 2026/7/6
 # @Desc: 业务异常基类、统一错误响应与全局异常处理器
 
+import re
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Request, status
@@ -25,6 +26,25 @@ _STATUS_TO_CODE: Dict[int, ErrorCode] = {
     404: ErrorCode.NOT_FOUND,
     500: ErrorCode.INTERNAL_ERROR,
 }
+
+# 凭据类 JSON 键脱敏正则 (CWE-532 防护): 命中 password/token/secret/api_key/access_key 等词干的键, 其值遮蔽为 ***
+_REDACT_PATTERN = re.compile(
+    r'("(?:[a-z_]*(?:password|passwd|pwd|token|secret|api_?key|access_key|credential)[a-z_]*)"\s*:\s*)'
+    r'("[^"]*"|[^,}\s]+)',
+    re.IGNORECASE,
+)
+
+
+def _redact_sensitive_fields(text: str) -> str:
+    """
+    遮蔽文本中常见凭据类 JSON 字段的值 (如 password/token/secret/api_key)
+
+    :param text: 待脱敏文本
+    :type text: str
+    :return: 凭据值被替换为 *** 的文本
+    :rtype: str
+    """
+    return _REDACT_PATTERN.sub(r'\1"***"', text)
 
 
 class AppException(Exception):
@@ -114,7 +134,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     body_text = body_bytes.decode("utf-8", errors="replace")
     logger.warning(
         f"请求参数校验失败: {request.method} {request.url.path}, "
-        f"body={body_text[:2000]}(len={len(body_text)}), errors={exc.errors()}"
+        f"body={_redact_sensitive_fields(body_text[:2000])}(len={len(body_text)}), errors={exc.errors()}"
     )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

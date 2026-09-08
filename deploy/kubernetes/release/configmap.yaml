@@ -32,8 +32,8 @@ data:
   QDRANT_HTTP_PORT: "6333"
 
   # ── LLM ──
-  LLM_BASE_URL: "https://api.deepseek.com"
-  LLM_MODEL: "deepseek-v4-flash"
+  LLM_BASE_URL: "https://open.bigmodel.cn/api/coding/paas/v4"
+  LLM_MODEL: "glm-5.3-flash"
 
   # ── CORS（JSON 数组格式）──
   CORS_ORIGINS: '["*"]'

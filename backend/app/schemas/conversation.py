@@ -6,7 +6,9 @@
 # @Date: 2026/7/9
 # @Desc: 对话模块 Pydantic Schema (请求/响应)
 
-from typing import List, Optional
+from typing import Any, List, Optional
+
+from pydantic import field_validator
 
 from app.schemas.common import CSTBaseModel
 
@@ -59,6 +61,21 @@ class SendMessageRequest(CSTBaseModel):
     messageId: Optional[str] = None
     senderName: Optional[str] = None
     senderId: Optional[str] = None
+
+    @field_validator("senderId", mode="before")
+    @classmethod
+    def _sender_id_coerce(cls, v: Any) -> Any:
+        """
+        有机云 senderId 可能以 int 形式上送 (企微用户ID), Pydantic v2 不做 int→str 自动转换, 入口归一化为 str
+
+        :param v: 原始字段值
+        :type v: Any
+        :return: int 归一化为 str 后的值, 其余原样返回
+        :rtype: Any
+        """
+        if isinstance(v, int) and not isinstance(v, bool):
+            return str(v)
+        return v
 
 
 class DeleteConversationRequest(CSTBaseModel):

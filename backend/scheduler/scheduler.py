@@ -151,7 +151,7 @@ def register_tasks(scheduler: AsyncIOScheduler, redis_url: Optional[str] = None)
 # （会触发 jieba.initialize()，破坏 C-SDK 预加载顺序，详见 scheduler/main.py 注释）。
 _TASK_MODULES: Tuple[str, ...] = (
     "scheduler.chat_analysis.report_task",
-    # 每日报告分享链接推送（08:30，REPORT_SHARE_AUTO_PUSH 开关控制）
+    # 每日报告分享链接推送（09:30，REPORT_SHARE_AUTO_PUSH 开关控制）
     "scheduler.chat_analysis.share_push_task",
     # 报告分享文件过期清理（04:00，与 Redis token TTL 同步到期）
     "scheduler.chat_analysis.share_cleanup_task",

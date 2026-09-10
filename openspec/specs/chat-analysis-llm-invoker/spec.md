@@ -4,6 +4,7 @@
 聊天分析 LLM 调用器：json_mode 结构化调用、瞬态重试、兜底纠错、分块并发与 token 用量提取记录。
 
 ## Requirements
+
 ### Requirement: json_mode 结构化调用
 
 `invoke_json` SHALL 使用 `with_structured_output(method="json_mode")`（即 `response_format=json_object`）调用 LLM，不发送 tools/tool_choice；目标 JSON Schema SHALL 以文本形式注入 system prompt。json_mode 调用返回结果 SHALL 通过 Pydantic 模型校验后返回。
@@ -58,7 +59,7 @@ json_mode 链路失败后 SHALL 降级为 plain ainvoke + 围栏归一化 + Pyda
 
 ### Requirement: 并发 map_reduce 分块调用
 
-`map_invoke` SHALL 使用 `asyncio.Semaphore`（并发上限 200）对每个文本块并发调用 `invoke_json`；单块失败 SHALL 记录日志后丢弃该块，不阻断其他块；返回结果 SHALL 仅含成功块且顺序与输入一致。
+`map_invoke` SHALL 使用 `asyncio.Semaphore`（并发上限 5）对每个文本块并发调用 `invoke_json`；单块失败 SHALL 记录日志后丢弃该块，不阻断其他块；返回结果 SHALL 仅含成功块且顺序与输入一致。
 
 #### Scenario: 单块失败不影响其他块
 
@@ -68,7 +69,7 @@ json_mode 链路失败后 SHALL 降级为 plain ainvoke + 围栏归一化 + Pyda
 #### Scenario: 并发受信号量限制
 
 - **WHEN** 传入 300 个文本块
-- **THEN** 任意时刻最多 200 个 `invoke_json` 调用在执行
+- **THEN** 任意时刻最多 5 个 `invoke_json` 调用在执行
 
 ### Requirement: JSON 输出格式强约束注入
 

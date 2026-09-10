@@ -31,5 +31,5 @@
   > 与本变更无关；经用户确认不修，留待相关负责人处理。本变更涉及的测试全部通过。
 - [x] 3.2 本地起调度器冒烟：确认任务注册日志中 `daily_chat_report_share_push` 以
   hour=9/minute=30 注册且无注册报错（观测「定时任务注册完成」日志）
-- [ ] 3.3 归档前运行 `npx -y @fission-ai/openspec validate
+- [x] 3.3 归档前运行 `npx -y @fission-ai/openspec validate
   "chat-analysis-concurrency-and-push-time"` 确认 delta spec 校验通过

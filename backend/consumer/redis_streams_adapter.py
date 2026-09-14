@@ -9,7 +9,7 @@
 import hashlib
 import os
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
 
 from faststream.exceptions import RejectMessage
 from faststream.message import StreamMessage
@@ -105,18 +105,40 @@ def build_redis_stream_topologies(
     }
 
 
-async def decode_raw_message(message: StreamMessage[Any]) -> bytes:
+async def decode_raw_message(message: StreamMessage[Any]) -> Tuple[bytes, str]:
     """
-    从 FastStream 通用消息中提取未经业务解包的原始字节
+    从 FastStream 通用消息中提取未经业务解包的原始字节与 Redis Stream 条目 ID
     :param message: FastStream 已解析但尚未解码的通用消息
     :type message: StreamMessage[Any]
-    :return: 原始消息字节
-    :rtype: bytes
+    :return: (原始消息字节, stream 条目 ID) 二元组, 条目 ID 供消费终态后 XDEL
+    :rtype: Tuple[bytes, str]
     :raises TypeError: 当 Broker 提供的消息体不是字节时
+
+    注意: StreamMessage.message_id 是 FastStream 生成的随机 UUID (gen_cor_id),
+    并非 Redis Stream 条目 ID —— 条目 ID 仅存在于 raw_message["message_ids"] 中
+    (由 XREADGROUP 原始响应构造, 见 stream_subscriber)。
     """
     if not isinstance(message.body, bytes):
         raise TypeError("Redis Streams 原始消息体必须是 bytes")
-    return message.body
+    return message.body, _extract_entry_id(message)
+
+
+def _extract_entry_id(message: StreamMessage[Any]) -> str:
+    """
+    从 FastStream 通用消息的 raw_message 中提取 Redis Stream 条目 ID
+    :param message: FastStream 已解析但尚未解码的通用消息
+    :type message: StreamMessage[Any]
+    :return: 条目 ID 字符串, 形态异常 (非 dict / 无 message_ids) 时返回空串
+    :rtype: str
+    """
+    raw = message.raw_message
+    if not isinstance(raw, dict):
+        return ""
+    message_ids = raw.get("message_ids")
+    if not message_ids:
+        return ""
+    first_id = message_ids[0]
+    return first_id.decode() if isinstance(first_id, bytes) else str(first_id)
 
 
 def build_message_digest(raw_message: bytes) -> str:
@@ -185,27 +207,34 @@ class RedisStreamsAdapter(BrokerAdapter):
             ack_policy=AckPolicy.REJECT_ON_ERROR,
             max_workers=consumer.max_workers,
         )
-        subscriber(self._build_handler(consumer))
+        subscriber(self._build_handler(consumer, topology.stream_name))
         self._registered_queue_names.add(consumer.queue_name)
 
-    def _build_handler(self, consumer: BaseConsumer) -> Callable[[bytes], Awaitable[None]]:
+    def _build_handler(self, consumer: BaseConsumer, stream_name: str) -> Callable[..., Awaitable[None]]:
         """
-        构建将通用消费结果映射为 Redis XACK 或保留 PEL 的订阅处理函数
+        构建将通用消费结果映射为 Redis XACK/XDEL 或保留 PEL 的订阅处理函数
         :param consumer: 中间件无关的业务消费者实例
         :type consumer: BaseConsumer
+        :param stream_name: 订阅的 Redis Stream 名称 (XDEL 目标)
+        :type stream_name: str
         :return: FastStream Redis subscriber 处理函数
-        :rtype: Callable[[bytes], Awaitable[None]]
+        :rtype: Callable[..., Awaitable[None]]
         """
 
-        async def handle_message(raw_message: bytes) -> None:
+        async def handle_message(decoded: Tuple[bytes, str]) -> None:
             """
-            消费原始消息并应用 Redis Streams 确认语义
-            :param raw_message: Redis Stream 原始消息字节
-            :type raw_message: bytes
+            消费原始消息并应用 Redis Streams 确认与删除语义
+
+            消费终态 (SUCCESS/DROP) 后 XDEL 删除 stream 条目 (条目生命周期管理),
+            RETRY 保留条目 (供未来重投机制), XDEL 失败仅告警不阻断确认流程。
+
+            :param decoded: (原始消息字节, stream 条目 ID) 二元组 (decoder 返回值整体注入)
+            :type decoded: Tuple[bytes, str]
             :return: None
             :rtype: None
             :raises RejectMessage: 当消息需要保留在 Pending Entries List 时
             """
+            raw_message, message_id = decoded
             result = await consumer.consume(raw_message)
             if result is ConsumerResult.RETRY:
                 raise RejectMessage()
@@ -215,8 +244,37 @@ class RedisStreamsAdapter(BrokerAdapter):
                     raw_message_size=len(raw_message),
                     message_digest=build_message_digest(raw_message),
                 ).warning("永久失败消息已丢弃并确认")
+            await self._xdel_entry(stream_name, message_id)
 
         return handle_message
+
+    async def _xdel_entry(self, stream_name: str, message_id: str) -> None:
+        """
+        删除已消费终态的 stream 条目 (尽力而为)
+
+        复用 broker 已建连接 (FastStream 内即 redis.asyncio 客户端), 不新建连接池;
+        失败仅记 warning, 不阻断 XACK 确认流程 (残留条目由 maxlen 自然修剪)。
+
+        :param stream_name: Redis Stream 名称
+        :type stream_name: str
+        :param message_id: stream 条目 ID, 空串表示未取到 (形态异常), 直接跳过
+        :type message_id: str
+        :return: None
+        :rtype: None
+        """
+        if not message_id:
+            logger.warning(f"未取到 stream 条目 ID, 跳过 XDEL: stream={stream_name}")
+            return
+        connection = getattr(self._broker, "_connection", None)
+        if connection is None:
+            logger.warning(f"broker 连接不可用, 跳过 XDEL: stream={stream_name}, message_id={message_id}")
+            return
+        try:
+            await connection.xdel(stream_name, message_id)
+        except Exception as exc:
+            logger.warning(
+                f"XDEL 失败 (残留条目由 maxlen 修剪): stream={stream_name}, message_id={message_id}, err={exc}"
+            )
 
     async def start(self) -> None:
         """

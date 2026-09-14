@@ -24,7 +24,7 @@ class ConversationRepository(BaseRepository[Conversation]):
     async def create_with_messages(
         self,
         session_id: str,
-        user_id: int,
+        user_id: str,
         agent_id: str,
         title: str,
         messages: List[Dict[str, Any]],
@@ -34,8 +34,8 @@ class ConversationRepository(BaseRepository[Conversation]):
 
         :param session_id: 会话 ID
         :type session_id: str
-        :param user_id: 用户 ID
-        :type user_id: int
+        :param user_id: 会话归属 ID 字符串 (JWT 模式=str(users.id))
+        :type user_id: str
         :param agent_id: Agent 标识
         :type agent_id: str
         :param title: 会话标题
@@ -57,7 +57,7 @@ class ConversationRepository(BaseRepository[Conversation]):
     async def append_message(
         self,
         session_id: str,
-        user_id: int,
+        user_id: str,
         pair: Dict[str, Any],
     ) -> Optional[Conversation]:
         """
@@ -67,8 +67,8 @@ class ConversationRepository(BaseRepository[Conversation]):
 
         :param session_id: 会话 ID
         :type session_id: str
-        :param user_id: 用户 ID
-        :type user_id: int
+        :param user_id: 会话归属 ID 字符串 (JWT 模式=str(users.id))
+        :type user_id: str
         :param pair: 待追加的消息对
         :type pair: Dict[str, Any]
         :return: 更新后的会话实例, 会话不存在返回 None

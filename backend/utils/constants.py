@@ -26,3 +26,7 @@ PERSIST_GROUP: str = "gm-persisters"
 # Webhook 匿名任务 Stream (独立 stream + 消费者组, JSON 载荷, 不经 protobuf)
 WEBHOOK_TASK_STREAM: str = "webhook_task_stream"
 WEBHOOK_GROUP: str = "gm-webhook-workers"
+
+# Stream 发布侧近似修剪上限 (XADD MAXLEN ~): 单 stream 条目数硬上限,
+# 防故障期指数入队导致 Redis 内存无界增长
+STREAM_MAXLEN: int = 50000

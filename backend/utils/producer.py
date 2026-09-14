@@ -14,7 +14,7 @@ from faststream.redis import RedisBroker
 from pydantic import BaseModel
 
 from app.core.config import settings
-from utils.constants import TASK_STREAM
+from utils.constants import STREAM_MAXLEN, TASK_STREAM
 from utils.logger_setup import get_request_id, logger
 from utils.serializers import serialize_task_message
 
@@ -136,7 +136,7 @@ class RedisStreamProducer(AbstractMessageProducer):
         """
         await self.connect()
         data: bytes = serialize_task_message(payload.model_dump())
-        await self._broker.publish(data, stream=self._stream)
+        await self._broker.publish(data, stream=self._stream, maxlen=STREAM_MAXLEN)
         logger.info(
             "发布任务到 Stream: stream=%s, session_id=%s, agent_id=%s, q_seq=%d",
             self._stream,
@@ -156,7 +156,7 @@ class RedisStreamProducer(AbstractMessageProducer):
         """
         await self.connect()
         target: str = stream or self._stream
-        await self._broker.publish(json.dumps(payload, ensure_ascii=False), stream=target)
+        await self._broker.publish(json.dumps(payload, ensure_ascii=False), stream=target, maxlen=STREAM_MAXLEN)
 
 
 def create_producer(broker_type: str = "redis") -> AbstractMessageProducer:

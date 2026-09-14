@@ -314,7 +314,7 @@ async def test_success_result_returns_for_native_xack() -> None:
     adapter.register_consumer(consumer)
     handler = get_registered_handler(recording_broker)
 
-    await handler(b"successful-message")
+    await handler((b"successful-message", "1-0"))
 
     assert consumer.raw_messages == [b"successful-message"]
     assert recording_broker.subscription_calls[0]["ack_policy"] is AckPolicy.REJECT_ON_ERROR
@@ -332,7 +332,7 @@ async def test_retry_result_raises_reject_to_leave_message_in_pel() -> None:
     handler = get_registered_handler(recording_broker)
 
     with pytest.raises(RejectMessage):
-        await handler(b"retry-message")
+        await handler((b"retry-message", "2-0"))
 
 
 async def test_drop_result_logs_limited_digest_and_returns_for_xack() -> None:
@@ -351,7 +351,7 @@ async def test_drop_result_logs_limited_digest_and_returns_for_xack() -> None:
         bound_logger = Mock()
         mocked_logger.bind.return_value = bound_logger
 
-        await handler(raw_message)
+        await handler((raw_message, "3-0"))
 
     assert mocked_logger.bind.call_args.kwargs == {
         "queue_name": AGENT_TASK_QUEUE,
@@ -362,6 +362,80 @@ async def test_drop_result_logs_limited_digest_and_returns_for_xack() -> None:
     bound_logger.warning.assert_called_once_with("永久失败消息已丢弃并确认")
 
 
+async def test_success_result_deletes_stream_entry() -> None:
+    """
+    验证消费成功 (SUCCESS) 后 XDEL 删除 stream 条目 (条目生命周期管理)
+    :return: None
+    :rtype: None
+    """
+    recording_broker = RecordingBroker()
+    fake_connection = AsyncMock()
+    recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+    adapter = create_adapter(recording_broker)
+    adapter.register_consumer(ResultConsumer(ConsumerResult.SUCCESS))
+    handler = get_registered_handler(recording_broker)
+
+    await handler((b"successful-message", "42-0"))
+
+    fake_connection.xdel.assert_awaited_once_with(TASK_STREAM, "42-0")
+
+
+async def test_drop_result_deletes_stream_entry() -> None:
+    """
+    验证永久失败丢弃 (DROP) 后同样 XDEL 删除 stream 条目
+    :return: None
+    :rtype: None
+    """
+    recording_broker = RecordingBroker()
+    fake_connection = AsyncMock()
+    recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+    adapter = create_adapter(recording_broker)
+    adapter.register_consumer(ResultConsumer(ConsumerResult.DROP))
+    handler = get_registered_handler(recording_broker)
+
+    await handler((b"dropped-message", "43-0"))
+
+    fake_connection.xdel.assert_awaited_once_with(TASK_STREAM, "43-0")
+
+
+async def test_retry_result_keeps_stream_entry() -> None:
+    """
+    验证待重试 (RETRY) 消息的 stream 条目保留不删 (等待未来重投机制)
+    :return: None
+    :rtype: None
+    """
+    recording_broker = RecordingBroker()
+    fake_connection = AsyncMock()
+    recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+    adapter = create_adapter(recording_broker)
+    adapter.register_consumer(ResultConsumer(ConsumerResult.RETRY))
+    handler = get_registered_handler(recording_broker)
+
+    with pytest.raises(RejectMessage):
+        await handler((b"retry-message", "44-0"))
+
+    fake_connection.xdel.assert_not_awaited()
+
+
+async def test_xdel_failure_does_not_block_ack_flow() -> None:
+    """
+    验证 XDEL 失败仅记 warning 不抛异常 (不阻断 XACK 确认流程)
+    :return: None
+    :rtype: None
+    """
+    recording_broker = RecordingBroker()
+    fake_connection = AsyncMock()
+    fake_connection.xdel = AsyncMock(side_effect=ConnectionError("redis down"))
+    recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+    adapter = create_adapter(recording_broker)
+    adapter.register_consumer(ResultConsumer(ConsumerResult.SUCCESS))
+    handler = get_registered_handler(recording_broker)
+
+    await handler((b"successful-message", "45-0"))
+
+    fake_connection.xdel.assert_awaited_once()
+
+
 async def test_decode_raw_message_keeps_bytes_unchanged() -> None:
     """
     验证 Redis decoder 不提前解包业务消息字节
@@ -370,10 +444,81 @@ async def test_decode_raw_message_keeps_bytes_unchanged() -> None:
     """
     message = Mock()
     message.body = b"raw-message"
+    message.raw_message = {"message_ids": [b"100-1"]}
 
     result = await decode_raw_message(message)
 
-    assert result == b"raw-message"
+    assert result == (b"raw-message", "100-1")
+
+
+class TestDecodeViaRealParser:
+    """经真实 RedisStreamParser 链路验证 decoder 提取条目 ID (审查 C1 回归防护)。
+
+    StreamMessage.message_id 是 FastStream 生成的随机 UUID, 不是 Redis Stream 条目 ID;
+    条目 ID 只存在于 raw_message["message_ids"] 中。
+    """
+
+    @staticmethod
+    async def _parse_real_stream_message(entry_id: bytes, body: bytes):
+        """用真实 parser 解析 XREADGROUP 原始响应形态的条目"""
+        from faststream.redis.parser.binary import BinaryMessageFormatV1
+        from faststream.redis.parser.parsers import RedisStreamParser, SimpleParserConfig
+
+        raw = {
+            "message_ids": [entry_id],
+            "data": {b"__data__": body},
+            "channel": TASK_STREAM,
+        }
+        parser = RedisStreamParser(SimpleParserConfig(message_format=BinaryMessageFormatV1))
+        return await parser.parse_message(raw)
+
+    async def test_decode_returns_real_entry_id_not_uuid(self) -> None:
+        """decoder 返回的条目 ID 必须来自 raw_message 而非 message_id (随机 UUID)"""
+        msg = await self._parse_real_stream_message(b"1757347200000-5", b"raw-body-bytes")
+
+        # 前置事实: parser 生成的 message_id 是随机 UUID, 与条目 ID 不同
+        assert msg.message_id != "1757347200000-5"
+
+        body, entry_id = await decode_raw_message(msg)
+        assert body == b"raw-body-bytes"
+        assert entry_id == "1757347200000-5"
+
+    async def test_handler_xdels_real_entry_id_end_to_end(self) -> None:
+        """端到端: 真实 parser → decoder → handler → XDEL 使用真实条目 ID"""
+        recording_broker = RecordingBroker()
+        fake_connection = AsyncMock()
+        recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+        adapter = create_adapter(recording_broker)
+        adapter.register_consumer(ResultConsumer(ConsumerResult.SUCCESS))
+        handler = get_registered_handler(recording_broker)
+
+        msg = await self._parse_real_stream_message(b"1757347200000-5", b"successful-message")
+        decoded = await decode_raw_message(msg)
+        await handler(decoded)
+
+        fake_connection.xdel.assert_awaited_once_with(TASK_STREAM, "1757347200000-5")
+
+    async def test_malformed_raw_message_yields_empty_entry_id(self) -> None:
+        """raw_message 形态异常 (非 dict / 无 message_ids): 返回空条目 ID, 不抛异常"""
+        message = Mock(spec=["body", "raw_message"])
+        message.body = b"raw-message"
+        message.raw_message = "malformed"
+
+        _, entry_id = await decode_raw_message(message)
+        assert entry_id == ""
+
+    async def test_empty_entry_id_skips_xdel(self) -> None:
+        """空条目 ID: 跳过 XDEL 不产生无效 Redis 调用"""
+        recording_broker = RecordingBroker()
+        fake_connection = AsyncMock()
+        recording_broker._connection = fake_connection  # type: ignore[attr-defined]
+        adapter = create_adapter(recording_broker)
+        adapter.register_consumer(ResultConsumer(ConsumerResult.SUCCESS))
+        handler = get_registered_handler(recording_broker)
+
+        await handler((b"successful-message", ""))
+
+        fake_connection.xdel.assert_not_awaited()
 
 
 async def test_decode_raw_message_rejects_non_bytes_body() -> None:

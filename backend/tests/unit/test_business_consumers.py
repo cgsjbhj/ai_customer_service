@@ -283,7 +283,7 @@ async def test_conversation_persistence_appends_with_row_lock_and_commits() -> N
         result = await ConversationPersistenceConsumer().consume(json.dumps(payload).encode())
 
     assert result is ConsumerResult.SUCCESS
-    repository.append_message.assert_awaited_once_with("session-1", 7, payload["pair"])
+    repository.append_message.assert_awaited_once_with("session-1", "7", payload["pair"])
     database_context.session.commit.assert_awaited_once_with()
 
 

@@ -128,7 +128,7 @@ async def _resolve_resume(user_id: int, session_id: str) -> bool:
         result = await db.execute(
             select(Conversation).where(
                 Conversation.session_id == session_id,
-                Conversation.user_id == user_id,
+                Conversation.user_id == str(user_id),
                 Conversation.is_deleted == 0,
             )
         )
@@ -207,7 +207,7 @@ async def _handle_auth(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, Any]
                 result = await db.execute(
                     select(Conversation).where(
                         Conversation.session_id == session_id_param,
-                        Conversation.user_id == user.id,
+                        Conversation.user_id == str(user.id),
                         Conversation.is_deleted == 0,
                     )
                 )
@@ -288,7 +288,7 @@ async def _handle_message(ws: WebSocket, msg: Dict[str, Any], state: Dict[str, A
         async with AsyncSessionLocal() as db:
             await ConversationRepository(db).create_with_messages(
                 session_id=state["session_id"],
-                user_id=state["user_id"],
+                user_id=str(state["user_id"]),
                 agent_id=agent_id,
                 title=content[:10] or "新对话",
                 messages=state["pending"],

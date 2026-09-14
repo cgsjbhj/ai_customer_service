@@ -4,7 +4,7 @@
 # @File: webhook_agent_consumer.py
 # @Author: 金松
 # @Date: 2026/8/4
-# @Desc: Webhook 消费者 — JSON 解包 → call_agent() → 适配器回发 → PG 写入 (含图片 COS 上传+file_record 登记)
+# @Desc: Webhook 消费者 — JSON 解包 → 回声丢弃 → robotKey 解析 → call_agent() → PG 写入 → 适配器回发
 import json
 from typing import Any, ClassVar, Dict, List
 
@@ -40,7 +40,7 @@ class WebhookAgentConsumer(BaseConsumer):
 
     async def process_message(self, payload: Any) -> None:
         """
-        消费 webhook 任务: call_agent → 适配器回发 → PG 写入
+        消费 webhook 任务: 回声丢弃 → robotKey 解析(fail-fast) → call_agent → PG 写入 → 适配器回发
         :param payload: 任务字典
         :type payload: Any
         :return: None
@@ -69,6 +69,19 @@ class WebhookAgentConsumer(BaseConsumer):
             f"content={content[:50]}(len={len(content)}), pic={'yes' if pic else 'no'}"
         )
 
+        # 回声任务丢弃: gm- 前缀为本系统机器人发出消息被有机云回推 (清 stream 内积压存量), 直接完成
+        if message_id.startswith("gm-"):
+            logger.warning(
+                f"webhook 回声任务丢弃: message_id={message_id}, session_id={session_id}, "
+                f"conversation_id={conversation_id}"
+            )
+            return
+
+        # robotKey 解析前置 (fail-fast): 配置缺失是确定性失败, 提前避免无效 LLM 调用与「已落库却被丢弃」的矛盾
+        cfg = webhook_config.resolve(robot_key)
+        if cfg is None:
+            raise PermanentConsumerError("robotKey 配置未找到: {}".format(robot_key))
+
         start_ms = _now_ms()
         try:
             reply = await call_agent(agent_id, session_id, user_id, history, content)
@@ -81,28 +94,34 @@ class WebhookAgentConsumer(BaseConsumer):
             f"reply={reply_text[:50]}(len={len(reply_text)})"
         )
 
-        # 通过适配器回发
-        cfg = webhook_config.resolve(robot_key)
-        if cfg is None:
-            raise PermanentConsumerError("robotKey 配置未找到: {}".format(robot_key))
+        # PG 写入 (先于回发: 落库失败时不可撤回的外部推送尚未发生)
+        try:
+            async with AsyncSessionLocal() as db:
+                await _write_conversation(db, session_id, agent_id, content, reply, client, conversation_id)
+        except Exception as exc:
+            logger.exception(f"webhook 落库失败: session_id={session_id}, conversation_id={conversation_id}")
+            raise PermanentConsumerError("落库异常") from exc
+        logger.info(f"webhook 落库完成: session_id={session_id}, conversation_id={conversation_id}")
 
+        # 通过适配器回发 (httpx 网络异常一并收敛为永久失败, 本消费者全路径零 RETRY)
         adapter = YJYAdapter(robot_key, cfg)
         msg_type_str = "image" if (msg_type == 7 and pic) else "text"
-        send_ok = await adapter.send_message(reply, conversation_id, is_group_chat, msg_type_str, pic)
+        try:
+            send_ok = await adapter.send_message(reply, conversation_id, is_group_chat, msg_type_str, pic)
+        except Exception as exc:
+            logger.exception(f"webhook 回发异常: robot_key={robot_key}, conversation_id={conversation_id}")
+            raise PermanentConsumerError("回发异常") from exc
         if send_ok:
             logger.info(
                 f"webhook 回发成功: robot_key={robot_key}, conversation_id={conversation_id}, "
                 f"msg_type_str={msg_type_str}"
             )
         else:
+            # 业务失败 (HTTP 通、业务码非成功): 回复已落库, 按成功终态确认, 不重试不回滚
             logger.error(
-                f"webhook 回发失败: robot_key={robot_key}, conversation_id={conversation_id}, "
+                f"webhook 回发业务失败(已落库): robot_key={robot_key}, conversation_id={conversation_id}, "
                 f"msg_type_str={msg_type_str}"
             )
-
-        # PG 写入
-        async with AsyncSessionLocal() as db:
-            await _write_conversation(db, session_id, agent_id, content, reply, client, user_id)
         logger.info(f"webhook 消费完成: session_id={session_id}, conversation_id={conversation_id}")
 
 
@@ -113,13 +132,14 @@ async def _write_conversation(
     content: str,
     reply: str,
     client: str,
-    user_id: int,
+    conversation_id: str,
 ) -> None:
     """
     写入 Conversation 表: 新建或追加
 
-    落库时写入来源标识 client 与外部用户 user_id (=senderId 原值)。
-    外部用户身份通过 senderId 关联, 不再硬编码 user_id=0。
+    user_id 列存 conversation_id 原值 (如 R:10742606173158961, 群会话维度归属),
+    不使用任务载荷的 user_id (senderId) —— 列为 String(64), 载荷 senderId 为 64 位整数会溢出 int32。
+    落库值由消费者从任务的 conversation_id 字段决定 (design Decision 2: payload 契约不变)。
     """
     result = await db.execute(
         select(Conversation).where(
@@ -131,7 +151,7 @@ async def _write_conversation(
     if conv is None:
         conv = Conversation(
             session_id=session_id,
-            user_id=user_id,
+            user_id=conversation_id,
             agent_id=agent_id,
             client=client,
             title=content[:10] or "新对话",
@@ -141,9 +161,7 @@ async def _write_conversation(
         await db.flush()
 
     msgs: List[Dict] = list(conv.messages_json or [])
-    import time
-
-    now_ms = int(time.time() * 1000)
+    now_ms = _now_ms()
     pair = {
         "question_seq_id": len(msgs) + 1,
         "question": content,

@@ -138,12 +138,12 @@ async def invoke_callback(callback_url: str, session_id: str, pair: Dict[str, An
 
 async def _get_conversation(db: AsyncSession, session_id: str, user_id: int) -> Optional[Conversation]:
     """
-    按会话 ID 和用户 ID 查询未删除会话
+    按会话 ID 和用户 ID 查询未删除会话 (user_id 列为字符串, protobuf 契约保持 int, 比较前转 str)
     :param db: 数据库会话
     :type db: AsyncSession
     :param session_id: 会话 ID
     :type session_id: str
-    :param user_id: 用户 ID
+    :param user_id: 用户 ID (protobuf int64)
     :type user_id: int
     :return: 会话对象，不存在时返回 None
     :rtype: Optional[Conversation]
@@ -151,7 +151,7 @@ async def _get_conversation(db: AsyncSession, session_id: str, user_id: int) -> 
     result = await db.execute(
         select(Conversation).where(
             Conversation.session_id == session_id,
-            Conversation.user_id == user_id,
+            Conversation.user_id == str(user_id),
             Conversation.is_deleted == 0,
         )
     )

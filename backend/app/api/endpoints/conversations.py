@@ -273,10 +273,10 @@ async def _send_message_webhook(
     )
     # TODO: 临时禁用 IP 白名单 (2026-09-08 排障): 有机云真实 IP 被公司 LB + ingress 双跳覆盖,
     #       XFF 取到的只有网关 IP; 待 ingress 开启 use-forwarded-headers 透传后恢复校验
-    whitelist = settings.WEBHOOK_IP_WHITELIST
-    if whitelist and client_host not in whitelist:
-        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
-        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+    # whitelist = settings.WEBHOOK_IP_WHITELIST
+    # if whitelist and client_host not in whitelist:
+    #     logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
+    #     raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 
     content_text = req.content or ""
     logger.info(

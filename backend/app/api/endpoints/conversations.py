@@ -119,7 +119,7 @@ async def list_conversations(
     """获取当前用户的会话列表"""
     query = (
         select(Conversation)
-        .where(Conversation.user_id == current.id, Conversation.is_deleted == 0)
+        .where(Conversation.user_id == str(current.id), Conversation.is_deleted == 0)
         .order_by(desc(Conversation.updated_at))
     )
     if req.agent_id:
@@ -180,7 +180,7 @@ async def _send_message_jwt(
     if conv is None:
         conv = Conversation(
             session_id=req.session_id,
-            user_id=current.id,
+            user_id=str(current.id),
             agent_id=req.agent_id or "",
             title="新对话",
             messages_json=[],
@@ -248,8 +248,18 @@ async def _send_message_webhook(
     db: AsyncSession,
 ) -> ApiResponse[MessagePair]:
     """
-    Webhook 模式: IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
+    Webhook 模式: 回声拒收 → IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
     """
+    # 回声拒收置于一切校验之前 (含 IP 白名单): gm- 前缀为本系统机器人发出消息被有机云回推,
+    # 判断零成本且不依赖来源 IP —— 若置于白名单之后, 白名单恢复后回声来源 IP 解析失败会 403,
+    # 非 2xx 将诱发平台对回声消息的重推风暴; 返回 200 空 pair 是"礼貌拒绝"
+    if (req.messageId or "").startswith("gm-"):
+        logger.warning(
+            f"webhook 回声消息拒收: messageId={req.messageId}, robotKey={req.robotKey}, "
+            f"conversationId={req.conversationId}"
+        )
+        return success(_empty_pair())
+
     # 取真实客户端 IP: 经 ingress 转发后 TCP 对端是 ingress pod, 真实来源在 X-Forwarded-For 链上
     # (信任前提: pod 不直接暴露公网, 流量必经 ingress, 外部无法伪造 XFF)
     xff_chain = request.headers.get("X-Forwarded-For", "")
@@ -263,10 +273,10 @@ async def _send_message_webhook(
     )
     # TODO: 临时禁用 IP 白名单 (2026-09-08 排障): 有机云真实 IP 被公司 LB + ingress 双跳覆盖,
     #       XFF 取到的只有网关 IP; 待 ingress 开启 use-forwarded-headers 透传后恢复校验
-    whitelist = settings.WEBHOOK_IP_WHITELIST
-    if whitelist and client_host not in whitelist:
-        logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
-        raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
+    # whitelist = settings.WEBHOOK_IP_WHITELIST
+    # if whitelist and client_host not in whitelist:
+    #     logger.warning(f"webhook IP 白名单拒绝: ip={client_host}")
+    #     raise AppException(ErrorCode.FORBIDDEN, "IP 不在白名单内", status_code=403)
 
     content_text = req.content or ""
     logger.info(
@@ -397,11 +407,11 @@ async def delete_conversation(
 
 
 async def _get_user_conv(db: AsyncSession, session_id: str, user_id: int) -> Optional[Conversation]:
-    """按 session_id 和 user_id 查询会话"""
+    """按 session_id 和 user_id 查询会话 (user_id 列为字符串, 比较前转 str)"""
     result = await db.execute(
         select(Conversation).where(
             Conversation.session_id == session_id,
-            Conversation.user_id == user_id,
+            Conversation.user_id == str(user_id),
             Conversation.is_deleted == 0,
         )
     )

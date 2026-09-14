@@ -80,7 +80,7 @@ async def test_append_message_appends(db_session) -> None:
     session_id = f"append-sid-{uuid4().hex[:8]}"
     conv = Conversation(
         session_id=session_id,
-        user_id=user.id,
+        user_id=str(user.id),
         agent_id="a",
         title="t",
         messages_json=[],
@@ -89,10 +89,10 @@ async def test_append_message_appends(db_session) -> None:
     await db_session.flush()
 
     repo = ConversationRepository(db_session)
-    r1 = await repo.append_message(session_id, user.id, {"question": "q1", "answer": "a1"})
+    r1 = await repo.append_message(session_id, str(user.id), {"question": "q1", "answer": "a1"})
     assert r1 is not None
     assert len(r1.messages_json) == 1
-    r2 = await repo.append_message(session_id, user.id, {"question": "q2", "answer": "a2"})
+    r2 = await repo.append_message(session_id, str(user.id), {"question": "q2", "answer": "a2"})
     assert len(r2.messages_json) == 2
 
 
@@ -101,5 +101,5 @@ async def test_append_message_not_found(db_session) -> None:
     from app.repositories.conversation import ConversationRepository
 
     repo = ConversationRepository(db_session)
-    result = await repo.append_message("nonexistent-sid", 999999, {"question": "q", "answer": "a"})
+    result = await repo.append_message("nonexistent-sid", "999999", {"question": "q", "answer": "a"})
     assert result is None

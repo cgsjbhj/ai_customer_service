@@ -62,11 +62,13 @@ class SendMessageRequest(CSTBaseModel):
     senderName: Optional[str] = None
     senderId: Optional[str] = None
 
-    @field_validator("senderId", mode="before")
+    @field_validator("messageId", "conversationId", "senderId", mode="before")
     @classmethod
-    def _sender_id_coerce(cls, v: Any) -> Any:
+    def _str_id_coerce(cls, v: Any) -> Any:
         """
-        有机云 senderId 可能以 int 形式上送 (企微用户ID), Pydantic v2 不做 int→str 自动转换, 入口归一化为 str
+        有机云 ID 类字段 (messageId/conversationId/senderId) 可能以 int 形式上送,
+        Pydantic v2 不做 int→str 自动转换, 入口统一归一化为 str
+        (非 2xx 会诱发外部平台重推, 422 必须避免)
 
         :param v: 原始字段值
         :type v: Any

@@ -57,7 +57,7 @@ class ConversationPersistenceConsumer(BaseConsumer):
         async with AsyncSessionLocal() as db:
             await ConversationRepository(db).append_message(
                 task["session_id"],
-                task["user_id"],
+                str(task["user_id"]),
                 task["pair"],
             )
             await db.commit()

@@ -33,7 +33,7 @@ from app.schemas.knowledge import (
 from app.services.embedding_service import embed_texts
 from app.services.file_record_service import cleanup_if_zero
 from app.services.knowledge_strategies import get_strategy
-from utils.constants import KNOWLEDGE_IMPORT_STREAM
+from utils.constants import KNOWLEDGE_IMPORT_STREAM, STREAM_MAXLEN
 from utils.cos_uploader import get_cos_uploader
 from utils.logger_setup import logger
 
@@ -214,7 +214,12 @@ async def import_knowledge(
     }
 
     r = AIORedis.from_url(redis_url, decode_responses=True)
-    await r.xadd(KNOWLEDGE_IMPORT_STREAM, {"data": json.dumps(payload)})
+    await r.xadd(
+        KNOWLEDGE_IMPORT_STREAM,
+        {"data": json.dumps(payload)},
+        maxlen=STREAM_MAXLEN,
+        approximate=True,
+    )
     await r.aclose()
 
     return ImportTaskResponse(task_id=task_id, message="导入任务已提交")

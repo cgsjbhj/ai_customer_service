@@ -121,6 +121,12 @@ class TestEndpointDeferred:
         mock_request.client = None
 
         with (
+            # 白名单置空: 单测不依赖环境白名单配置 (mock_request.client=None 会解析出 unknown 被 403)
+            patch.object(
+                conv_mod.settings,
+                "WEBHOOK_IP_WHITELIST",
+                [],
+            ),
             patch.object(
                 conv_mod.webhook_config,
                 "resolve",
@@ -141,3 +147,106 @@ class TestEndpointDeferred:
 
         assert result.data.question == ""
         assert result.data.question_seq_id == 0
+
+
+class TestEchoRejection:
+    """webhook 入口回声拒收 (gm- 前缀短路, 返回 200 空 pair)。"""
+
+    @pytest.mark.asyncio
+    async def test_echo_message_short_circuits_before_pipeline(self) -> None:
+        """gm- 前缀回声: 责任链不执行, 返回成功空消息对, 不产生新任务"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="机器人自己的回复",
+            messageId="gm-6f1c2d3e-0001",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(conv_mod.settings, "WEBHOOK_IP_WHITELIST", []),
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_not_awaited()
+        assert result.data.question == ""
+        assert result.data.answer == ""
+
+    @pytest.mark.asyncio
+    async def test_platform_message_enters_pipeline(self) -> None:
+        """平台原生格式 (ww 前缀): 正常进入责任链, 不被回声拒收拦截"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+        from app.services.webhook_pipeline import StageResult
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="用户提问",
+            messageId="ww20260908-0001",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(conv_mod.settings, "WEBHOOK_IP_WHITELIST", []),
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ),
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.CONTINUE),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_awaited_once()
+        assert result.data.question == "用户提问"
+
+
+class TestSendMessageRequestIdCoercion:
+    """SendMessageRequest ID 类字段的 int→str 归一化 (审查 W2)。"""
+
+    def test_int_message_id_coerced_to_str(self) -> None:
+        """messageId 以 int 上送: 归一化为 str, 不触发 422 (避免平台重推循环)"""
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(robotKey="rk", messageId=17573472000005)
+        assert req.messageId == "17573472000005"
+
+    def test_int_conversation_id_and_sender_id_coerced(self) -> None:
+        """conversationId/senderId 以 int 上送: 同样归一化为 str"""
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="rk",
+            conversationId=10742606173158961,
+            senderId=98765432101234567,
+        )
+        assert req.conversationId == "10742606173158961"
+        assert req.senderId == "98765432101234567"
+
+    def test_str_ids_unchanged(self) -> None:
+        """字符串 ID 原样保留, 不受归一化影响"""
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(robotKey="rk", messageId="ww2026-0001", senderId="u-1")
+        assert req.messageId == "ww2026-0001"
+        assert req.senderId == "u-1"

@@ -6,7 +6,7 @@
 # @Date: 2026/7/9
 # @Desc: 对话 ORM 模型 (消息以 JSON 字段压缩存储, 一个会话一行数据)
 
-from sqlalchemy import JSON, Integer, String
+from sqlalchemy import JSON, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -16,7 +16,7 @@ class Conversation(Base):
     """
     对话/会话表 (消息以 JSON 字段压缩存储)
     :ivar session_id: 前端生成的 UUID v4 字符串, 业务唯一标识
-    :ivar user_id: 用户 ID (逻辑关联: JWT 模式为 users.id, webhook 模式为 wecom_external_users.id)
+    :ivar user_id: 会话归属 ID 字符串 (webhook=外部会话 ID 原值如 R:10742606173158961; JWT=str(users.id))
     :ivar agent_id: 使用的 Agent 标识 (扩展预留)
     :ivar title: 会话标题
     :ivar messages_json: JSON 消息列表, 结构见 schemas/conversation.py 的 MessagePair
@@ -31,11 +31,11 @@ class Conversation(Base):
         index=True,
         comment="前端生成的 UUID v4",
     )
-    user_id: Mapped[int] = mapped_column(
-        Integer,
+    user_id: Mapped[str] = mapped_column(
+        String(64),
         nullable=False,
         index=True,
-        comment="用户 ID (逻辑关联)",
+        comment="会话归属 ID 字符串 (webhook=外部会话 ID 原值 / JWT=str(users.id))",
     )
     agent_id: Mapped[str] = mapped_column(
         String(64),

@@ -138,6 +138,9 @@ def test_second_message_creates_session_shell() -> None:
             assert resp["code"] == 0
             assert "session_id" in resp["data"]
             mock_repo_cls.return_value.create_with_messages.assert_called_once()
+            # 建壳 user_id 必须传 str(users.id) (user_id 列已改 String(64), 评审 C1)
+            _, create_kwargs = mock_repo_cls.return_value.create_with_messages.call_args
+            assert create_kwargs["user_id"] == "1"
 
 
 def test_third_message_publishes_persist() -> None:
@@ -262,3 +265,72 @@ class TestWsHandshakeAuth:
         with _patch_ws_auth(fake_redis):
             result = await _REAL_AUTHENTICATE(access)
         assert result is None
+
+
+class _FakeResumeDb:
+    """async CM 返回可控 mock db (覆盖 _resolve_resume/_handle_auth 的直连查询)"""
+
+    def __init__(self, db: MagicMock) -> None:
+        self._db = db
+
+    async def __aenter__(self) -> MagicMock:
+        return self._db
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+
+def _make_resume_query_result(conv):
+    """构造 scalar_one_or_none 返回可控的查询结果"""
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = conv
+    return result
+
+
+def test_resume_auth_loads_history_and_persists_async() -> None:
+    """续聊链路 (评审 C1): str 列下归属校验通过 → 历史加载 → 后续消息走异步追加"""
+    conv = MagicMock()
+    conv.messages_json = [{"question_seq_id": 1, "question": "q1", "answer": "a1"}]
+    conv.agent_id = "customer_service"
+    mock_db = AsyncMock()
+    mock_db.execute = AsyncMock(return_value=_make_resume_query_result(conv))
+    mock_repo_cls = MagicMock()
+    mock_publish = AsyncMock()
+    # patch.object 退出自动恢复模块属性, 不向同进程后续测试泄漏 mock (审查 W3)
+    with (
+        TestClient(app) as client,
+        patch.object(chat_ws_mod, "_authenticate", new=AsyncMock(return_value=_mock_user())),
+        patch.object(chat_ws_mod, "call_agent", new=AsyncMock(return_value="mock回复")),
+        patch.object(chat_ws_mod, "AsyncSessionLocal", new=MagicMock(return_value=_FakeResumeDb(mock_db))),
+        patch.object(chat_ws_mod, "ConversationRepository", new=mock_repo_cls),
+        patch.object(chat_ws_mod._persist_producer, "publish_json", new=mock_publish),
+        client.websocket_connect("/ws/chat") as ws,
+    ):
+        ws.send_bytes(pack_msg({"type": "auth", "token": "t", "session_id": "resume-sid-1", "v": 1}))
+        resp = unpack_msg(ws.receive_bytes())
+        assert resp["type"] == "auth"
+        assert resp["code"] == 0
+        assert resp["data"]["session_id"] == "resume-sid-1"
+        # 续聊场景消息走 persist 异步追加, 不再建壳
+        ws.send_bytes(pack_msg({"type": "message", "content": "q2", "msg_id": "m1", "v": 1}))
+        reply = unpack_msg(ws.receive_bytes())
+        assert reply["type"] == "reply"
+        assert reply["code"] == 0
+        mock_publish.assert_awaited_once()
+        mock_repo_cls.assert_not_called()
+
+
+def test_resume_auth_rejects_foreign_session() -> None:
+    """续聊归属校验失败 (非本用户会话): 返回未授权 (覆盖 _resolve_resume False 路径)"""
+    mock_db = AsyncMock()
+    mock_db.execute = AsyncMock(return_value=_make_resume_query_result(None))
+    with (
+        TestClient(app) as client,
+        patch.object(chat_ws_mod, "_authenticate", new=AsyncMock(return_value=_mock_user())),
+        patch.object(chat_ws_mod, "AsyncSessionLocal", new=MagicMock(return_value=_FakeResumeDb(mock_db))),
+        client.websocket_connect("/ws/chat") as ws,
+    ):
+        ws.send_bytes(pack_msg({"type": "auth", "token": "t", "session_id": "foreign-sid", "v": 1}))
+        resp = unpack_msg(ws.receive_bytes())
+        assert resp["type"] == "auth"
+        assert resp["code"] != 0

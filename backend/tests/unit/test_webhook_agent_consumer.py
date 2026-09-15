@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from consumer.base_consumer import ConsumerResult
-from consumer.webhook_agent_consumer import WebhookAgentConsumer, _write_conversation
+from consumer.webhook_agent_consumer import WebhookAgentConsumer, _load_history, _write_conversation
 
 _VALID_CONFIG: Dict[str, Any] = {
     "agent_id": "cs",
@@ -63,6 +63,14 @@ def _select_result(conv: Any) -> MagicMock:
     return result
 
 
+def _session_ctx(db: AsyncMock) -> MagicMock:
+    """构造 AsyncSessionLocal 调用返回的异步上下文管理器 mock"""
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=db)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    return ctx
+
+
 class TestUnpackMessage:
     """JSON 消息解包。"""
 
@@ -87,6 +95,7 @@ class TestProcessMessage:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -112,11 +121,34 @@ class TestProcessMessage:
             assert call_order == ["call_agent", "write_conversation", "send_message"]
 
     @pytest.mark.asyncio
+    async def test_call_agent_receives_loaded_history(self) -> None:
+        """call_agent 收到 _load_history 的结果作为上下文参数 (同会话连续性)。"""
+        history = [{"question": "红冲是什么?", "answer": "红冲指退回金额的操作"}]
+        with (
+            patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
+            patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=history)) as mock_load,
+            patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
+            patch("consumer.webhook_agent_consumer._write_conversation"),
+            patch("consumer.webhook_agent_consumer.WebhookService"),
+        ):
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = _VALID_CONFIG
+            mock_adapter_cls.return_value = AsyncMock()
+
+            consumer = WebhookAgentConsumer()
+            await consumer.process_message(_build_task())
+
+            mock_load.assert_awaited_once_with("s1")
+            assert mock_call.call_args[0][3] == history
+
+    @pytest.mark.asyncio
     async def test_echo_task_dropped_silently(self) -> None:
         """gm- 前缀回声任务: 直接完成, 不调 LLM/不落库/不回发 (清存量回声)。"""
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
         ):
@@ -136,6 +168,7 @@ class TestProcessMessage:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
         ):
             mock_cfg.resolve.return_value = None
@@ -152,6 +185,7 @@ class TestProcessMessage:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
         ):
@@ -174,6 +208,7 @@ class TestProcessMessage:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
         ):
@@ -196,6 +231,7 @@ class TestProcessMessage:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -225,6 +261,7 @@ class TestReplyRefresh:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -250,6 +287,7 @@ class TestReplyRefresh:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -276,6 +314,7 @@ class TestReplyRefresh:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -301,6 +340,7 @@ class TestReplyRefresh:
         with (
             patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer._load_history", new=AsyncMock(return_value=[])),
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
             patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
@@ -353,6 +393,36 @@ class TestWriteConversation:
 
         assert len(mock_conv.messages_json) == 1
         assert mock_db.commit.called
+
+
+class TestLoadHistory:
+    """LLM 上下文加载 (无锁读, 仅已回答问答对)。"""
+
+    @pytest.mark.asyncio
+    async def test_missing_conversation_returns_empty(self) -> None:
+        """会话不存在: 返回空列表。"""
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=_select_result(None))
+        with patch("consumer.webhook_agent_consumer.AsyncSessionLocal", return_value=_session_ctx(db)):
+            history = await _load_history("s-none")
+
+        assert history == []
+
+    @pytest.mark.asyncio
+    async def test_only_answered_pairs_mapped(self) -> None:
+        """仅 answer 非空项构成上下文, 映射为 question/answer 字典。"""
+        conv = MagicMock()
+        conv.messages_json = [
+            {"question": "q1", "answer": "a1"},
+            {"question": "q2", "answer": ""},  # 未回答项过滤
+            {"question": "q3", "answer": "a3"},
+        ]
+        db = AsyncMock()
+        db.execute = AsyncMock(return_value=_select_result(conv))
+        with patch("consumer.webhook_agent_consumer.AsyncSessionLocal", return_value=_session_ctx(db)):
+            history = await _load_history("s1")
+
+        assert history == [{"question": "q1", "answer": "a1"}, {"question": "q3", "answer": "a3"}]
 
 
 class TestWriteConversationConcurrency:

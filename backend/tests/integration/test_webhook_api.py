@@ -93,7 +93,7 @@ class TestWebhookMentionStrip:
                 json={
                     "robotKey": _ROBOT_KEY,
                     "conversationId": "conv-group-1",
-                    "content": "@客服小助手 这个金额是怎么计算的",
+                    "content": "@麦闪闪2 这个金额是怎么计算的",
                     "isGroupChat": True,
                     "senderId": "12345",
                 },
@@ -128,7 +128,7 @@ class TestWebhookMentionStrip:
                 json={
                     "robotKey": _ROBOT_KEY,
                     "conversationId": "conv-group-2",
-                    "content": "@客服小助手",
+                    "content": "@麦闪闪2",
                     "isGroupChat": True,
                 },
             )
@@ -160,14 +160,14 @@ class TestWebhookMentionStrip:
                 json={
                     "robotKey": _ROBOT_KEY,
                     "conversationId": "conv-single-1",
-                    "content": "@客服小助手 你好",
+                    "content": "@麦闪闪2 你好",
                     "isGroupChat": False,
                     "senderId": "67890",
                 },
             )
             assert resp.status_code == 200
             payload = mock_publish.call_args[0][0]
-            assert payload["content"] == "@客服小助手 你好"
+            assert payload["content"] == "@麦闪闪2 你好"
 
     @pytest.mark.asyncio
     async def test_payload_carries_sender_id_user_id(self, db_client: AsyncClient) -> None:

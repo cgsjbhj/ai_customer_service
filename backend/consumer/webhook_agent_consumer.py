@@ -60,7 +60,6 @@ class WebhookAgentConsumer(BaseConsumer):
         msg_type = task.get("msg_type", 1)
         pic = task.get("pic", "")
         is_group_chat = task.get("is_group_chat", False)
-        history = task.get("history", [])
         message_id = task.get("message_id", "")
 
         set_request_id(session_id)
@@ -83,6 +82,9 @@ class WebhookAgentConsumer(BaseConsumer):
         cfg = webhook_config.resolve(robot_key)
         if cfg is None:
             raise PermanentConsumerError("robotKey 配置未找到: {}".format(robot_key))
+
+        # 加载同会话已回答问答对作 LLM 上下文 (无锁读, 见 _load_history 文档)
+        history = await _load_history(session_id)
 
         start_ms = _now_ms()
         try:
@@ -134,6 +136,35 @@ class WebhookAgentConsumer(BaseConsumer):
             logger.exception(f"webhook 回复后刷新会话映射 TTL 失败(忽略): conversation_id={conversation_id}")
 
         logger.info(f"webhook 消费完成: session_id={session_id}, conversation_id={conversation_id}")
+
+
+async def _load_history(session_id: str) -> List[Dict[str, Any]]:
+    """
+    无锁加载会话已回答问答对作为 LLM 上下文
+
+    MUST NOT 使用行锁: 行锁将在 LLM 调用 (数秒) 期间持有, 阻塞同群并发消息落库;
+    读到稍旧快照对上下文构建无害。仅收 answer 非空项 (未回答项不构成有效上下文)。
+
+    :param session_id: 会话 ID
+    :type session_id: str
+    :return: [{"question": ..., "answer": ...}] 列表, 会话不存在时为空列表
+    :rtype: List[Dict[str, Any]]
+    """
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Conversation).where(
+                Conversation.session_id == session_id,
+                Conversation.is_deleted == 0,
+            )
+        )
+        conv = result.scalar_one_or_none()
+        if conv is None:
+            return []
+        return [
+            {"question": m.get("question", ""), "answer": m.get("answer", "")}
+            for m in (conv.messages_json or [])
+            if m.get("answer")
+        ]
 
 
 async def _select_conversation_for_update(db: AsyncSession, session_id: str) -> Optional[Conversation]:

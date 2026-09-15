@@ -227,7 +227,7 @@ class Settings(BaseSettings):
             "access_key": "jinsong",
             "access_secret": "Js123456",
             "api_base_url": "https://www.yjiyun.com",
-            "robot_name": "客服小助手",
+            "robot_name": "麦闪闪2",
             "client": "yjy_wework",
         }
     }

@@ -6,9 +6,10 @@
 # @Date: 2026/8/4
 # @Desc: Webhook 消费者 — JSON 解包 → 回声丢弃 → robotKey 解析 → call_agent() → PG 写入 → 适配器回发
 import json
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.yjy_adapter import YJYAdapter
@@ -16,6 +17,7 @@ from app.agents.runner import call_agent
 from app.core.database import AsyncSessionLocal
 from app.core.webhook_config import webhook_config
 from app.models.conversation import Conversation
+from app.services.webhook_service import WebhookService
 from consumer.base_consumer import BaseConsumer, PermanentConsumerError
 from consumer.queue_names import WEBHOOK_AGENT_TASK_QUEUE
 from utils.logger_setup import logger, set_request_id
@@ -122,7 +124,41 @@ class WebhookAgentConsumer(BaseConsumer):
                 f"webhook 回发业务失败(已落库): robot_key={robot_key}, conversation_id={conversation_id}, "
                 f"msg_type_str={msg_type_str}"
             )
+
+        # 回复后刷新会话映射 TTL (仅续期不复活; 落库+回发已完成, 刷新异常必须吞掉——
+        # 外抛会触发 RETRY 重投, 导致重复落库重复回发, 违反本消费者全路径零 RETRY)
+        try:
+            refreshed = await WebhookService().refresh_session_ttl(conversation_id)
+            logger.info(f"webhook 回复后刷新会话映射 TTL: conversation_id={conversation_id}, refreshed={refreshed}")
+        except Exception:
+            logger.exception(f"webhook 回复后刷新会话映射 TTL 失败(忽略): conversation_id={conversation_id}")
+
         logger.info(f"webhook 消费完成: session_id={session_id}, conversation_id={conversation_id}")
+
+
+async def _select_conversation_for_update(db: AsyncSession, session_id: str) -> Optional[Conversation]:
+    """
+    按 session_id 加行锁查询未删除会话
+
+    SELECT ... FOR UPDATE 串行化同会话并发追加, 防止 messages_json 读-改-写丢失更新
+    (对齐 repositories/conversation.py append_message 的行锁写法)。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
+    :param session_id: 会话 ID
+    :type session_id: str
+    :return: 会话对象, 不存在返回 None
+    :rtype: Optional[Conversation]
+    """
+    result = await db.execute(
+        select(Conversation)
+        .where(
+            Conversation.session_id == session_id,
+            Conversation.is_deleted == 0,
+        )
+        .with_for_update()
+    )
+    return result.scalar_one_or_none()
 
 
 async def _write_conversation(
@@ -140,16 +176,16 @@ async def _write_conversation(
     user_id 列存 conversation_id 原值 (如 R:10742606173158961, 群会话维度归属),
     不使用任务载荷的 user_id (senderId) —— 列为 String(64), 载荷 senderId 为 64 位整数会溢出 int32。
     落库值由消费者从任务的 conversation_id 字段决定 (design Decision 2: payload 契约不变)。
+
+    并发安全 (design Decision 6):
+    - 行锁串行化已存在会话的追加;
+    - FOR UPDATE 对不存在的行无间隙锁, 并发首条消息靠 session_id 唯一约束兜底:
+      INSERT 撞 IntegrityError 时 savepoint 已自动回滚, 重查后走追加分支,
+      本条回复不丢弃 (DROP 后消息被 XDEL 永不重投, 用户将收不到回复)。
     """
-    result = await db.execute(
-        select(Conversation).where(
-            Conversation.session_id == session_id,
-            Conversation.is_deleted == 0,
-        )
-    )
-    conv = result.scalar_one_or_none()
+    conv = await _select_conversation_for_update(db, session_id)
     if conv is None:
-        conv = Conversation(
+        new_conv = Conversation(
             session_id=session_id,
             user_id=conversation_id,
             agent_id=agent_id,
@@ -157,8 +193,16 @@ async def _write_conversation(
             title=content[:10] or "新对话",
             messages_json=[],
         )
-        db.add(conv)
-        await db.flush()
+        try:
+            async with db.begin_nested():
+                db.add(new_conv)
+                await db.flush()
+            conv = new_conv
+        except IntegrityError:
+            # 并发首条消息: 先到方已提交建行, 重查 (READ COMMITTED 新快照可见) 走追加
+            conv = await _select_conversation_for_update(db, session_id)
+            if conv is None:
+                raise
 
     msgs: List[Dict] = list(conv.messages_json or [])
     now_ms = _now_ms()

@@ -4,7 +4,7 @@
 # @File: test_share_tasks.py
 # @Author: 万思磊
 # @Date: 2026/8/25
-# @Desc: 报告分享定时任务单测 — 09:30 推送（开关/无报告/多时段汇总）+ 过期清理（全 mock，不落库）
+# @Desc: 报告分享定时任务单测 — 08:30 推送（开关/无报告/多时段汇总）+ 过期清理（全 mock，不落库）
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,7 +25,7 @@ def _ctx():
 
 
 class TestSharePushTask:
-    """每日 09:30 报告分享链接推送任务分支覆盖。"""
+    """每日 08:30 报告分享链接推送任务分支覆盖。"""
 
     async def test_flag_off_skips(self) -> None:
         """开关关闭：不查报告、不签发、不推送。"""

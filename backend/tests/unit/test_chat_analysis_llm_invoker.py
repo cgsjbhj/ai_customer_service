@@ -97,9 +97,9 @@ class TestInvokerConstants:
         """客户端安全网超时 = 最大重试超时 + 10s。"""
         assert LLM_CLIENT_SAFETY_TIMEOUT == max(LLM_PER_ATTEMPT_TIMEOUTS) + 10 == 1210
 
-    def test_concurrency_limited_to_5(self) -> None:
-        """并发协程上限收紧到 5。"""
-        assert LLM_CONCURRENCY == 5
+    def test_concurrency_restored_to_200(self) -> None:
+        """并发协程上限恢复为 200。"""
+        assert LLM_CONCURRENCY == 200
 
 
 # ─ JSON 格式规则注入 ────────────────────────────────────────────────

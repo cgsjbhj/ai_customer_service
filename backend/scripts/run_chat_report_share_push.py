@@ -5,7 +5,7 @@
 # @Author: 万思磊
 # @Date: 2026/8/25
 # @Desc: 报告分享链接企微推送手动执行入口 — 为指定日期 succeeded 报告签发/复用分享链接，
-#        汇总一条 markdown 推送（与每日 09:30 定时任务同一链路，但不受 REPORT_SHARE_AUTO_PUSH 开关限制）
+#        汇总一条 markdown 推送（与每日 08:30 定时任务同一链路，但不受 REPORT_SHARE_AUTO_PUSH 开关限制）
 
 import argparse
 import asyncio

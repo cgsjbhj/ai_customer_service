@@ -70,6 +70,16 @@ FastAPI + LangGraph 驱动的 AI 客服后端，当前为骨架阶段。
 
 违反此规则的代码不得合并。
 
+### Redis 多命令操作必须用 Lua 脚本保证原子性
+
+涉及多个 Redis 命令的读写（「读后条件写」「读-改-写」等），**必须**封装为 Lua 脚本经 `RedisClient.execute_lua_script` 原子执行，**禁止** GET+SET 两步走。
+
+- 脚本文件放 `app/core/lua_scripts/*.lua`，按文件名懒加载（无需启动接线；`evalsha` 遇 NoScriptError 自动重载）
+- 单命令操作（如 `EXPIRE`、`SETNX`）原生原子，不必包 Lua
+- Lua 执行失败（`execute_lua_script` 返回 `False`）按 fail-loud 上抛处理，**禁止**降级为非原子路径
+
+> 原因：多命令往返间存在竞态窗口——GET 与 SET 之间 key 过期会复活旧值、并发写互相覆盖（实例：`resolve_session` 旧 GET→SET 实现的并发首条消息双 uuid 裂会话、过期复活旧 session_id）；Redis 单线程执行 Lua 天然串行。
+
 ### 已知异常禁止 try-catch 控制流
 
 已知可预期的错误状态（如错误码、资源不存在），禁止 `raise` + `try-catch` 做控制流。函数返回 `Optional` 或 `bool`，调用方判空/判返回值分流。异常仅用于意外错误。

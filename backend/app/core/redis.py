@@ -224,6 +224,20 @@ class RedisClient:
         res = await self._conn.exists(key)
         return res == 1
 
+    @_async_reconnect_decorator
+    async def expire(self, key: str, ttl: int) -> bool:
+        """
+        为已存在的键设置过期时间 (键不存在时无副作用, 不重建键)
+
+        :param key: 键名
+        :type key: str
+        :param ttl: 过期时间, 单位秒
+        :type ttl: int
+        :return: 键存在并成功设置返回 True, 键不存在返回 False
+        :rtype: bool
+        """
+        return await self._conn.expire(key, ttl)
+
     # ---- 业务方法 ----
 
     async def get_seq_id(self, session_id: str, db_max_seq: int = 0) -> int:

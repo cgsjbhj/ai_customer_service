@@ -72,12 +72,12 @@ class TestWebhookMentionStrip:
     async def test_group_chat_strips_mention(self, db_client: AsyncClient) -> None:
         """群聊带 @ 应剥离 @机器人名 后发布任务。"""
         mock_client = AsyncMock()
-        mock_client.get.return_value = None
+        mock_client.execute_lua_script.return_value = "session-fixed"
 
         with (
             patch(
                 "app.services.webhook_service.get_redis_client",
-                return_value=mock_client,
+                new=AsyncMock(return_value=mock_client),
             ),
             patch(
                 "app.services.webhook_pipeline.get_redis_client",
@@ -107,12 +107,12 @@ class TestWebhookMentionStrip:
     async def test_only_mention_short_circuits(self, db_client: AsyncClient) -> None:
         """仅 @机器人名 (剥后空) 应短路不发布任务。"""
         mock_client = AsyncMock()
-        mock_client.get.return_value = None
+        mock_client.execute_lua_script.return_value = "session-fixed"
 
         with (
             patch(
                 "app.services.webhook_service.get_redis_client",
-                return_value=mock_client,
+                new=AsyncMock(return_value=mock_client),
             ),
             patch(
                 "app.services.webhook_pipeline.get_redis_client",
@@ -139,12 +139,12 @@ class TestWebhookMentionStrip:
     async def test_single_chat_not_strip(self, db_client: AsyncClient) -> None:
         """单聊消息不剥离 @机器人名。"""
         mock_client = AsyncMock()
-        mock_client.get.return_value = None
+        mock_client.execute_lua_script.return_value = "session-fixed"
 
         with (
             patch(
                 "app.services.webhook_service.get_redis_client",
-                return_value=mock_client,
+                new=AsyncMock(return_value=mock_client),
             ),
             patch(
                 "app.services.webhook_pipeline.get_redis_client",
@@ -173,12 +173,12 @@ class TestWebhookMentionStrip:
     async def test_payload_carries_sender_id_user_id(self, db_client: AsyncClient) -> None:
         """任务载荷携带 senderId 对应的 user_id。"""
         mock_client = AsyncMock()
-        mock_client.get.return_value = None
+        mock_client.execute_lua_script.return_value = "session-fixed"
 
         with (
             patch(
                 "app.services.webhook_service.get_redis_client",
-                return_value=mock_client,
+                new=AsyncMock(return_value=mock_client),
             ),
             patch(
                 "app.services.webhook_pipeline.get_redis_client",

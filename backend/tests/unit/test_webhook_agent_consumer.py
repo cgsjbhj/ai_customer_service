@@ -5,10 +5,11 @@
 # @Author: 金松
 # @Date: 2026/8/4
 # @Desc: Webhook 消费者逻辑单元测试 (回声丢弃 + robotKey 前置 + 换序 + 异常收敛)
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from consumer.base_consumer import ConsumerResult
 from consumer.webhook_agent_consumer import WebhookAgentConsumer, _write_conversation
@@ -38,6 +39,30 @@ def _build_task(message_id: str = "ww20260908-0001") -> Dict[str, Any]:
     }
 
 
+def _wired_db(flush_side_effect: Optional[Exception] = None) -> AsyncMock:
+    """
+    构造 begin_nested 正确接线的 AsyncSession mock
+
+    AsyncMock 的属性自动生成物不支持 `async with` (返回 coroutine 而非 async CM),
+    需显式接线 begin_nested → MagicMock 返回异步上下文管理器; flush 可注入异常。
+    """
+    db = AsyncMock()
+    nested_cm = AsyncMock()
+    nested_cm.__aenter__ = AsyncMock(return_value=None)
+    nested_cm.__aexit__ = AsyncMock(return_value=False)
+    db.begin_nested = MagicMock(return_value=nested_cm)
+    if flush_side_effect is not None:
+        db.flush = AsyncMock(side_effect=flush_side_effect)
+    return db
+
+
+def _select_result(conv: Any) -> MagicMock:
+    """构造 scalar_one_or_none 返回指定会话的查询结果"""
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = conv
+    return result
+
+
 class TestUnpackMessage:
     """JSON 消息解包。"""
 
@@ -64,6 +89,7 @@ class TestProcessMessage:
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
         ):
             mock_call.return_value = "AI 回复"
             mock_call.side_effect = lambda *a, **k: call_order.append("call_agent") or "AI 回复"
@@ -74,6 +100,7 @@ class TestProcessMessage:
             mock_adapter_cls.return_value = mock_adapter
             mock_write.return_value = None
             mock_write.side_effect = lambda *a, **k: call_order.append("write_conversation")
+            mock_svc_cls.return_value = AsyncMock()
 
             consumer = WebhookAgentConsumer()
             await consumer.process_message(_build_task())
@@ -171,6 +198,7 @@ class TestProcessMessage:
             patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
             patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
             patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
         ):
             mock_call.return_value = "AI 回复"
             mock_cfg.resolve.return_value = _VALID_CONFIG
@@ -178,6 +206,7 @@ class TestProcessMessage:
             mock_adapter = AsyncMock()
             mock_adapter.send_message.return_value = False
             mock_adapter_cls.return_value = mock_adapter
+            mock_svc_cls.return_value = AsyncMock()
 
             consumer = WebhookAgentConsumer()
             result = await consumer.consume(__import__("json").dumps(_build_task()).encode())
@@ -187,16 +216,119 @@ class TestProcessMessage:
             mock_adapter.send_message.assert_called_once()
 
 
+class TestReplyRefresh:
+    """回复回发完成后的会话映射 TTL 刷新 (仅续期; 异常不改变消费终态)。"""
+
+    @pytest.mark.asyncio
+    async def test_refresh_after_send_success(self) -> None:
+        """回发成功: 以任务 conversation_id 调用刷新。"""
+        with (
+            patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
+            patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
+            patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
+        ):
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = _VALID_CONFIG
+            mock_write.return_value = None
+            mock_adapter = AsyncMock()
+            mock_adapter.send_message.return_value = True
+            mock_adapter_cls.return_value = mock_adapter
+            mock_svc = AsyncMock()
+            mock_svc.refresh_session_ttl.return_value = True
+            mock_svc_cls.return_value = mock_svc
+
+            consumer = WebhookAgentConsumer()
+            await consumer.process_message(_build_task())
+
+            mock_svc.refresh_session_ttl.assert_awaited_once_with("R:10742606173158961")
+
+    @pytest.mark.asyncio
+    async def test_refresh_after_business_send_failure(self) -> None:
+        """回发业务失败 (send_ok=False): 仍刷新 (回复已落库, 用户可能追问)。"""
+        with (
+            patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
+            patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
+            patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
+        ):
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = _VALID_CONFIG
+            mock_write.return_value = None
+            mock_adapter = AsyncMock()
+            mock_adapter.send_message.return_value = False
+            mock_adapter_cls.return_value = mock_adapter
+            mock_svc = AsyncMock()
+            mock_svc.refresh_session_ttl.return_value = False
+            mock_svc_cls.return_value = mock_svc
+
+            consumer = WebhookAgentConsumer()
+            result = await consumer.consume(__import__("json").dumps(_build_task()).encode())
+
+            assert result is ConsumerResult.SUCCESS
+            mock_svc.refresh_session_ttl.assert_awaited_once_with("R:10742606173158961")
+
+    @pytest.mark.asyncio
+    async def test_refresh_exception_keeps_success_terminal(self) -> None:
+        """刷新抛异常: 只记日志, 消费仍 SUCCESS 终态 (MUST NOT RETRY 重复落库)。"""
+        with (
+            patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
+            patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
+            patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
+        ):
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = _VALID_CONFIG
+            mock_write.return_value = None
+            mock_adapter = AsyncMock()
+            mock_adapter.send_message.return_value = True
+            mock_adapter_cls.return_value = mock_adapter
+            mock_svc = AsyncMock()
+            mock_svc.refresh_session_ttl.side_effect = RuntimeError("redis down")
+            mock_svc_cls.return_value = mock_svc
+
+            consumer = WebhookAgentConsumer()
+            result = await consumer.consume(__import__("json").dumps(_build_task()).encode())
+
+            assert result is ConsumerResult.SUCCESS
+
+    @pytest.mark.asyncio
+    async def test_no_refresh_when_send_raises(self) -> None:
+        """回发抛异常 (永久失败 DROP): 不走刷新。"""
+        with (
+            patch("consumer.webhook_agent_consumer.call_agent") as mock_call,
+            patch("consumer.webhook_agent_consumer.webhook_config") as mock_cfg,
+            patch("consumer.webhook_agent_consumer.YJYAdapter") as mock_adapter_cls,
+            patch("consumer.webhook_agent_consumer._write_conversation") as mock_write,
+            patch("consumer.webhook_agent_consumer.WebhookService") as mock_svc_cls,
+        ):
+            mock_call.return_value = "AI 回复"
+            mock_cfg.resolve.return_value = _VALID_CONFIG
+            mock_write.return_value = None
+            mock_adapter = AsyncMock()
+            mock_adapter.send_message.side_effect = RuntimeError("httpx connect timeout")
+            mock_adapter_cls.return_value = mock_adapter
+            mock_svc = AsyncMock()
+            mock_svc_cls.return_value = mock_svc
+
+            consumer = WebhookAgentConsumer()
+            result = await consumer.consume(__import__("json").dumps(_build_task()).encode())
+
+            assert result is ConsumerResult.DROP
+            mock_svc.refresh_session_ttl.assert_not_awaited()
+
+
 class TestWriteConversation:
     """PG 会话写入。"""
 
     @pytest.mark.asyncio
     async def test_new_conversation_created(self) -> None:
         """新会话应自动创建, user_id 落库外部会话 ID 原值。"""
-        mock_db = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.scalar_one_or_none.return_value = None
-        mock_db.execute.return_value = mock_result
+        mock_db = _wired_db()
+        mock_db.execute = AsyncMock(return_value=_select_result(None))
 
         await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", "R:10742606173158961")
 
@@ -211,15 +343,56 @@ class TestWriteConversation:
     @pytest.mark.asyncio
     async def test_existing_conversation_updated(self) -> None:
         """已有会话应追加消息。"""
-        mock_db = AsyncMock()
-        mock_result = MagicMock()
         mock_conv = MagicMock()
         mock_conv.messages_json = []
         mock_conv.title = "旧标题"
-        mock_result.scalar_one_or_none.return_value = mock_conv
-        mock_db.execute.return_value = mock_result
+        mock_db = _wired_db()
+        mock_db.execute = AsyncMock(return_value=_select_result(mock_conv))
 
         await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", "R:10742606173158961")
 
         assert len(mock_conv.messages_json) == 1
         assert mock_db.commit.called
+
+
+class TestWriteConversationConcurrency:
+    """并发写入安全 (评审整改: 行锁 + 唯一约束冲突兜底)。"""
+
+    @pytest.mark.asyncio
+    async def test_select_uses_row_lock(self) -> None:
+        """会话查询应带 FOR UPDATE (串行化并发追加, 对齐 repositories 行锁写法)。"""
+        mock_db = _wired_db()
+        mock_db.execute = AsyncMock(return_value=_select_result(MagicMock(messages_json=[])))
+
+        await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", "R:10742606173158961")
+
+        captured = mock_db.execute.call_args_list[0].args[0]
+        assert "FOR UPDATE" in str(captured)
+
+    @pytest.mark.asyncio
+    async def test_concurrent_first_message_falls_back_to_append(self) -> None:
+        """并发首条消息: INSERT 撞唯一约束后重查追加, 本条回复不丢弃。"""
+        pair_a = {"question_seq_id": 1, "question": "第一条", "answer": "回复1"}
+        winner_conv = MagicMock()
+        winner_conv.messages_json = [pair_a]
+        mock_db = _wired_db(flush_side_effect=IntegrityError("INSERT ...", {}, Exception("duplicate key")))
+        mock_db.execute = AsyncMock(side_effect=[_select_result(None), _select_result(winner_conv)])
+
+        await _write_conversation(mock_db, "s1", "cs", "第二条", "AI 回复2", "yjy_wework", "R:10742606173158961")
+
+        # 首查 miss → savepoint 内 INSERT 冲突 → 重查命中先到方会话 → 追加不丢
+        assert mock_db.execute.await_count == 2
+        assert len(winner_conv.messages_json) == 2
+        assert winner_conv.messages_json[1]["question"] == "第二条"
+        assert winner_conv.messages_json[1]["question_seq_id"] == 2
+        mock_db.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_integrity_error_without_row_recheck_raises(self) -> None:
+        """冲突后重查仍无行 (真异常): 上抛 IntegrityError 不静默吞。"""
+        mock_db = _wired_db(flush_side_effect=IntegrityError("INSERT ...", {}, Exception("duplicate key")))
+        mock_db.execute = AsyncMock(side_effect=[_select_result(None), _select_result(None)])
+
+        with pytest.raises(IntegrityError):
+            await _write_conversation(mock_db, "s1", "cs", "你好", "AI 回复", "yjy_wework", "R:10742606173158961")
+        mock_db.commit.assert_not_awaited()

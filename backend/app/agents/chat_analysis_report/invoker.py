@@ -26,7 +26,7 @@ from utils.logger_setup import logger
 # 单块 transcript 字符预算：分小块避免单次 LLM 响应超 max_tokens 被截断；多块并发请求
 MAX_TRANSCRIPT_CHARS = 12000
 # LLM 并发上限：多协程并行发送请求；GLM 限流（429）由重试退避吸收
-LLM_CONCURRENCY = 5
+LLM_CONCURRENCY = 200
 # 二分重试最小块字符数：低于该值或单行文本不可再切分，放弃二分直接丢弃
 BISECT_MIN_CHUNK_CHARS = 400
 # LLM 瞬态错误重试次数（不含首次调用）

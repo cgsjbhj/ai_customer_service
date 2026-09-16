@@ -34,6 +34,7 @@ class TestWebhookSendMessage:
                 "robotKey": "unknown-key",
                 "conversationId": "conv-1",
                 "content": "hello",
+                "type": "chat.message",
             },
         )
         assert resp.status_code == 400
@@ -49,6 +50,7 @@ class TestWebhookSendMessage:
                 "robotKey": "unknown-key",
                 "conversationId": "conv-1",
                 "content": "hello",
+                "type": "chat.message",
             },
         )
         assert resp.status_code == 400
@@ -96,6 +98,7 @@ class TestWebhookMentionStrip:
                     "content": "@麦闪闪2 这个金额是怎么计算的",
                     "isGroupChat": True,
                     "senderId": "12345",
+                    "type": "chat.message",
                 },
             )
             assert resp.status_code == 200
@@ -130,6 +133,7 @@ class TestWebhookMentionStrip:
                     "conversationId": "conv-group-2",
                     "content": "@麦闪闪2",
                     "isGroupChat": True,
+                    "type": "chat.message",
                 },
             )
             assert resp.status_code == 200
@@ -163,6 +167,7 @@ class TestWebhookMentionStrip:
                     "content": "@麦闪闪2 你好",
                     "isGroupChat": False,
                     "senderId": "67890",
+                    "type": "chat.message",
                 },
             )
             assert resp.status_code == 200
@@ -197,6 +202,7 @@ class TestWebhookMentionStrip:
                     "content": "你好",
                     "isGroupChat": True,
                     "senderId": "12345",
+                    "type": "chat.message",
                 },
             )
             assert resp.status_code == 200

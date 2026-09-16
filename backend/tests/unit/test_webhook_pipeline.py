@@ -116,17 +116,11 @@ class TestEndpointDeferred:
         from app.api.endpoints import conversations as conv_mod
         from app.schemas.conversation import SendMessageRequest
 
-        req = SendMessageRequest(robotKey="test-key", conversationId="conv-1", content="你好")
+        req = SendMessageRequest(robotKey="test-key", conversationId="conv-1", content="你好", type="chat.message")
         mock_request = MagicMock()
         mock_request.client = None
 
         with (
-            # 白名单置空: 单测不依赖环境白名单配置 (mock_request.client=None 会解析出 unknown 被 403)
-            patch.object(
-                conv_mod.settings,
-                "WEBHOOK_IP_WHITELIST",
-                [],
-            ),
             patch.object(
                 conv_mod.webhook_config,
                 "resolve",
@@ -168,7 +162,6 @@ class TestEchoRejection:
         mock_request.client = None
 
         with (
-            patch.object(conv_mod.settings, "WEBHOOK_IP_WHITELIST", []),
             patch.object(
                 conv_mod.WebhookPipeline,
                 "run",
@@ -193,12 +186,12 @@ class TestEchoRejection:
             conversationId="conv-1",
             content="用户提问",
             messageId="ww20260908-0001",
+            type="chat.message",
         )
         mock_request = MagicMock()
         mock_request.client = None
 
         with (
-            patch.object(conv_mod.settings, "WEBHOOK_IP_WHITELIST", []),
             patch.object(
                 conv_mod.webhook_config,
                 "resolve",
@@ -219,6 +212,303 @@ class TestEchoRejection:
 
         mocked_run.assert_awaited_once()
         assert result.data.question == "用户提问"
+
+
+class TestEventTypeWhitelist:
+    """webhook 事件类型白名单准入 (robot.login 等非消息事件礼貌拒收, 200 空 pair)。"""
+
+    @pytest.mark.asyncio
+    async def test_robot_login_event_rejected_before_session_mapping(self) -> None:
+        """robot.login 事件 (无 conversationId): 不建会话映射不进责任链, 返回 200 空 pair"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId=None,
+            type="robot.login",
+            messageId="ww20260916-0001",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(),
+            ) as mocked_resolve,
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        # 拒收必须发生在会话映射之前: 不为无会话事件创建 webhook:session:None 脏映射
+        mocked_resolve.assert_not_awaited()
+        mocked_run.assert_not_awaited()
+        assert result.data.question == ""
+        assert result.data.answer == ""
+
+    @pytest.mark.asyncio
+    async def test_message_image_rejected(self) -> None:
+        """message.image 暂不在白名单 (图片链路停用): 拒收不进责任链"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            type="message.image",
+            messageId="ww20260916-0002",
+            pic="https://img.example.com/pic.jpg",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_not_awaited()
+        assert result.data.question == ""
+
+    @pytest.mark.asyncio
+    async def test_chat_message_enters_chain(self) -> None:
+        """chat.message 命中白名单: 正常进入会话映射与责任链"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+        from app.services.webhook_pipeline import StageResult
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="白名单内消息",
+            type="chat.message",
+            messageId="ww20260916-0003",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ) as mocked_resolve,
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.CONTINUE),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_resolve.assert_awaited_once()
+        mocked_run.assert_awaited_once()
+        assert result.data.question == "白名单内消息"
+
+
+class TestContentTypeWhitelist:
+    """webhook 消息形态白名单准入 (contentType=1011 系统通知拒收, 200 空 pair)。"""
+
+    @pytest.mark.asyncio
+    async def test_system_notice_rejected_before_session_mapping(self) -> None:
+        """进群系统通知 (chat.message + contentType=1011): 拒收, 不建会话映射不进责任链 (生产日志 2017 行实例)"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="R:1970324953037271",
+            content="接单助理14加入了群聊",
+            type="chat.message",
+            contentType=1011,
+            messageId="ww2026091609082300001005",
+            isGroupChat=True,
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(),
+            ) as mocked_resolve,
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_resolve.assert_not_awaited()
+        mocked_run.assert_not_awaited()
+        assert result.data.question == ""
+        assert result.data.answer == ""
+
+    @pytest.mark.asyncio
+    async def test_unknown_content_type_rejected(self) -> None:
+        """未知 contentType (999): 默认拒收不进责任链, warning 可作为扩白观察窗口"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="未知形态消息",
+            type="chat.message",
+            contentType=999,
+            messageId="ww20260916-0004",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_not_awaited()
+        assert result.data.question == ""
+
+    @pytest.mark.asyncio
+    async def test_text_message_enters_chain(self) -> None:
+        """contentType=1 普通文本: 正常进入会话映射与责任链"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+        from app.services.webhook_pipeline import StageResult
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="用户提问",
+            type="chat.message",
+            contentType=1,
+            messageId="ww20260916-0005",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ) as mocked_resolve,
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.CONTINUE),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_resolve.assert_awaited_once()
+        mocked_run.assert_awaited_once()
+        assert result.data.question == "用户提问"
+
+    @pytest.mark.asyncio
+    async def test_image_placeholder_enters_chain(self) -> None:
+        """contentType=7 图片占位: 入口放行 (缓存短路由 ImageMergeStage 负责, 图片链路恢复依赖此放行)"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+        from app.services.webhook_pipeline import StageResult
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="图片描述占位",
+            type="chat.message",
+            contentType=7,
+            messageId="ww20260916-0006",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ),
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.CONTINUE),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_awaited_once()
+        assert result.data.question == "图片描述占位"
+
+    @pytest.mark.asyncio
+    async def test_missing_content_type_defaults_to_text(self) -> None:
+        """contentType 缺省 (None): 兜底按 1 处理放行, 与 WebhookRequest 构造默认一致"""
+        from app.api.endpoints import conversations as conv_mod
+        from app.schemas.conversation import SendMessageRequest
+        from app.services.webhook_pipeline import StageResult
+
+        req = SendMessageRequest(
+            robotKey="test-key",
+            conversationId="conv-1",
+            content="缺省形态消息",
+            type="chat.message",
+            messageId="ww20260916-0007",
+        )
+        mock_request = MagicMock()
+        mock_request.client = None
+
+        with (
+            patch.object(
+                conv_mod.webhook_config,
+                "resolve",
+                return_value={"agent_id": "cs", "send_source": 1},
+            ),
+            patch.object(
+                conv_mod.WebhookService,
+                "resolve_session",
+                new=AsyncMock(return_value="session-1"),
+            ),
+            patch.object(
+                conv_mod.WebhookPipeline,
+                "run",
+                new=AsyncMock(return_value=StageResult.CONTINUE),
+            ) as mocked_run,
+        ):
+            result = await conv_mod._send_message_webhook(req, mock_request, AsyncMock())
+
+        mocked_run.assert_awaited_once()
+        assert result.data.question == "缺省形态消息"
 
 
 class TestSendMessageRequestIdCoercion:

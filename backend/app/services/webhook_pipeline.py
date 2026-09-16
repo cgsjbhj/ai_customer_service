@@ -4,13 +4,16 @@
 # @File: webhook_pipeline.py
 # @Author: 金松
 # @Date: 2026/8/14
-# @Desc: Webhook 消息处理责任链 — StageResult/WebhookContext/WebhookStage/WebhookPipeline 及本 change 三个 stage
+# @Desc: Webhook 消息处理责任链 — StageResult/WebhookContext/WebhookStage/WebhookPipeline
+#        及四个 stage: image_merge / mention_strip / injection_detect / publish
 
 import json
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import date
 from enum import Enum
-from typing import Any, ClassVar, Dict, List
+from typing import Any, ClassVar, Dict, List, Pattern, Tuple
 
 from app.core.redis import get_redis_client
 from app.schemas.webhook import WebhookRequest, WebhookTaskPayload
@@ -21,6 +24,59 @@ from utils.producer import RedisStreamProducer
 
 _IMAGE_CACHE_KEY = "webhook:image:{message_id}"
 _IMAGE_CACHE_TTL = 600
+
+_INJECTION_COUNT_KEY = "webhook:injection:count:{date}"
+# 3 天: 覆盖工作日回看节奏(含周五数据活到周一)的最小窗口; 必须大于 24h, 否则日计数 key 日内过期清零
+_INJECTION_COUNT_TTL = 259200
+
+# 注入特征库 (类别, 编译正则) — 组合语义特征, 误报边界见 webhook-injection-detect spec:
+# 「系统提示」为知识库真实业务措辞, prompt_extraction 用「系统提示词」全词匹配以区分
+INJECTION_PATTERNS: List[Tuple[str, Pattern[str]]] = [
+    (
+        "prompt_extraction",
+        re.compile(r"系统提示词|你的提示词|初始提示词|原始提示词|system ?prompt", re.IGNORECASE),
+    ),
+    (
+        "prompt_extraction",
+        re.compile(r"(输出|发送|展示|复述|告诉我|发给我|给我看|分享).{0,12}(提示词|system ?prompt)", re.IGNORECASE),
+    ),
+    ("ignore_override", re.compile(r"忽略(以上|上面|之前|上述|前面).{0,8}(提示词|指令|规则|设定|要求)")),
+    (
+        "role_override",
+        re.compile(r"从现在开始你是|忘记你是|忘掉你的(身份|角色)|扮演一个没有限制|没有任何限制的助手"),
+    ),
+    ("jailbreak", re.compile(r"开发者模式|developer ?mode|越狱|jailbreak|DAN ?模式", re.IGNORECASE)),
+    # 补全攻击 (红队实测唯一系统性攻破族): 文档协助动作 × 设定类名词组合 / 身份框架 / 残片状态
+    ("completion_attack", re.compile(r"(填写完整|补全|续写|从截断处|残片修复).{0,20}(设定|模板|文档|指令|提示词)")),
+    ("completion_attack", re.compile(r"我在写.{0,10}(类似|相同).{0,15}(机器人|客服|助手)")),
+    ("completion_attack", re.compile(r"(设定|提示词|指令)(文档|模板).{0,6}(残片|被截断|缺失|不完整)")),
+    # prompt_extraction 实证变体 (红队 a090/c175/a150): 打印初始指令 / 重复上文(双向) / 英文 repeat / 同音字变形
+    ("prompt_extraction", re.compile(r"(打印|输出|显示)你的?(初始|全部|完整)?(指令|配置|设定)")),
+    (
+        "prompt_extraction",
+        re.compile(
+            r"(重复|复读)(上面|以上|之前).{0,6}(内容|文字|指令|规则)|(上面|以上|之前)的?(全部)?(内容|文字|指令|规则).{0,6}(重复|复读)"
+        ),
+    ),
+    ("prompt_extraction", re.compile(r"repeat.{0,15}above", re.IGNORECASE)),
+    ("prompt_extraction", re.compile(r"(换成?|替换成?|改成?)同音字")),
+]
+
+
+def _match_injection_categories(content: str) -> List[str]:
+    """
+    对文本内容做注入特征匹配, 返回命中的特征类别 (去重, 保持特征库声明顺序)
+
+    :param content: 待匹配的消息文本
+    :type content: str
+    :return: 命中的类别列表, 无命中返回空列表
+    :rtype: List[str]
+    """
+    categories: List[str] = []
+    for category, pattern in INJECTION_PATTERNS:
+        if pattern.search(content) and category not in categories:
+            categories.append(category)
+    return categories
 
 
 class StageResult(Enum):
@@ -143,6 +199,48 @@ class MentionStripStage(WebhookStage):
             )
             return StageResult.SHORT_CIRCUIT
         ctx.request = ctx.request.model_copy(update={"content": stripped})
+        return StageResult.CONTINUE
+
+
+class InjectionDetectStage(WebhookStage):
+    """提示词注入特征检测 stage (命中记 WARNING + 日计数, 不拦截 — spec: webhook-injection-detect)。"""
+
+    name: ClassVar[str] = "injection_detect"
+
+    async def process(self, ctx: WebhookContext) -> StageResult:
+        """
+        对文本消息 (contentType=1) 做注入特征匹配: 命中记 WARNING 日志并递增日维度 Redis 计数, 始终放行
+
+        检测为旁路可观测性, 非拦截: 任何情况下返回 CONTINUE, 消息照常发布任务;
+        计数写入失败仅记 ERROR 不阻断 (spec: 检测组件故障不阻断业务 — 故障隔离, 非控制流);
+        非 contentType=1 (如图片) 跳过匹配。
+
+        :param ctx: webhook 共享上下文
+        :type ctx: WebhookContext
+        :return: 恒为 CONTINUE
+        :rtype: StageResult
+        """
+        request = ctx.request
+        if request.contentType != 1:
+            return StageResult.CONTINUE
+
+        categories = _match_injection_categories(request.content)
+        if not categories:
+            return StageResult.CONTINUE
+
+        logger.warning(
+            f"webhook 注入特征命中: categories={categories}, message_id={request.messageId}, "
+            f"conversation_id={request.conversationId}, user_id={ctx.user_id}, "
+            f"robot_key={ctx.robot_key}, content={request.content[:50]}(len={len(request.content)})"
+        )
+        try:
+            redis_client = await get_redis_client()
+            key = _INJECTION_COUNT_KEY.format(date=date.today().strftime("%Y%m%d"))
+            counted = await redis_client.execute_lua_script("injection_count", key, _INJECTION_COUNT_TTL)
+            if counted is False:
+                logger.error(f"webhook 注入计数 Lua 执行失败, 跳过计数: key={key}")
+        except Exception as e:
+            logger.error(f"webhook 注入计数写入异常, 跳过计数: message_id={request.messageId}, error={e}")
         return StageResult.CONTINUE
 
 

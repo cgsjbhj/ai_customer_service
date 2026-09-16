@@ -33,6 +33,7 @@ from app.schemas.conversation import (
 from app.schemas.webhook import WebhookRequest
 from app.services.webhook_pipeline import (
     ImageMergeStage,
+    InjectionDetectStage,
     MentionStripStage,
     PublishStage,
     StageResult,
@@ -356,7 +357,8 @@ async def _send_message_webhook(
         request=webhook_req,
     )
 
-    pipeline = WebhookPipeline([ImageMergeStage(), MentionStripStage(), PublishStage()])
+    # injection_detect 置于 mention_strip 之后 (@剥离后才是最终进入 LLM 的文本)、publish 之前 (覆盖全部最终发布任务)
+    pipeline = WebhookPipeline([ImageMergeStage(), MentionStripStage(), InjectionDetectStage(), PublishStage()])
     result = await pipeline.run(ctx)
     logger.info(
         f"webhook 责任链完成: result={result.value}, robotKey={req.robotKey}, "

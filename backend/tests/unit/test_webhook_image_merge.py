@@ -49,20 +49,38 @@ class TestImageMergeStage:
 
     @pytest.mark.asyncio
     async def test_phase1_cache_content(self) -> None:
-        """第一阶段 chat.message 带 pic URL 应缓存 content。"""
+        """第一阶段 chat.message + contentType=7 带 pic URL 应缓存 content 并短路（不发布占位任务）。"""
         with patch("app.services.webhook_pipeline.get_redis_client") as mock_redis:
             mock_client = AsyncMock()
             mock_client.get.return_value = None
             mock_redis.return_value = mock_client
 
             stage = ImageMergeStage()
-            req = _make_request(pic="https://img.example.com/pic.jpg", content="你好")
+            req = _make_request(pic="https://img.example.com/pic.jpg", content="你好", contentType=7)
             ctx = _make_context(req)
 
             result = await stage.process(ctx)
-            assert result is StageResult.CONTINUE
+            assert result is StageResult.SHORT_CIRCUIT
             assert ctx.request.content == "你好"
             assert mock_client.set.called
+
+    @pytest.mark.asyncio
+    async def test_phase1_placeholder_no_pic_cached_and_short_circuits(self) -> None:
+        """第一阶段占位 (chat.message + contentType=7 且 pic 空) 也应缓存并短路, 不再被误发布。"""
+        with patch("app.services.webhook_pipeline.get_redis_client") as mock_redis:
+            mock_client = AsyncMock()
+            mock_client.get.return_value = None
+            mock_redis.return_value = mock_client
+
+            stage = ImageMergeStage()
+            req = _make_request(pic="", content="图片描述占位", contentType=7)
+            ctx = _make_context(req)
+
+            result = await stage.process(ctx)
+            assert result is StageResult.SHORT_CIRCUIT
+            assert mock_client.set.called
+            cached_payload = mock_client.set.call_args[0][1]
+            assert json.loads(cached_payload)["content"] == "图片描述占位"
 
     @pytest.mark.asyncio
     async def test_phase2_image_arrives_merges(self) -> None:

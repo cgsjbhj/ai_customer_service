@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import AGENT_META, AGENT_REGISTRY
 from app.api.deps import get_current_user, get_current_user_optional, get_db
-from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
@@ -242,13 +241,21 @@ async def _send_message_jwt(
     return success(MessagePair(**pair))
 
 
+# webhook 事件类型白名单: 仅消息类推送进入处理链, 其余 (robot.login 等) 礼貌拒收防 500 重推。
+# 暂仅 chat.message —— message.image 不放行, 图片两段式链路停用 (恢复时加回即可)。
+_WEBHOOK_ALLOWED_TYPES = frozenset({"chat.message"})
+# 消息形态白名单: 1=普通文本, 7=图片占位 (图片链路恢复依赖此放行, 停用期间由 ImageMergeStage 缓存短路);
+# 1011=系统通知 (进群/撤回等提示语, type 仍为 chat.message, 事件类型白名单拦不住)
+_WEBHOOK_ALLOWED_CONTENT_TYPES = frozenset({1, 7})
+
+
 async def _send_message_webhook(
     req: SendMessageRequest,
     request: Request,
     db: AsyncSession,
 ) -> ApiResponse[MessagePair]:
     """
-    Webhook 模式: 回声拒收 → IP 白名单校验 → robotKey 映射 → 会话映射 → 责任链 (图片合并 → @剥离 → 发布任务)
+    Webhook 模式: 回声拒收 → 事件类型准入 → 消息形态准入 → IP 白名单 → robotKey 映射 → 会话映射 → 责任链
     """
     # 回声拒收置于一切校验之前 (含 IP 白名单): gm- 前缀为本系统机器人发出消息被有机云回推,
     # 判断零成本且不依赖来源 IP —— 若置于白名单之后, 白名单恢复后回声来源 IP 解析失败会 403,
@@ -257,6 +264,32 @@ async def _send_message_webhook(
         logger.warning(
             f"webhook 回声消息拒收: messageId={req.messageId}, robotKey={req.robotKey}, "
             f"conversationId={req.conversationId}"
+        )
+        return success(_empty_pair())
+
+    # 事件类型白名单准入 (2026-09-16 生产事故): 有机云会推送 robot.login 等非消息事件 (无 conversationId),
+    # 进入消息链会在 WebhookRequest 构造时 pydantic 校验失败 500, 非 2xx 诱发平台重推; 置于
+    # resolve_session 之前同时杜绝为无会话事件创建 webhook:session:None 脏映射。
+    # 暂仅放行 chat.message (图片链路停用, 恢复时将 "message.image" 加回白名单);
+    # 拒收 warning 含 type, 是观察有机云推送类型、后续扩白的唯一窗口。
+    if req.type not in _WEBHOOK_ALLOWED_TYPES:
+        logger.warning(
+            f"webhook 事件类型拒收: type={req.type}, robotKey={req.robotKey}, "
+            f"messageId={req.messageId}, conversationId={req.conversationId}"
+        )
+        return success(_empty_pair())
+
+    # 消息形态白名单准入: 系统通知 (contentType=1011, 如「接单助理14加入了群聊」「该消息已被撤回」) 的
+    # type 仍是 chat.message, 事件类型白名单拦不住, 会被当普通消息发布任务诱发机器人对通知回话
+    # (2026-09-16 生产日志); 只接普通消息形态, 未知 contentType 默认拒 (与事件类型白名单同哲学),
+    # 拒收 warning 含 contentType 与 content 片段, 是观察有机云推送形态、后续扩白的唯一窗口。
+    # contentType 缺省兜底 1 (对齐下方 WebhookRequest 构造的 or 1 默认)。
+    if (req.contentType or 1) not in _WEBHOOK_ALLOWED_CONTENT_TYPES:
+        rejected_content = req.content or ""
+        logger.warning(
+            f"webhook 消息形态拒收: contentType={req.contentType}, robotKey={req.robotKey}, "
+            f"messageId={req.messageId}, conversationId={req.conversationId}, "
+            f"content={rejected_content[:50]}(len={len(rejected_content)})"
         )
         return success(_empty_pair())
 

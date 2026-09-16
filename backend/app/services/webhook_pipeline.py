@@ -72,11 +72,14 @@ class ImageMergeStage(WebhookStage):
 
     async def process(self, ctx: WebhookContext) -> StageResult:
         """
-        图片两段合并: chat.message 缓存到 Redis, message.image 到达时合并
+        图片两段合并: 第一阶段 (chat.message + contentType=7) 缓存占位并短路, 第二阶段 message.image 合并发布
+
+        第一阶段判定用 contentType==7 (对齐 webhook-image-merge spec), 而非 request.pic:
+        有机云第一阶段占位推送 pic 为空, 按 pic 判定会漏判, 导致占位被误发布任务。
 
         :param ctx: webhook 共享上下文
         :type ctx: WebhookContext
-        :return: 合并完成/无缓存短路结果
+        :return: 合并完成/占位短路/无缓存短路结果
         :rtype: StageResult
         """
         request = ctx.request
@@ -98,15 +101,17 @@ class ImageMergeStage(WebhookStage):
             )
             return StageResult.SHORT_CIRCUIT
 
-        if request.pic:
-            request_data = {
-                "content": request.content,
-                "senderName": request.senderName,
-            }
-            await redis_client.set(key, json.dumps(request_data, ensure_ascii=False), ex=_IMAGE_CACHE_TTL)
-            logger.info(f"webhook 图片第一阶段缓存: message_id={request.messageId}")
+        if request.contentType != 7:
+            return StageResult.CONTINUE
 
-        return StageResult.CONTINUE
+        # 第一阶段: chat.message + contentType=7 → 无条件缓存占位并短路 (不发布占位任务)
+        request_data = {
+            "content": request.content,
+            "senderName": request.senderName,
+        }
+        await redis_client.set(key, json.dumps(request_data, ensure_ascii=False), ex=_IMAGE_CACHE_TTL)
+        logger.info(f"webhook 图片第一阶段缓存并短路: message_id={request.messageId}")
+        return StageResult.SHORT_CIRCUIT
 
 
 class MentionStripStage(WebhookStage):

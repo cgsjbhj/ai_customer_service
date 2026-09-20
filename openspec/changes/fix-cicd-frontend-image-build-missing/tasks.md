@@ -4,7 +4,7 @@
 
 ## 1. 构建侧：tag artifact 输出与不可中断
 
-- [x] 1.1 修改 `deploy/ci-template/build_docker_image_template.yaml`：`.build_and_push_docker_image_template` 在推送稳定 tag 之后追加写入 `image_tags_${CI_JOB_NAME}.env`（内容 `${IMAGE_TAG_VAR}=${DOCKER_TAG}`，`IMAGE_TAG_VAR` 为空时跳过），并为该 job 声明 `artifacts.paths: [image_tags_*.env]`。验证：`python -c "import yaml; yaml.safe_load(open('deploy/ci-template/build_docker_image_template.yaml', encoding='utf-8'))"` 解析通过，且 artifacts 声明存在。
+- [x] 1.1 修改 `deploy/ci-template/build_docker_image_template.yaml`：`.build_and_push_docker_image_template` 在推送稳定 tag 之后追加写入 `image_tags_${CI_JOB_NAME}.env`（内容 `${IMAGE_TAG_VAR}=${DOCKER_TAG##*:}` 即裸 tag，`IMAGE_TAG_VAR` 为空时跳过），并为该 job 声明 `artifacts.paths: [image_tags_*.env]`。验证：`python -c "import yaml; yaml.safe_load(open('deploy/ci-template/build_docker_image_template.yaml', encoding='utf-8'))"` 解析通过，且 artifacts 声明存在。
 - [x] 1.2 修改 `.gitlab-ci.yml` 的 4 个构建 job：分别增加 `variables.IMAGE_TAG_VAR`（`BACKEND_API_TAG` / `BACKEND_CONSUMER_TAG` / `BACKEND_SCHEDULER_TAG` / `FRONTEND_TAG`），并增加 `interruptible: false`。验证：YAML 解析通过，且 4 个 job 均含两个新键。
 
 ## 2. 部署侧：tag 注入与 rollout 校验

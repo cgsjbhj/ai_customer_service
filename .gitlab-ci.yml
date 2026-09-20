@@ -67,34 +67,43 @@ include:
 build-backend-api-image:
   extends: .build_and_push_docker_image_template
   rules: *backend_build_rules
+  # 构建结果必达：禁止被后续冗余流水线自动取消（否则变更会被 changes 基准吞掉、静默不部署）
+  interruptible: false
   variables:
+    IMAGE_TAG_VAR: "BACKEND_API_TAG"
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_API}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
-    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-api "  
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-api "
 
 
 build-backend-consumer-image:
   extends: .build_and_push_docker_image_template
   rules: *backend_build_rules
+  interruptible: false
   variables:
+    IMAGE_TAG_VAR: "BACKEND_CONSUMER_TAG"
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_CONSUMER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
-    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-consumer " 
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-consumer "
 
 
 build-backend-scheduler-image:
   extends: .build_and_push_docker_image_template
   rules: *backend_build_rules
+  interruptible: false
   variables:
+    IMAGE_TAG_VAR: "BACKEND_SCHEDULER_TAG"
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${BACKEND_SCHDULER}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "backend"
-    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-scheduler " 
+    EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.backend-scheduler "
 
 
 build-fronten-image:
   extends: .build_and_push_docker_image_template
   rules: *frontend_build_rules
+  interruptible: false
   variables:
+    IMAGE_TAG_VAR: "FRONTEND_TAG"
     DOCKER_TAG: "${REGISTRY}/${TEAM}/${FRONTEN}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
     DOCKER_PATH: "frontend"
     EXTRA_DOCKER_BUILD_ARGS: "-f k8s/Dockerfile.frontend"
@@ -109,6 +118,28 @@ build-fronten-image:
     name: bitnami/kubectl:latest
     entrypoint: [ "" ]
   script:
+    # 解析各服务镜像 tag：本流水线构建过（needs artifacts 提供 image_tags_*.env）→ commit-sha tag；
+    # 未构建 → 回退该服务的分支名稳定 tag（最近一次成功构建），部署永不引用不存在的镜像 tag
+    - |
+      echo "解析各服务镜像 tag（构建过 → sha tag；未构建 → 回退稳定 tag）"
+      for f in image_tags_*.env; do
+        if [ -f "$f" ]; then echo "加载 $f"; . "$f"; fi
+      done
+      : "${BACKEND_API_TAG:=${CI_COMMIT_REF_SLUG}}"
+      : "${BACKEND_CONSUMER_TAG:=${CI_COMMIT_REF_SLUG}}"
+      : "${BACKEND_SCHEDULER_TAG:=${CI_COMMIT_REF_SLUG}}"
+      : "${FRONTEND_TAG:=${CI_COMMIT_REF_SLUG}}"
+      # envsubst 只能读到已 export 的环境变量
+      export BACKEND_API_TAG BACKEND_CONSUMER_TAG BACKEND_SCHEDULER_TAG FRONTEND_TAG
+      echo "BACKEND_API_TAG=${BACKEND_API_TAG}"
+      echo "BACKEND_CONSUMER_TAG=${BACKEND_CONSUMER_TAG}"
+      echo "BACKEND_SCHEDULER_TAG=${BACKEND_SCHEDULER_TAG}"
+      echo "FRONTEND_TAG=${FRONTEND_TAG}"
+      if [ "${BACKEND_API_TAG}" = "${CI_COMMIT_REF_SLUG}" ]; then echo "warning: 本次流水线未构建 backend-api 镜像，回退稳定 tag ${BACKEND_API_TAG}"; fi
+      if [ "${BACKEND_CONSUMER_TAG}" = "${CI_COMMIT_REF_SLUG}" ]; then echo "warning: 本次流水线未构建 backend-consumer 镜像，回退稳定 tag ${BACKEND_CONSUMER_TAG}"; fi
+      if [ "${BACKEND_SCHEDULER_TAG}" = "${CI_COMMIT_REF_SLUG}" ]; then echo "warning: 本次流水线未构建 backend-scheduler 镜像，回退稳定 tag ${BACKEND_SCHEDULER_TAG}"; fi
+      if [ "${FRONTEND_TAG}" = "${CI_COMMIT_REF_SLUG}" ]; then echo "warning: 本次流水线未构建 frontend 镜像，回退稳定 tag ${FRONTEND_TAG}"; fi
+
     - |
       echo "generate yaml"
       mkdir -p ~/.kube/
@@ -123,6 +154,17 @@ build-fronten-image:
     - |
       echo "开始更新环境资源"
       kubectl apply -k deploy/kubernetes/
+
+    # apply 不等待 rollout（旧实现 CI 绿但滚动可能卡死在 ImagePullBackOff），必须显式等待并失败
+    - |
+      echo "等待应用 Deployment rollout 完成"
+      for dep in gm-backend-api gm-backend-consumer gm-backend-scheduler gm-frontend; do
+        echo "→ deployment/${dep}（timeout=${ROLLOUT_TIMEOUT}）"
+        if ! kubectl rollout status "deployment/${dep}" -n gmcs --timeout="${ROLLOUT_TIMEOUT}"; then
+          echo "ERROR: deployment/${dep} rollout 未在 ${ROLLOUT_TIMEOUT} 内完成，请检查 Pod 事件（如镜像拉取失败）"
+          exit 1
+        fi
+      done
 
 # 部署任务公共片段
 .deploy_k8s_rules:
@@ -150,6 +192,7 @@ deploy-release:
   variables:
     ENV_DIR: release
     KUSTOMIZATION_FILE: $ENV_DIR/kustomization.yaml
+    ROLLOUT_TIMEOUT: "300s"
   rules:
     - !reference [.deploy_k8s_rules, no_merge_request]
     - if: $CI_COMMIT_BRANCH == "master"

@@ -24,6 +24,8 @@ patches:
       kind: Deployment
 
 # CI：envsubst 输出到 deploy/kubernetes/kustomization.yaml，路径相对于该目录
+# 镜像 tag 由 deploy job 注入：本流水线构建的服务用 commit-sha tag，
+# 未构建的服务回退该服务的分支名稳定 tag（最近一次成功构建），部署永不引用不存在的镜像
 resources:
   - release/namespace.yaml
   - release/deployment-backend-api.yaml
@@ -41,13 +43,13 @@ resources:
 images:
   - name: BACKEND_API
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-api
-    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    newTag: ${BACKEND_API_TAG}
   - name: BACKEND_CONSUMER
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-consumer
-    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    newTag: ${BACKEND_CONSUMER_TAG}
   - name: BACKEND_SCHEDULER
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-backend-scheduler
-    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    newTag: ${BACKEND_SCHEDULER_TAG}
   - name: GM_FRONTEND
     newName: guanmai-tcr.tencentcloudcr.com/back_end/gm-frontend
-    newTag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+    newTag: ${FRONTEND_TAG}

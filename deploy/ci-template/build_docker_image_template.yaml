@@ -69,7 +69,8 @@
     # IMAGE_TAG_VAR 由具体构建 job 声明（如 FRONTEND_TAG）；未声明则跳过（兼容其他模板继承者）。
     - |
       if [ -n "${IMAGE_TAG_VAR:-}" ]; then
-        echo "${IMAGE_TAG_VAR}=${DOCKER_TAG}" >> "image_tags_${CI_JOB_NAME}.env"
+        # kustomize images.newTag 只接受裸 tag（不含 registry/repo），取 DOCKER_TAG 最后一个冒号后的部分
+        echo "${IMAGE_TAG_VAR}=${DOCKER_TAG##*:}" >> "image_tags_${CI_JOB_NAME}.env"
         cat "image_tags_${CI_JOB_NAME}.env"
       fi
   # 供 deploy job 收集（文件名含 CI_JOB_NAME，避免多 job artifact 同名解压覆盖）

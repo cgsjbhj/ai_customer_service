@@ -35,7 +35,8 @@
 ```yaml
 after_script 的 push 之后（script 内）:
   if [ -n "${IMAGE_TAG_VAR:-}" ]; then
-    echo "${IMAGE_TAG_VAR}=${DOCKER_TAG}" >> "image_tags_${CI_JOB_NAME}.env"
+    # 注意：kustomize images.newTag 只接受裸 tag，必须剥掉 registry/repo（取最后一个冒号后）
+    echo "${IMAGE_TAG_VAR}=${DOCKER_TAG##*:}" >> "image_tags_${CI_JOB_NAME}.env"
   fi
 artifacts:
   paths:

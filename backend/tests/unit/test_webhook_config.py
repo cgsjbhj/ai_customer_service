@@ -45,20 +45,30 @@ class TestWebhookConfigRobotName:
         with pytest.raises(ValueError):
             WebhookConfig(config)
 
-    def test_empty_robot_name_skipped(self) -> None:
-        """空 robot_name 不参与校验"""
-        WebhookConfig(
-            {
-                "key_a": {"robot_name": ""},
-                "key_b": {"robot_name": "客服"},
-            }
-        )
+    def test_empty_robot_name_raises(self) -> None:
+        """空 robot_name 抛 ValueError (fail-close: 空名会使@剥离失效且门禁全拦截)"""
+        with pytest.raises(ValueError) as exc_info:
+            WebhookConfig(
+                {
+                    "key_a": {"robot_name": ""},
+                    "key_b": {"robot_name": "客服"},
+                }
+            )
+        assert "key_a" in str(exc_info.value)
 
-    def test_missing_robot_name_skipped(self) -> None:
-        """缺失 robot_name 字段不参与校验"""
-        WebhookConfig(
-            {
-                "key_a": {"agent_id": "customer_service"},
-                "key_b": {"robot_name": "客服"},
-            }
-        )
+    def test_missing_robot_name_raises(self) -> None:
+        """缺失 robot_name 字段抛 ValueError"""
+        with pytest.raises(ValueError) as exc_info:
+            WebhookConfig(
+                {
+                    "key_a": {"agent_id": "customer_service"},
+                    "key_b": {"robot_name": "客服"},
+                }
+            )
+        assert "key_a" in str(exc_info.value)
+
+    def test_whitespace_robot_name_raises(self) -> None:
+        """纯空白 robot_name 抛 ValueError"""
+        with pytest.raises(ValueError) as exc_info:
+            WebhookConfig({"key_a": {"robot_name": "   "}})
+        assert "key_a" in str(exc_info.value)

@@ -170,6 +170,38 @@ class ImageMergeStage(WebhookStage):
         return StageResult.SHORT_CIRCUIT
 
 
+class MentionGateStage(WebhookStage):
+    """群聊 @机器人名 触发门禁 stage (仅 @机器人名 开头的群聊消息放行, fail-close)。"""
+
+    name: ClassVar[str] = "mention_gate"
+
+    async def process(self, ctx: WebhookContext) -> StageResult:
+        """
+        群聊消息必须以 @机器人名 开头才放行 (单聊不设门禁, 保持全响应)
+
+        robot_name 缺失时 fail-close: 群聊一律拦截 (宁沉默勿乱语); 正常装配下该分支不可达,
+        由 WebhookConfig 启动校验保证 robot_name 非空, 仅测试经注入触达。
+        必须置于 MentionStripStage 之前: strip 会剥掉 @前缀销毁判定证据。
+
+        :param ctx: webhook 共享上下文
+        :type ctx: WebhookContext
+        :return: 拦截/继续结果
+        :rtype: StageResult
+        """
+        request = ctx.request
+        if not request.isGroupChat:
+            return StageResult.CONTINUE
+        robot_name = ctx.config_entry.get("robot_name", "")
+        if MentionParser.has_mention(request.content, robot_name, request.isGroupChat):
+            return StageResult.CONTINUE
+        logger.warning(
+            f"webhook 群聊未@拒收: robotKey={ctx.robot_key}, messageId={request.messageId}, "
+            f"conversationId={request.conversationId}, "
+            f"content={request.content[:50]}(len={len(request.content)})"
+        )
+        return StageResult.SHORT_CIRCUIT
+
+
 class MentionStripStage(WebhookStage):
     """剥离群聊消息开头 @机器人名 stage (剥后空则短路)。"""
 

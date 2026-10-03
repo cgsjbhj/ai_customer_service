@@ -14,18 +14,21 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.chat_analysis_report.prompts import (
-    CUSTOMER_VIEW_BATCH_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
+    build_customer_view_batch_prompt,
 )
 from app.agents.chat_analysis_report.schemas import (
     CustomerViewBatchResult,
     DemandAnalysisResult,
+    DemandItem,
     DemandTopic,
     IntentClassificationResult,
     IssueViewBatchResult,
     MessageIntentItem,
     ProductIssue,
     ProductIssuesResult,
+    RequirementAnalysisResult,
+    RequirementItem,
     ServiceQualityIssue,
     ServiceQualityResult,
 )
@@ -827,9 +830,28 @@ def _dim_msg(
 def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
     """构造批 A（客户视角）单 chunk 结果。"""
     return CustomerViewBatchResult(
+        requirement=RequirementAnalysisResult(
+            items=[
+                RequirementItem(
+                    issue_summary=f"问题{topic_suffix}",
+                    requirement=f"需求{topic_suffix}",
+                    priority="P1",
+                    module="订单",
+                    group="AI组",
+                    evidence_message_ids=[msgid],
+                )
+            ],
+        ),
         demand=DemandAnalysisResult(
-            topics=[DemandTopic(topic=f"主题{topic_suffix}", count=1, evidence_message_ids=[msgid])],
-            demands=[],
+            topics=[DemandTopic(topic=f"主题{topic_suffix}", count=2, evidence_message_ids=[msgid])],
+            demands=[
+                DemandItem(
+                    category="consultation",
+                    title=f"诉求{topic_suffix}",
+                    detail="说明",
+                    evidence_message_ids=[msgid],
+                )
+            ],
             top_questions=[],
         ),
     )
@@ -857,13 +879,27 @@ def _batch_b_result(msgid: str) -> IssueViewBatchResult:
 class TestAnalyzeDimensions:
     """三维分析：每 chunk 两次批量调用、结果拆解与 reduce 复用、批间失败隔离。"""
 
+    @pytest.fixture(autouse=True)
+    def _fake_department_repo(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """打桩部门仓储：_analyze_dimensions 注入组枚举时返回空列表（单测无真实 DB）。"""
+
+        class _FakeDeptRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def list_active(self) -> List[Any]:
+                return []
+
+        monkeypatch.setattr("app.services.chat_analysis_report.DepartmentRepository", _FakeDeptRepo)
+
     @staticmethod
     def _service() -> ChatAnalysisReportService:
         service = ChatAnalysisReportService(AsyncMock())
         service._report_date = date(2026, 8, 1)
         service._time_slot = "day"
-        # 名称回填依赖真实仓储查询，单测中置为空操作
+        # 名称回填/需求客户回填依赖真实仓储查询，单测中置为空操作
         service._backfill_source_names = AsyncMock()
+        service._resolve_requirement_customers = AsyncMock()
         return service
 
     @staticmethod
@@ -907,7 +943,7 @@ class TestAnalyzeDimensions:
         labels = sorted(item["label"] for item in captured)
         assert labels == ["CustomerViewBatchResult", "IssueViewBatchResult"]
         prompts = {item["prompt"] for item in captured}
-        assert CUSTOMER_VIEW_BATCH_PROMPT in prompts
+        assert build_customer_view_batch_prompt([]) in prompts
         assert ISSUE_VIEW_BATCH_PROMPT in prompts
         for item in captured:
             assert item["chunks"] == ["chunk-0", "chunk-1", "chunk-2"]
@@ -939,15 +975,95 @@ class TestAnalyzeDimensions:
 
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
         (
+            requirement,
             demand,
             service_quality,
             product,
         ) = await service._analyze_dimensions(self._groups())
 
+        assert [i.issue_summary for i in requirement.items] == ["问题X"]
+        assert requirement.items[0].priority == "P1"
+        assert [i.title for i in demand.demands] == ["诉求X"]
+        assert demand.demands[0].category == "consultation"
         assert [t.topic for t in demand.topics] == ["主题X"]
         assert service_quality.resolution_rate == 0.5
         assert [i.category for i in service_quality.issues] == ["vague_answer"]
         assert product.items[0].evidence_message_ids == ["m2"]
+
+    async def test_demand_failure_does_not_block_requirement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """批 A 内 demand 维度 reduce 失败时输出空模型，需求清单不受影响。"""
+        service = self._service()
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.split_transcript",
+            MagicMock(return_value=["chunk-0"]),
+        )
+
+        async def fake_map_invoke(
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
+        ):  # type: ignore[no-untyped-def]
+            if dimension_label == "CustomerViewBatchResult":
+                return [_batch_a_result("X", "m1")]
+            return [_batch_b_result("m2")]
+
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
+
+        def _boom(*args: Any) -> None:
+            # 类方法被替换后首参为 self；仅对 demand 条目抛错，产品条目静默跳过
+            items = args[1] if len(args) >= 2 else []
+            if any(isinstance(i, DemandItem) for i in items):
+                raise RuntimeError("demand resolve 失败")
+
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.ChatAnalysisReportService._resolve_source_from_evidence", _boom
+        )
+        (
+            requirement,
+            demand,
+            service_quality,
+            product,
+        ) = await service._analyze_dimensions(self._groups())
+
+        assert [i.issue_summary for i in requirement.items] == ["问题X"]
+        assert demand == DemandAnalysisResult()
+        assert len(service_quality.issues) == 1
+
+    async def test_multi_chunk_topics_consolidated_with_fallback_merge(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """多 chunk 主题合并：LLM 合并失败时退化为按主题词去重累加。"""
+        service = self._service()
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.split_transcript",
+            MagicMock(return_value=["chunk-0", "chunk-1"]),
+        )
+
+        async def fake_map_invoke(
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
+        ):  # type: ignore[no-untyped-def]
+            if dimension_label == "CustomerViewBatchResult":
+                return [_batch_a_result("X", "m1"), _batch_a_result("X", "m2")]
+            return []
+
+        async def failing_invoke_json(*args, **kwargs):  # type: ignore[no-untyped-def]
+            raise RuntimeError("合并调用失败")
+
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
+        monkeypatch.setattr("app.services.chat_analysis_report.invoke_json", failing_invoke_json)
+        (_requirement, demand, _service_quality, _product) = await service._analyze_dimensions(self._groups())
+
+        assert len(demand.topics) == 1
+        assert demand.topics[0].topic == "主题X"
+        assert demand.topics[0].count == 4
 
     async def test_batch_a_failure_does_not_affect_batch_b(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """批 A 全部 chunk 失败（返回空）时输出空模型，批 B 正常产出。"""
@@ -972,17 +1088,19 @@ class TestAnalyzeDimensions:
 
         monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
         (
+            requirement,
             demand,
             service_quality,
             product,
         ) = await service._analyze_dimensions(self._groups())
 
+        assert requirement == RequirementAnalysisResult()
         assert demand == DemandAnalysisResult()
         assert len(service_quality.issues) == 1
         assert len(product.items) == 1
 
     async def test_empty_groups_returns_all_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """无消息时三维全部输出空模型，不调用 LLM。"""
+        """无消息时四维全部输出空模型，不调用 LLM。"""
         service = self._service()
         called = {"n": 0}
 
@@ -994,6 +1112,7 @@ class TestAnalyzeDimensions:
         results = await service._analyze_dimensions([("room-1", "群一", [])])
         assert called["n"] == 0
         assert results == (
+            RequirementAnalysisResult(),
             DemandAnalysisResult(),
             ServiceQualityResult(),
             ProductIssuesResult(),
@@ -1395,8 +1514,29 @@ async def test_process_date_runs_llm_once_across_slots(monkeypatch: pytest.Monke
     )
     service = _date_level_service(db, [record])
     service._classify_message_intents = AsyncMock(return_value={"ending"})
-    demand = DemandAnalysisResult(topics=[DemandTopic(topic="退款进度", count=1)])
-    service._analyze_dimensions = AsyncMock(return_value=(demand, ServiceQualityResult(), ProductIssuesResult()))
+    requirement = RequirementAnalysisResult(
+        items=[
+            RequirementItem(
+                issue_summary="退款进度查询高频",
+                requirement="提供退款进度自助查询入口",
+                priority="P2",
+                module="财务",
+                group="AI组",
+                evidence_message_ids=["q1"],
+            )
+        ]
+    )
+    service._analyze_dimensions = AsyncMock(
+        return_value=(
+            requirement,
+            DemandAnalysisResult(
+                demands=[DemandItem(category="order", title="催发货", detail="d", evidence_message_ids=["q1"])],
+                topics=[DemandTopic(topic="物流", count=1, evidence_message_ids=["q1"])],
+            ),
+            ServiceQualityResult(),
+            ProductIssuesResult(),
+        )
+    )
 
     outcomes = await service.process_date(date(2026, 8, 31), skip_llm=False)
 
@@ -1406,7 +1546,13 @@ async def test_process_date_runs_llm_once_across_slots(monkeypatch: pytest.Monke
     reports = [call.args[0] for call in db.add.call_args_list]
     assert len(reports) == 3
     # 三槽 LLM 分析段与意图排除集为同一份结果
-    assert all(r.demand_analysis_json["topics"][0]["topic"] == "退款进度" for r in reports)
+    assert all(
+        r.requirement_analysis_json["groups"][0]["items"][0]["issue_summary"] == "退款进度查询高频" for r in reports
+    )
+    assert all(r.requirement_analysis_json["summary"]["item_count"] == 1 for r in reports)
+    # 三槽诉求内容分析为同一份结果（原始结构落库，不分组）
+    assert all(r.demand_analysis_json["demands"][0]["title"] == "催发货" for r in reports)
+    assert all(r.demand_analysis_json["topics"][0]["topic"] == "物流" for r in reports)
     assert all(r.intent_classification_json["excluded_count"] == 1 for r in reports)
 
 
@@ -1459,7 +1605,7 @@ async def test_process_date_max_llm_rooms_trims_groups(monkeypatch: pytest.Monke
     service = _date_level_service(db, [small, big])
     service._classify_message_intents = AsyncMock(return_value=set())
     service._analyze_dimensions = AsyncMock(
-        return_value=(DemandAnalysisResult(), ServiceQualityResult(), ProductIssuesResult())
+        return_value=(RequirementAnalysisResult(), ServiceQualityResult(), ProductIssuesResult())
     )
 
     await service.process_date(date(2026, 8, 31), skip_llm=False, max_llm_rooms=1)
@@ -1581,12 +1727,22 @@ async def test_merge_batches_single_map_invoke(monkeypatch: pytest.MonkeyPatch) 
     service._report_date = date(2026, 8, 1)
     service._time_slot = "day"
     service._backfill_source_names = AsyncMock()
+    service._resolve_requirement_customers = AsyncMock()
     monkeypatch.setattr(
         "app.services.chat_analysis_report.split_transcript",
         MagicMock(return_value=["chunk-0"]),
     )
 
-    from app.agents.chat_analysis_report.prompts import MERGED_VIEW_BATCH_PROMPT
+    class _FakeDeptRepo:
+        def __init__(self, db: Any) -> None:
+            pass
+
+        async def list_active(self) -> List[Any]:
+            return []
+
+    monkeypatch.setattr("app.services.chat_analysis_report.DepartmentRepository", _FakeDeptRepo)
+
+    from app.agents.chat_analysis_report.prompts import build_merged_view_batch_prompt
     from app.agents.chat_analysis_report.schemas import DayViewBatchResult
 
     captured: List[Dict[str, Any]] = []
@@ -1597,8 +1753,15 @@ async def test_merge_batches_single_map_invoke(monkeypatch: pytest.MonkeyPatch) 
         captured.append({"prompt": prompt, "model": model, "label": dimension_label})
         return [
             DayViewBatchResult(
-                demand=DemandAnalysisResult(
-                    topics=[DemandTopic(topic="合并主题", count=1, evidence_message_ids=["m1"])]
+                requirement=RequirementAnalysisResult(
+                    items=[
+                        RequirementItem(
+                            issue_summary="合并需求问题",
+                            requirement="合并需求",
+                            priority="P1",
+                            evidence_message_ids=["m1"],
+                        )
+                    ]
                 ),
                 service_quality=ServiceQualityResult(resolution_rate=0.8),
                 product_issues=ProductIssuesResult(
@@ -1608,42 +1771,72 @@ async def test_merge_batches_single_map_invoke(monkeypatch: pytest.MonkeyPatch) 
         ]
 
     monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
-    demand, service_quality, product = await service._analyze_dimensions([("room-1", "群一", [_dim_msg("m1")])])
+    requirement, demand, service_quality, product = await service._analyze_dimensions(
+        [("room-1", "群一", [_dim_msg("m1")])]
+    )
 
     assert len(captured) == 1
     assert captured[0]["label"] == "DayViewBatchResult"
     assert captured[0]["model"] is DayViewBatchResult
-    assert MERGED_VIEW_BATCH_PROMPT in captured[0]["prompt"]
-    assert [t.topic for t in demand.topics] == ["合并主题"]
+    assert build_merged_view_batch_prompt([]) in captured[0]["prompt"]
+    assert [i.issue_summary for i in requirement.items] == ["合并需求问题"]
+    assert demand == DemandAnalysisResult()
     assert service_quality.resolution_rate == 0.8
     assert product.items[0].evidence_message_ids == ["m1"]
 
 
-# ─ v4 提示词瘦身与枚举约束 ───────────────────────────────────────
+# ─ v5 提示词瘦身与枚举约束 ───────────────────────────────────────
 
 
-class TestPromptSlimmingV4:
-    """v4：输出规模硬约束文案存在；意图输出不再要求 reason。"""
+class TestPromptSlimmingV5:
+    """v5/v6：需求清单 prompt（组枚举注入 + P1-P3 口径）与输出规模硬约束。"""
 
     def test_intent_prompt_has_no_reason_and_uses_short_id(self) -> None:
         """意图提示词要求原样返回短编号，且不再要求输出 reason 字段。"""
         from app.agents.chat_analysis_report.prompts import INTENT_CLASSIFY_PROMPT, PROMPT_VERSION
 
-        assert PROMPT_VERSION == "v4"
+        assert PROMPT_VERSION == "v6"
         assert '"reason"' not in INTENT_CLASSIFY_PROMPT  # 返回 JSON 示例不含 reason 键
         assert "编号" in INTENT_CLASSIFY_PROMPT  # 短编号指令
 
-    def test_dimension_prompts_carry_size_limits(self) -> None:
-        """三维提示词携带限长（≤50 字）与条数上限文案。"""
+    def test_demand_prompt_restored_with_six_categories(self) -> None:
+        """v6：诉求内容分析 prompt 恢复并入客户视角批（六类枚举 + 条数上限）。"""
         from app.agents.chat_analysis_report.prompts import (
             DEMAND_PROMPT,
-            PRODUCT_ISSUES_PROMPT,
-            SERVICE_QUALITY_PROMPT,
+            build_customer_view_batch_prompt,
+            build_merged_view_batch_prompt,
         )
 
-        for prompt in (DEMAND_PROMPT, SERVICE_QUALITY_PROMPT, PRODUCT_ISSUES_PROMPT):
-            assert "≤50字" in prompt
+        for category in ("consultation", "feedback", "complaint", "suggestion", "order", "irrelevant"):
+            assert category in DEMAND_PROMPT
         assert "topics ≤8" in DEMAND_PROMPT and "demands ≤15" in DEMAND_PROMPT
+        customer_prompt = build_customer_view_batch_prompt(["AI组"])
+        assert "【demand - 诉求内容分析】" in customer_prompt
+        assert '"requirement": <需求清单 JSON>, "demand": <诉求分析 JSON>' in customer_prompt
+        merged_prompt = build_merged_view_batch_prompt(["AI组"])
+        assert '"demand": <诉求分析 JSON>' in merged_prompt
+
+    def test_requirement_prompt_injects_group_candidates(self) -> None:
+        """需求清单 prompt 注入部门组枚举（含「待定」兜底）与 P1-P3 口径。"""
+        from app.agents.chat_analysis_report.prompts import build_requirement_prompt
+
+        prompt = build_requirement_prompt(["AI组", "交付组"])
+        assert "AI组、交付组、待定" in prompt
+        assert "P1" in prompt and "P2" in prompt and "P3" in prompt
+        assert "items ≤15" in prompt
+        assert "≤120字" in prompt  # issue_summary 限长放宽
+
+    def test_dimension_prompts_carry_size_limits(self) -> None:
+        """三维提示词携带限长与条数上限文案。"""
+        from app.agents.chat_analysis_report.prompts import (
+            PRODUCT_ISSUES_PROMPT,
+            SERVICE_QUALITY_PROMPT,
+            build_requirement_prompt,
+        )
+
+        requirement_prompt = build_requirement_prompt(["AI组"])
+        assert "≤120字" in requirement_prompt and "≤80字" in requirement_prompt
+        assert "≤50字" in SERVICE_QUALITY_PROMPT
         assert "issues ≤10" in SERVICE_QUALITY_PROMPT
         assert "items ≤10" in PRODUCT_ISSUES_PROMPT
 
@@ -1656,11 +1849,11 @@ class TestPromptSlimmingV4:
             MessageIntentItem(msgid="m1", intent="bogus")  # type: ignore[arg-type]
 
 
-# ─ 月度超时会话 Excel 导出（月报栏目：仅 day 槽）───────────────────
+# ─ 统一栏目导出（export_report_module：timeout/requirement/all）───────────────────
 
 
-class TestExportMonthlyTimeoutConversations:
-    """export_monthly_timeout_conversations：月份解析、文件名、表头复用、空清单。"""
+class TestExportReportModule:
+    """统一导出：月份解析、文件名、表头、空清单、筛选参数透传。"""
 
     @staticmethod
     def _event(msgid: str, duration: Optional[int]) -> SimpleNamespace:
@@ -1678,8 +1871,48 @@ class TestExportMonthlyTimeoutConversations:
             is_timeout=True if duration else None,
         )
 
-    async def test_filename_and_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """导出文件名带月份与 day 槽标识；行数据复用日报表头与格式化。"""
+    @staticmethod
+    def _report(requirement: Optional[Dict[str, Any]] = None) -> SimpleNamespace:
+        """构造 succeeded 报告轻量对象。"""
+        return SimpleNamespace(
+            status="succeeded",
+            overview_json={"total_turns": 10, "timeout_count": 1, "unanswered_count": 0},
+            staff_snapshot_json={},
+            group_reply_stats_json={},
+            customer_volume_json={},
+            behavior_analysis_json={"customer_message_count": 5},
+            requirement_analysis_json=requirement,
+            demand_analysis_json=None,
+            service_quality_json={},
+            product_issues_json={},
+        )
+
+    @staticmethod
+    def _fake_repo_factory(report: SimpleNamespace, captured: Dict[str, Any]) -> Any:
+        """构造假仓储：get_by_date_and_slot 返回报告；区间查询捕获参数。"""
+
+        class _FakeRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def get_by_date_and_slot(self, target, slot):  # type: ignore[no-untyped-def]
+                return report
+
+            async def list_all_timeout_conversations_range(
+                self, start_date, end_date, slots, keyword=None, responder=None, status=None
+            ):  # type: ignore[no-untyped-def]
+                captured["start"] = start_date
+                captured["end"] = end_date
+                captured["slots"] = slots
+                captured["kwargs"] = {"keyword": keyword, "responder": responder, "status": status}
+                if keyword:  # 关键字筛选由调用方透传，模拟命中过滤
+                    return []
+                return [TestExportReportModule._event("q1", 975)]
+
+        return _FakeRepo
+
+    async def test_monthly_timeout_filename_and_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """月报 timeout 导出：文件名带月份与栏目名；行数据复用表头与格式化。"""
         from io import BytesIO
 
         from openpyxl import load_workbook
@@ -1687,21 +1920,14 @@ class TestExportMonthlyTimeoutConversations:
         from app.services import chat_analysis_export as export_mod
 
         captured: Dict[str, Any] = {}
+        monkeypatch.setattr(
+            export_mod, "ChatAnalysisReportRepository", self._fake_repo_factory(self._report(), captured)
+        )
+        filename, content_b64 = await export_mod.export_report_module(
+            AsyncMock(), report_month="2026-08", module="timeout"
+        )
 
-        class _FakeRepo:
-            def __init__(self, db: Any) -> None:
-                pass
-
-            async def list_all_timeout_conversations_range(self, start_date, end_date, slots):  # type: ignore[no-untyped-def]
-                captured["start"] = start_date
-                captured["end"] = end_date
-                captured["slots"] = slots
-                return [TestExportMonthlyTimeoutConversations._event("q1", 975)]
-
-        monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
-        filename, content_b64 = await export_mod.export_monthly_timeout_conversations(AsyncMock(), "2026-08")
-
-        assert filename == "timeout_conversations_2026-08_day.xlsx"
+        assert filename == "chat_report_2026-08_月报_超时会话清单.xlsx"
         assert (captured["start"], captured["end"]) == (date(2026, 8, 1), date(2026, 8, 31))
         assert captured["slots"] == ("day",)
         import base64
@@ -1711,34 +1937,331 @@ class TestExportMonthlyTimeoutConversations:
         assert rows[1][0] == "观麦1群"
         assert rows[1][5] == "16分15秒"
 
-    async def test_empty_month_exports_header_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """当月无超时记录时导出仅表头行。"""
+    async def test_monthly_all_multi_sheet_and_filter_passthrough(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """月报 all：overview + timeout 两个 sheet；筛选参数透传到区间查询。"""
         from io import BytesIO
 
         from openpyxl import load_workbook
 
         from app.services import chat_analysis_export as export_mod
 
+        captured: Dict[str, Any] = {}
+        monkeypatch.setattr(
+            export_mod, "ChatAnalysisReportRepository", self._fake_repo_factory(self._report(), captured)
+        )
+        filename, content_b64 = await export_mod.export_report_module(
+            AsyncMock(),
+            report_month="2026-08",
+            module="all",
+            filters=export_mod.ExportFilters(keyword="张三", status="unanswered"),
+        )
+
+        assert filename == "chat_report_2026-08_月报_全量导出.xlsx"
+        assert captured["kwargs"] == {"keyword": "张三", "responder": None, "status": "unanswered"}
+        import base64
+
+        workbook = load_workbook(BytesIO(base64.b64decode(content_b64)))
+        assert "一览图KPI" in workbook.sheetnames
+        assert "行为数据" in workbook.sheetnames
+        assert "超时会话清单" not in workbook.sheetnames  # 关键字模拟过滤后为空，跳过
+
+    async def test_requirement_filters_apply(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """日报 requirement 导出：group/priority/biz_module/text 筛选同口径生效。"""
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.services import chat_analysis_export as export_mod
+
+        report = self._report(
+            requirement={
+                "groups": [
+                    {
+                        "group_name": "AI组",
+                        "items": [
+                            {
+                                "issue_summary": "问题A",
+                                "requirement": "需求A",
+                                "priority": "P1",
+                                "module": "订单",
+                                "customers": [{"customer_name": "客户A", "room_name": "群A"}],
+                            },
+                            {
+                                "issue_summary": "问题B",
+                                "requirement": "需求B",
+                                "priority": "P2",
+                                "module": "采购",
+                                "customers": [],
+                            },
+                        ],
+                    }
+                ],
+                "summary": {"group_count": 1, "item_count": 2, "p1_count": 1, "customer_count": 1},
+            }
+        )
+
         class _FakeRepo:
             def __init__(self, db: Any) -> None:
                 pass
 
-            async def list_all_timeout_conversations_range(self, start_date, end_date, slots):  # type: ignore[no-untyped-def]
-                return []
+            async def get_by_date_and_slot(self, target, slot):  # type: ignore[no-untyped-def]
+                return report
 
         monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
         import base64
 
-        _, content_b64 = await export_mod.export_monthly_timeout_conversations(AsyncMock(), "2026-02")
-        rows = list(load_workbook(BytesIO(base64.b64decode(content_b64))).active.iter_rows(values_only=True))
-        assert len(rows) == 1  # 仅表头（2026-02 末日为 28）
+        # priority=P1 → 仅问题A
+        _, b64_p1 = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="requirement",
+            filters=export_mod.ExportFilters(priority="P1"),
+        )
+        rows = list(load_workbook(BytesIO(base64.b64decode(b64_p1))).active.iter_rows(values_only=True))
+        assert len(rows) == 2 and rows[1][3] == "P1"
+
+        # text=客户A → 命中来源客户 → 仅问题A
+        _, b64_text = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="requirement",
+            filters=export_mod.ExportFilters(text="客户A"),
+        )
+        rows_text = list(load_workbook(BytesIO(base64.b64decode(b64_text))).active.iter_rows(values_only=True))
+        assert len(rows_text) == 2 and rows_text[1][5].startswith("客户A")
+
+        # biz_module=订单 → 仅问题A
+        _, b64_mod = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="requirement",
+            filters=export_mod.ExportFilters(biz_module="订单"),
+        )
+        assert len(list(load_workbook(BytesIO(base64.b64decode(b64_mod))).active.iter_rows(values_only=True))) == 2
+
+    async def test_demand_export_groups_and_filters_apply(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """日报 demand 导出：按负责人部门分组、分类中文列、组别/分类筛选生效。"""
+        import base64
+        from io import BytesIO
+
+        from openpyxl import load_workbook
+
+        from app.services import chat_analysis_export as export_mod
+
+        report = SimpleNamespace(
+            status="succeeded",
+            demand_analysis_json={
+                "topics": [],
+                "demands": [
+                    {
+                        "category": "consultation",
+                        "title": "咨询A",
+                        "detail": "d1",
+                        "customer_name": "客户A",
+                        "roomid": "room-1",
+                        "room_name": "群一",
+                        "evidence_message_ids": ["m1"],
+                    },
+                    {
+                        "category": "complaint",
+                        "title": "投诉B",
+                        "detail": "d2",
+                        "customer_name": "客户B",
+                        "roomid": "room-9",
+                        "room_name": "群九",
+                        "evidence_message_ids": ["m2"],
+                    },
+                ],
+                "top_questions": [],
+            },
+        )
+
+        class _FakeRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def get_by_date_and_slot(self, target, slot):  # type: ignore[no-untyped-def]
+                return report
+
+        async def fake_map_roomid_to_owner_departments(db, roomids):  # type: ignore[no-untyped-def]
+            return {"room-1": "AI组"}
+
+        class _FakeDeptRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def list_active(self) -> List[Any]:
+                return [SimpleNamespace(name="AI组")]
+
+        monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
+        monkeypatch.setattr(export_mod, "map_roomid_to_owner_departments", fake_map_roomid_to_owner_departments)
+        monkeypatch.setattr(export_mod, "DepartmentRepository", _FakeDeptRepo)
+
+        # 无筛选：AI组 + 未绑定 两行，分类中文
+        filename, b64_all = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="demand",
+        )
+        assert "诉求内容分析" in filename
+        sheet = load_workbook(BytesIO(base64.b64decode(b64_all))).active
+        rows = list(sheet.iter_rows(values_only=True))
+        assert rows[0] == ("组别", "诉求分类", "诉求标题", "说明", "来源客户")
+        assert [r[0] for r in rows[1:]] == ["AI组", "未绑定"]
+        assert [r[1] for r in rows[1:]] == ["咨询", "投诉"]
+
+        # 组别=AI组 + 分类=complaint 组合筛选 → 无命中行，返回空导出
+        _, b64_none = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="demand",
+            filters=export_mod.ExportFilters(demand_group="AI组", demand_category="complaint"),
+        )
+        assert b64_none == ""
+
+        # 分类=complaint → 仅未绑定组的投诉行
+        _, b64_cat = await export_mod.export_report_module(
+            AsyncMock(),
+            report_date_str="2026-08-01",
+            module="demand",
+            filters=export_mod.ExportFilters(demand_category="complaint"),
+        )
+        rows_cat = list(load_workbook(BytesIO(base64.b64decode(b64_cat))).active.iter_rows(values_only=True))
+        assert len(rows_cat) == 2 and rows_cat[1][0] == "未绑定" and rows_cat[1][2] == "投诉B"
+
+    async def test_empty_report_returns_empty_tuple(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """栏目全部无数据时返回 ("", "")，由端点分流业务错误。"""
+        from app.services import chat_analysis_export as export_mod
+
+        class _FakeRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            async def get_by_date_and_slot(self, target, slot):  # type: ignore[no-untyped-def]
+                return TestExportReportModule._report()
+
+        monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
+        result = await export_mod.export_report_module(AsyncMock(), report_date_str="2026-08-01", module="requirement")
+        assert result == ("", "")
 
     async def test_invalid_month_raises(self) -> None:
         """report_month 非法（非 YYYY-MM 结构）在服务层解析失败抛 ValueError。"""
-        from app.services.chat_analysis_export import export_monthly_timeout_conversations
+        from app.services.chat_analysis_export import export_report_module
 
         with pytest.raises(ValueError):
-            await export_monthly_timeout_conversations(AsyncMock(), "2026/08")
+            await export_report_module(AsyncMock(), report_month="2026/08", module="timeout")
+
+
+# ─ 需求清单规整与载荷构建 ────────────────────────────────────────
+
+
+class TestRequirementPayload:
+    """_normalize_requirement_items / _build_requirement_payload：优先级归一、组枚举、分组排序与 summary。"""
+
+    @staticmethod
+    def _item(issue: str, priority: str, group: str, module: str = "订单") -> "RequirementItem":
+        """构造需求条目。"""
+        return RequirementItem(
+            issue_summary=issue,
+            requirement=f"提炼-{issue}",
+            priority=priority,
+            module=module,
+            group=group,
+            evidence_message_ids=["m1"],
+        )
+
+    def test_normalize_priority_and_group(self) -> None:
+        """非法优先级降为 P3；组不在枚举内归「待定」。"""
+        service = ChatAnalysisReportService(AsyncMock())
+        items = [
+            self._item("A", "p1", "AI组"),
+            self._item("B", "PX", "AI组"),
+            self._item("C", "P2", "不存在的组"),
+        ]
+        service._normalize_requirement_items(items, {"AI组", "待定"})
+        assert [i.priority for i in items] == ["P1", "P3", "P2"]
+        assert [i.group for i in items] == ["AI组", "AI组", "待定"]
+
+    def test_build_payload_groups_and_summary(self) -> None:
+        """载荷按组分组（待定置末、组内 P1→P3）、summary 服务端计算。"""
+        service = ChatAnalysisReportService(AsyncMock())
+        result = RequirementAnalysisResult(
+            items=[
+                self._item("A1", "P2", "交付组"),
+                self._item("A2", "P1", "交付组"),
+                self._item("B1", "P1", "AI组"),
+                self._item("C1", "P3", "待定"),
+            ]
+        )
+        payload = service._build_requirement_payload(result)
+        assert [g["group_name"] for g in payload["groups"]] == ["AI组", "交付组", "待定"]
+        assert [i["priority"] for i in payload["groups"][1]["items"]] == ["P1", "P2"]
+        assert payload["summary"] == {
+            "group_count": 3,
+            "item_count": 4,
+            "p1_count": 2,
+            "customer_count": 0,
+        }
+
+    async def test_resolve_customers_from_evidence(self) -> None:
+        """从证据消息反查多客户来源（去重 + 上限），名称经仓储映射补齐。"""
+        service = ChatAnalysisReportService(AsyncMock())
+        groups: Groups = [
+            (
+                "room-1",
+                "群一",
+                [
+                    _dim_msg("m1", sender_type=3, from_user="c1"),
+                    _dim_msg("m2", sender_type=3, from_user="c2"),
+                    _dim_msg("m3", sender_type=3, from_user="c1"),  # 重复客户去重
+                    _dim_msg("m4", sender_type=2, from_user="staff1"),  # 员工消息不计
+                ],
+            )
+        ]
+        item = self._item("A", "P1", "AI组")
+        item.evidence_message_ids = ["m1", "m2", "m3", "m4"]
+        # 仓储映射打桩：roomid/客户名回填
+        from app.repositories.room import RoomRepository
+        from app.repositories.wecom_user import WecomExternalUserRepository
+
+        monkeypatch_room = {"roomid_map": {"room-1": "群一"}}
+        monkeypatch_customer = {"c1": SimpleNamespace(name="客户一"), "c2": SimpleNamespace(name="客户二")}
+
+        async def fake_room_map(roomids):  # type: ignore[no-untyped-def]
+            return monkeypatch_room["roomid_map"]
+
+        async def fake_customer_map(ids):  # type: ignore[no-untyped-def]
+            return {i: monkeypatch_customer[i] for i in ids if i in monkeypatch_customer}
+
+        import app.services.chat_analysis_report as svc_mod
+
+        original_room = svc_mod.RoomRepository
+        original_customer = svc_mod.WecomExternalUserRepository
+
+        class _FakeRoomRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            map_roomid_to_room_name = staticmethod(fake_room_map)
+
+        class _FakeCustomerRepo:
+            def __init__(self, db: Any) -> None:
+                pass
+
+            batch_get_by_wx_user_ids = staticmethod(fake_customer_map)
+
+        svc_mod.RoomRepository = _FakeRoomRepo
+        svc_mod.WecomExternalUserRepository = _FakeCustomerRepo
+        try:
+            await service._resolve_requirement_customers([item], groups)
+        finally:
+            svc_mod.RoomRepository = original_room
+            svc_mod.WecomExternalUserRepository = original_customer
+
+        assert [(c.customer_wx_user_id, c.room_name, c.customer_name) for c in item.customers] == [
+            ("c1", "群一", "客户一"),
+            ("c2", "群一", "客户二"),
+        ]
 
 
 # ─ 非法控制字符净化（IllegalCharacterError 回归）───────────────────
@@ -1789,10 +2312,15 @@ class TestXlsxIllegalCharSanitize:
             def __init__(self, db: Any) -> None:
                 pass
 
-            async def list_all_timeout_conversations_range(self, start_date, end_date, slots):  # type: ignore[no-untyped-def]
+            async def get_by_date_and_slot(self, target, slot):  # type: ignore[no-untyped-def]
+                return TestExportReportModule._report()
+
+            async def list_all_timeout_conversations_range(
+                self, start_date, end_date, slots, keyword=None, responder=None, status=None
+            ):  # type: ignore[no-untyped-def]
                 return [TestXlsxIllegalCharSanitize._dirty_event()]
 
         monkeypatch.setattr(export_mod, "ChatAnalysisReportRepository", _FakeRepo)
-        _, content_b64 = await export_mod.export_monthly_timeout_conversations(AsyncMock(), "2026-08")
+        _, content_b64 = await export_mod.export_report_module(AsyncMock(), report_month="2026-08", module="timeout")
         rows = list(load_workbook(BytesIO(base64.b64decode(content_b64))).active.iter_rows(values_only=True))
         assert len(rows) == 2  # 表头 + 脏数据行正常写出

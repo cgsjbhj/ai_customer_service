@@ -21,28 +21,36 @@ from app.repositories.chat_analysis_report import (
     MONTH_SLOT,
     ChatAnalysisReportRepository,
 )
+from app.repositories.department import DepartmentRepository
 from app.schemas.chat_analysis_report import (
+    EXPORT_MODULES,
+    MONTHLY_EXPORT_MODULES,
     CustomerVolumeRequest,
+    DemandListResponse,
     GroupReplyStatsRequest,
     GroupReplyStatsResponse,
     ModuleStatusRequest,
     ModuleStatusResponse,
     MonthlyTimeoutConversationsRequest,
-    MonthlyTimeoutExportRequest,
     OverviewRequest,
     ReportDateRequest,
+    ReportExportRequest,
+    ReportExportResponse,
     ReportShareRequest,
     ReportShareResponse,
+    RequirementListResponse,
     StaffTimelinessRequest,
     StaffTimelinessResponse,
-    TimeoutConversationExportRequest,
-    TimeoutConversationExportResponse,
     TimeoutConversationItem,
     TimeoutConversationsRequest,
     TimeoutConversationsResponse,
 )
 from app.schemas.common import ApiResponse, success
-from app.services.chat_analysis_export import export_monthly_timeout_conversations, export_timeout_conversations
+from app.services.chat_analysis_demand import (
+    group_demands_by_owner_department,
+    map_roomid_to_owner_departments,
+)
+from app.services.chat_analysis_export import ExportFilters, export_report_module
 from app.services.chat_report_share_service import ChatReportShareService
 
 router = APIRouter(tags=["chat-analysis"])
@@ -154,13 +162,20 @@ async def get_module_status(
     def _ne(value: Optional[Dict[str, Any]]) -> bool:
         return bool(value)
 
+    # 诉求内容分析按内容级判定（生成侧 LLM 关闭/失败时空结构也会落库，此时不算有数据）
+    demand_payload = report.demand_analysis_json or {}
+    has_demand = bool(
+        demand_payload.get("demands") or demand_payload.get("topics") or demand_payload.get("top_questions")
+    )
+
     return success(
         data=ModuleStatusResponse(
             overview=_ne(report.overview_json),
             behavior=_ne(report.behavior_analysis_json),
             staff_timeliness=has_staff,
             customer_volume=_ne(report.customer_volume_json),
-            demand=_ne(report.demand_analysis_json),
+            requirement=_ne(report.requirement_analysis_json),
+            demand=has_demand,
             service_quality=_ne(report.service_quality_json),
             product_issues=_ne(report.product_issues_json),
             timeout=has_timeout,
@@ -235,16 +250,45 @@ async def get_customer_volume(
     return success(data={"items": items, "generated_at": report.generated_at})
 
 
-@router.post("/chat-analysis/demand")
-async def get_demand(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
-    """诉求内容分析。"""
+@router.post("/chat-analysis/requirements")
+async def get_requirements(
+    req: ReportDateRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[RequirementListResponse]:
+    """需求分析清单（LLM 提炼，按部门组归类 + 统计摘要；月报该栏为空）。"""
     target = date.fromisoformat(req.report_date)
     report = _require_succeeded(
         await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
         target,
         req.time_slot,
     )
-    return success(data=report.demand_analysis_json or {})
+    payload = report.requirement_analysis_json or {}
+    return success(data=RequirementListResponse.model_validate(payload))
+
+
+@router.post("/chat-analysis/demand")
+async def get_demand(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[DemandListResponse]:
+    """
+    诉求内容分析（2026-09 恢复）：按群绑定负责人所属组别（部门）分组 + 统计摘要；月报不支持。
+    """
+    if req.time_slot == MONTH_SLOT:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message="诉求内容分析为日报栏目，月报不存在",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    target = date.fromisoformat(req.report_date)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
+        target,
+        req.time_slot,
+    )
+    payload = report.demand_analysis_json or {}
+    roomids = sorted(
+        {str(d.get("roomid")) for d in payload.get("demands") or [] if isinstance(d, dict) and d.get("roomid")}
+    )
+    room_dept = await map_roomid_to_owner_departments(db, roomids)
+    dept_order = [d.name for d in await DepartmentRepository(db).list_active()]
+    return success(data=group_demands_by_owner_department(payload, room_dept, dept_order))
 
 
 @router.post("/chat-analysis/service-quality")
@@ -305,49 +349,105 @@ async def push_report_share(
 async def get_timeout_conversations(
     req: TimeoutConversationsRequest, db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[TimeoutConversationsResponse]:
-    """超时（is_timeout）或未回复会话清单，支持分页。"""
+    """超时（is_timeout）或未回复会话清单，支持筛选（关键字/回复人/状态）与分页。"""
     target = date.fromisoformat(req.report_date)
     repo = ChatAnalysisReportRepository(db)
     _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
-    events, total = await repo.list_timeout_conversations(target, req.time_slot, req.page, req.page_size)
+    events, total = await repo.list_timeout_conversations(
+        target,
+        req.time_slot,
+        req.page,
+        req.page_size,
+        keyword=req.keyword,
+        responder=req.responder,
+        status=req.status,
+    )
     items = [_to_timeout_item(e) for e in events]
     return success(data=TimeoutConversationsResponse(items=items, page=req.page, page_size=req.page_size, total=total))
-
-
-@router.post("/chat-analysis/timeout-conversations/export")
-async def export_timeout_conversations_endpoint(
-    req: TimeoutConversationExportRequest, db: AsyncSession = Depends(get_db)
-) -> ApiResponse[TimeoutConversationExportResponse]:
-    """超时会话 Excel 导出（全量不分页，xlsx 字节 base64 走统一响应）。"""
-    target = date.fromisoformat(req.report_date)
-    repo = ChatAnalysisReportRepository(db)
-    _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
-    filename, content_base64 = await export_timeout_conversations(db, req.report_date, req.time_slot)
-    return success(data=TimeoutConversationExportResponse(filename=filename, content_base64=content_base64))
 
 
 @router.post("/chat-analysis/monthly-timeout-conversations")
 async def get_monthly_timeout_conversations(
     req: MonthlyTimeoutConversationsRequest, db: AsyncSession = Depends(get_db)
 ) -> ApiResponse[TimeoutConversationsResponse]:
-    """月报超时会话清单（规则同日报：is_timeout 或未回复；仅统计白天 09:00-18:30 时段），支持分页。"""
+    """月报超时会话清单（规则同日报：is_timeout 或未回复；仅统计白天 09:00-18:30 时段），支持筛选与分页。"""
     month_start, month_end = _month_range(req.report_month)
     repo = ChatAnalysisReportRepository(db)
     _require_succeeded(await repo.get_by_date_and_slot(month_end, MONTH_SLOT), month_end, MONTH_SLOT)
     events, total = await repo.list_timeout_conversations_range(
-        month_start, month_end, ("day",), req.page, req.page_size
+        month_start,
+        month_end,
+        ("day",),
+        req.page,
+        req.page_size,
+        keyword=req.keyword,
+        responder=req.responder,
+        status=req.status,
     )
     items = [_to_timeout_item(e) for e in events]
     return success(data=TimeoutConversationsResponse(items=items, page=req.page, page_size=req.page_size, total=total))
 
 
-@router.post("/chat-analysis/monthly-timeout-conversations/export")
-async def export_monthly_timeout_conversations_endpoint(
-    req: MonthlyTimeoutExportRequest, db: AsyncSession = Depends(get_db)
-) -> ApiResponse[TimeoutConversationExportResponse]:
-    """月报超时会话 Excel 导出（月区间 + day 槽全量，xlsx 字节 base64 走统一响应）。"""
-    month_start, month_end = _month_range(req.report_month)
+@router.post("/chat-analysis/export")
+async def export_report_section(
+    req: ReportExportRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[ReportExportResponse]:
+    """统一栏目导出：module 指定栏目（all=多 sheet 全量），筛选参数与查询同口径（导出所见即所得）。"""
+    if req.module not in EXPORT_MODULES:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message=f"不支持的导出栏目：{req.module}",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
     repo = ChatAnalysisReportRepository(db)
-    _require_succeeded(await repo.get_by_date_and_slot(month_end, MONTH_SLOT), month_end, MONTH_SLOT)
-    filename, content_base64 = await export_monthly_timeout_conversations(db, req.report_month)
-    return success(data=TimeoutConversationExportResponse(filename=filename, content_base64=content_base64))
+    if req.report_month:
+        month_start, month_end = _month_range(req.report_month)
+        _require_succeeded(await repo.get_by_date_and_slot(month_end, MONTH_SLOT), month_end, MONTH_SLOT)
+        if req.module not in MONTHLY_EXPORT_MODULES:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="月报不支持该栏目导出（需求清单/诉求内容分析/服务效果/产品问题为日报栏目）",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        date_str: Optional[str] = None
+        slot = "day"
+    else:
+        if not req.report_date:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="缺少报告日期",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        target = date.fromisoformat(req.report_date)
+        _require_succeeded(await repo.get_by_date_and_slot(target, req.time_slot), target, req.time_slot)
+        date_str = req.report_date
+        slot = req.time_slot
+    filters = ExportFilters(
+        keyword=req.keyword,
+        responder=req.responder,
+        status=req.status,
+        group=req.group,
+        priority=req.priority,
+        biz_module=req.biz_module,
+        demand_group=req.demand_group,
+        demand_category=req.demand_category,
+        category=req.category,
+        department=req.department,
+        text=req.text,
+    )
+    filename, content_base64 = await export_report_module(
+        db,
+        report_date_str=date_str,
+        time_slot=slot,
+        report_month=req.report_month,
+        module=req.module,
+        filters=filters,
+        monthly_modules=MONTHLY_EXPORT_MODULES,
+    )
+    if not filename:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message="无可导出内容（该栏目无数据或筛选结果为空）",
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return success(data=ReportExportResponse(filename=filename, content_base64=content_base64))

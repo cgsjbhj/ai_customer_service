@@ -181,25 +181,112 @@ def _full_context() -> Dict[str, Any]:
                     "evening": {"count": 200, "percent": 67},
                 },
             },
+            "requirement": {
+                "groups": [
+                    {
+                        "group_name": "AI组",
+                        "items": [
+                            {
+                                "issue_summary": "下单后状态不自动跳转「配送中」导致分拣漏单（多客户高频）",
+                                "requirement": "订单保存/补录后按规则自动流转至「配送中」",
+                                "priority": "P1",
+                                "module": "订单",
+                                "customers": [
+                                    {
+                                        "customer_wx_user_id": "c1",
+                                        "customer_name": "张三",
+                                        "roomid": "r1",
+                                        "room_name": "观麦1群",
+                                    },
+                                    {
+                                        "customer_wx_user_id": "c2",
+                                        "customer_name": "李四",
+                                        "roomid": "r2",
+                                        "room_name": "观麦2群",
+                                    },
+                                ],
+                            },
+                            {
+                                "issue_summary": "采购单全选仅能打印当前页",
+                                "requirement": "采购单批量打印支持整单全选",
+                                "priority": "P2",
+                                "module": "采购",
+                                "customers": [
+                                    {
+                                        "customer_wx_user_id": "c3",
+                                        "customer_name": "王二",
+                                        "roomid": "r3",
+                                        "room_name": "观麦3群",
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "group_name": "交付组",
+                        "items": [
+                            {
+                                "issue_summary": "分拣单打印字体过小，客户反馈看不清",
+                                "requirement": "分拣单打印支持字号配置",
+                                "priority": "P3",
+                                "module": "分拣",
+                                "customers": [
+                                    {
+                                        "customer_wx_user_id": "c1",
+                                        "customer_name": "张三",
+                                        "roomid": "r1",
+                                        "room_name": "观麦1群",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ],
+                "summary": {"group_count": 2, "item_count": 3, "p1_count": 1, "customer_count": 3},
+            },
             "demand": {
-                "topics": [
+                "groups": [
                     {
-                        "topic": "下单咨询",
-                        "count": 20,
-                        "sample_question": "怎么批量下单",
-                    }
-                ],
-                "demands": [
+                        "group_name": "AI组",
+                        "items": [
+                            {
+                                "category": "consultation",
+                                "category_label": "咨询",
+                                "title": "咨询物流进度",
+                                "detail": "客户催问发货时间",
+                                "customer_name": "张三",
+                                "roomid": "r1",
+                                "room_name": "观麦1群",
+                                "owner_group": "AI组",
+                                "evidence_message_ids": ["m1"],
+                            }
+                        ],
+                    },
                     {
-                        "category": "consultation",
-                        "title": "如何开通账户",
-                        "detail": "客户询问开户流程",
-                        "customer_name": "张三",
-                        "customer_wx_user_id": "c1",
-                        "roomid": "r1",
-                        "room_name": "观麦1群",
-                    }
+                        "group_name": "未绑定",
+                        "items": [
+                            {
+                                "category": "complaint",
+                                "category_label": "投诉",
+                                "title": "投诉处理慢",
+                                "detail": "多次催促未解决",
+                                "customer_name": "王二",
+                                "roomid": "r9",
+                                "room_name": "观麦9群",
+                                "owner_group": "未绑定",
+                                "evidence_message_ids": ["m2"],
+                            }
+                        ],
+                    },
                 ],
+                "topics": [{"topic": "物流进度", "count": 5, "sample_question": "什么时候发货"}],
+                "top_questions": [{"question": "退款什么时候到账", "count": 3}],
+                "summary": {
+                    "group_count": 2,
+                    "item_count": 2,
+                    "category_counts": {"咨询": 1, "投诉": 1},
+                    "unbound_count": 1,
+                },
             },
             "service": {
                 "resolution_rate": 0.85,
@@ -239,10 +326,11 @@ _SECTION_TITLES = [
     "三、员工群回复统计（全群口径）",
     "四、超时会话清单（按超时阈值）",
     "五、行为数据",
-    "六、诉求内容分析",
-    "七、服务效果分析",
-    "八、产品 / 活动问题",
-    "九、客户咨询量 TOP",
+    "六、需求分析清单",
+    "七、诉求内容分析",
+    "八、服务效果分析",
+    "九、产品 / 活动问题",
+    "十、客户咨询量 TOP",
 ]
 
 
@@ -260,12 +348,21 @@ class TestRenderShareHtml:
         assert "总回合数" in doc and "120" in doc
         assert "客服一部" in doc
         assert "wx_999" in doc
-        assert "下单咨询" in doc
+        assert "订单保存/补录后按规则自动流转至「配送中」" in doc
         assert "批量导入慢" in doc
         # 模块三按部门分表透出
         assert "交付服务组" in doc
         assert "售后技术支持组" in doc
         assert "未分配部门" in doc
+
+    def test_left_nav_renders_all_section_items(self):
+        # 左侧导航与渲染栏目一一对应，首项默认选中
+        doc = render_share_html(_full_context())
+        assert doc.count('class="nav-item') == len(_SECTION_TITLES)
+        assert 'class="nav-item active" data-target="overview"' in doc
+        assert 'data-target="requirement"' in doc
+        # 诉求内容分析栏目恢复（2026-09 起与需求清单并存）
+        assert 'data-target="demand"' in doc
 
     def test_header_matches_page_without_model_info(self):
         doc = render_share_html(_full_context())
@@ -326,8 +423,8 @@ class TestRenderShareHtml:
 
     def test_raw_html_escaped_against_xss(self):
         context = _full_context()
-        context["modules"]["demand"]["topics"][0]["topic"] = "<script>alert(1)</script>"
-        context["modules"]["demand"]["demands"][0]["title"] = "<img src=x onerror=alert(2)>"
+        context["modules"]["requirement"]["groups"][0]["items"][0]["issue_summary"] = "<script>alert(1)</script>"
+        context["modules"]["requirement"]["groups"][0]["items"][0]["requirement"] = "<img src=x onerror=alert(2)>"
         doc = render_share_html(context)
         assert "<script>alert(1)</script>" not in doc
         assert "&lt;script&gt;" in doc
@@ -354,25 +451,158 @@ class TestRenderShareHtml:
         assert "共 1500 条" in doc
         assert "仅展示前 3 条" in doc
 
-    def test_only_first_section_expanded_by_default(self):
+    def test_only_first_section_active_by_default(self):
         doc = render_share_html(_full_context())
-        # 九模块齐备：1 个展开 + 8 个默认折叠
-        assert doc.count('<section class="sec">') == 1
-        assert doc.count('<section class="sec closed">') == len(_SECTION_TITLES) - 1
-        # 第一个展开的是一览图 KPI
-        first_sec = doc.index('<section class="sec">')
-        assert doc.index("一、一览图 KPI") > first_sec
-        assert doc.index("一、一览图 KPI") < doc.index('<section class="sec closed">')
+        # 左侧导航布局：仅第一个栏目带 active（内容区单栏目可见，其余由 CSS 隐藏）
+        assert doc.count('<section class="sec active"') == 1
+        assert doc.count("<section ") == len(_SECTION_TITLES)
+        first_sec = doc.index('<section class="sec active"')
+        # 区块标题（跳过导航项中的同名文本，从区块起点向后搜索）
+        assert doc.index("一、一览图 KPI", first_sec) > first_sec
 
-    def test_first_non_empty_section_is_the_expanded_one(self):
-        # 一览图为空时，第一个非空模块（员工时效分布）应为默认展开区块
+    def test_first_non_empty_section_is_the_active_one(self):
+        # 一览图为空时，第一个非空模块（员工时效分布）为默认选中栏目（编号连续重排为「一、」）
         context = _full_context()
         context["modules"]["overview"] = None
         doc = render_share_html(context)
-        assert doc.count('<section class="sec">') == 1
-        first_sec = doc.index('<section class="sec">')
-        assert doc.index("二、员工时效分布（独占 / 共享双轨）") > first_sec
-        assert doc.index("二、员工时效分布（独占 / 共享双轨）") < doc.index('<section class="sec closed">')
+        assert doc.count('<section class="sec active"') == 1
+        first_sec = doc.index('<section class="sec active"')
+        assert doc.index("一、员工时效分布（独占 / 共享双轨）", first_sec) > first_sec
+        assert 'class="nav-item active" data-target="staff"' in doc
+
+
+class TestRequirementSection:
+    """需求分析清单栏目：统计卡 / 口径提示 / 筛选 chips / 组分块 / 客户追溯标签。"""
+
+    def test_summary_stats_and_priority_tip(self):
+        doc = render_share_html(_full_context())
+        assert "组数" in doc and "需求项" in doc and "P1 需求" in doc and "涉及客户" in doc
+        assert "影响业务主流程" in doc  # 优先级口径提示条
+
+    def test_grouped_table_with_data_attrs(self):
+        doc = render_share_html(_full_context())
+        # 限定需求清单栏目内计数（诉求栏目也有 group-row，全文档计数会叠加）
+        req_start = doc.index('id="sec-requirement"')
+        req_end = doc.index("<section", req_start + 10)
+        req_html = doc[req_start:req_end]
+        # 组标题行（2 组）+ 明细行 data-* 筛选维度
+        assert req_html.count('class="group-row"') == 2
+        assert 'data-group="AI组"' in req_html and 'data-group="交付组"' in req_html
+        assert (
+            'data-priority="P1"' in req_html and 'data-priority="P2"' in req_html and 'data-priority="P3"' in req_html
+        )
+        assert (
+            'data-module="订单"' in req_html and 'data-module="采购"' in req_html and 'data-module="分拣"' in req_html
+        )
+        # 优先级药丸配色
+        assert "prio prio-p1" in req_html and "prio prio-p2" in req_html and "prio prio-p3" in req_html
+
+    def test_filter_chips_rendered(self):
+        doc = render_share_html(_full_context())
+        assert 'data-dim="group"' in doc
+        assert 'data-dim="priority"' in doc
+        assert 'data-dim="module"' in doc
+        assert doc.count('data-role="search"') >= 7  # 各可筛选栏目均有搜索框
+
+    def test_customer_tags_carry_jump_payload(self):
+        doc = render_share_html(_full_context())
+        # 客户名可点击：data-cust 供 JS 跳转超时清单筛选，title 带企微群名
+        assert 'data-cust="张三"' in doc
+        assert 'title="企微群：观麦1群"' in doc
+
+
+class TestDemandSection:
+    """诉求内容分析栏目（恢复）：统计卡 / 主题分布与高频问题 / 组别与分类筛选 / 组分块表。"""
+
+    def test_summary_stats_rendered(self):
+        doc = render_share_html(_full_context())
+        assert "组数" in doc and "诉求项" in doc and "未绑定诉求" in doc
+        assert "主题分布" in doc and "高频问题" in doc
+        assert "物流进度" in doc and "退款什么时候到账" in doc
+
+    def test_grouped_table_with_category_attrs(self):
+        doc = render_share_html(_full_context())
+        # 组标题行 + 明细行 data-* 筛选维度（组别沿用 data-group，分类 data-category）
+        assert 'data-group="AI组"' in doc and 'data-group="未绑定"' in doc
+        assert 'data-category="consultation"' in doc and 'data-category="complaint"' in doc
+        # 分类中文标签 tag
+        assert 'tag tag-info">咨询' in doc and 'tag tag-error">投诉' in doc
+        # 来源客户（客户名 + 群名副文本）
+        assert "张三" in doc and "观麦1群" in doc
+
+    def test_filter_chips_rendered(self):
+        doc = render_share_html(_full_context())
+        # 诉求栏目：组别/分类 chips（data-dim）+ 搜索框 + 计数
+        assert 'data-dim="group"' in doc
+        assert 'data-dim="category"' in doc
+        assert 'data-count="demand"' in doc
+
+    def test_demand_content_escaped_against_xss(self):
+        context = _full_context()
+        item = context["modules"]["demand"]["groups"][0]["items"][0]
+        item["title"] = "<script>alert(3)</script>"
+        item["detail"] = "<img src=x onerror=alert(4)>"
+        doc = render_share_html(context)
+        assert "<script>alert(3)</script>" not in doc
+        assert "&lt;script&gt;" in doc
+        assert "<img src=x onerror=alert(4)>" not in doc
+
+    def test_demand_module_none_omits_section(self):
+        context = _full_context()
+        context["modules"]["demand"] = None
+        doc = render_share_html(context)
+        assert "诉求内容分析" not in doc
+
+
+class TestSectionInteractions:
+    """筛选 / 分页 / 导出交互骨架（静态标记断言，行为由内嵌 JS 驱动）。"""
+
+    def test_timeout_toolbar_and_pager(self):
+        doc = render_share_html(_full_context())
+        assert 'data-dim="status"' in doc  # 状态筛选（仅超时/仅未回复）
+        assert '<option value="timeout">' in doc and '<option value="unanswered">' in doc
+        assert "data-pager" in doc  # 客户端分页容器
+        assert 'data-page-size="50"' in doc  # 仅超时清单启用分页
+        assert 'data-count="timeout"' in doc
+
+    def test_export_buttons_per_section_and_all(self):
+        doc = render_share_html(_full_context())
+        assert 'data-export="all"' in doc
+        export_keys = (
+            "overview",
+            "staff",
+            "group_reply",
+            "timeout",
+            "behavior",
+            "requirement",
+            "service",
+            "product",
+            "volume",
+        )
+        for key in export_keys:
+            assert f'data-export="{key}"' in doc
+
+    def test_monthly_context_renumbers_sections(self):
+        # 月报六栏（纯统计 + 超时清单）：编号连续重排一~六，无 LLM 栏目
+        full = _full_context()
+        context = {
+            "report_date": "2026-08-31",
+            "slot_label": "月报（整月）",
+            "monthly": True,
+            "modules": {
+                "overview": full["modules"]["overview"],
+                "staff": full["modules"]["staff"],
+                "group_reply": full["modules"]["group_reply"],
+                "timeout": full["modules"]["timeout"],
+                "behavior": full["modules"]["behavior"],
+                "volume": full["modules"]["volume"],
+            },
+        }
+        doc = render_share_html(context)
+        assert "六、客户咨询量 TOP" in doc
+        # LLM 栏目不渲染（按编号标题断言，避免命中 CSS 注释中的栏目字样）
+        assert "六、需求分析清单" not in doc and "七、服务效果分析" not in doc and "八、产品 / 活动问题" not in doc
+        assert doc.count('class="nav-item') == 6
 
 
 def _group_reply_only_context(items: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -426,7 +656,12 @@ class TestGroupReplySectionDepartmentGrouping:
             )
         )
         assert doc.count('<div class="dept-title">') == 3
-        assert doc.index("售后技术支持组") < doc.index("交付服务组") < doc.index("未分配部门")
+        # 表序按部门id升序 → 未分配部门（工具条下拉中也含部门名，按 dept-title 块断言表序）
+        assert (
+            doc.index('<div class="dept-title">售后技术支持组')
+            < doc.index('<div class="dept-title">交付服务组')
+            < doc.index('<div class="dept-title">未分配部门')
+        )
         # 组内保持回复量(群)降序的行序
         assert doc.index("赵六") < doc.index("王五") < doc.index("孙八") < doc.index("wx_777")
         # 部门名缺失回退「未命名部门」

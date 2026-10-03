@@ -4,7 +4,7 @@
 # @File: chat_analysis_report.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 3 维 LLM 分析 + 行为聚合
+# @Desc: 聊天分析报告编排服务 — 意图分类过滤 + 配对落库 + 4 维 LLM 分析 + 行为聚合
 
 import asyncio
 import hashlib
@@ -26,12 +26,12 @@ from app.agents.chat_analysis_report.invoker import (
 )
 from app.agents.chat_analysis_report.prompts import (
     CONSOLIDATION_PROMPT,
-    CUSTOMER_VIEW_BATCH_PROMPT,
     INTENT_CLASSIFY_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
-    MERGED_VIEW_BATCH_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
+    build_customer_view_batch_prompt,
+    build_merged_view_batch_prompt,
 )
 from app.agents.chat_analysis_report.schemas import (
     CustomerViewBatchResult,
@@ -41,6 +41,9 @@ from app.agents.chat_analysis_report.schemas import (
     IntentClassificationResult,
     IssueViewBatchResult,
     ProductIssuesResult,
+    RequirementAnalysisResult,
+    RequirementCustomerRef,
+    RequirementItem,
     ServiceQualityResult,
 )
 from app.agents.llm import get_llm
@@ -158,12 +161,13 @@ class _TranscriptCodec:
 @dataclass
 class DateLLMContext:
     """
-    date 级 LLM 分析上下文：意图分类与三维分析对全天消息只计算一次，三个时段报告复用。
+    date 级 LLM 分析上下文：意图分类与四维分析对全天消息只计算一次，三个时段报告复用。
 
     :param records: 全天群日记录（含 roomid/room_name/messages_json）
     :param exclude_msgids: 意图排除集（确定性收尾话术 ∪ LLM 意图分类；msgid 级、时段无关）
     :param intent_summary: 意图分类摘要（落库 intent_classification_json）
-    :param demand_result: 诉求分析结果
+    :param requirement_result: 需求分析清单结果
+    :param demand_result: 诉求内容分析结果
     :param service_result: 服务效果分析结果
     :param product_result: 产品/活动问题结果
     :param model_name: 生成模型名快照
@@ -173,6 +177,7 @@ class DateLLMContext:
     records: List[Any]
     exclude_msgids: Set[str]
     intent_summary: Dict[str, Any]
+    requirement_result: RequirementAnalysisResult
     demand_result: DemandAnalysisResult
     service_result: ServiceQualityResult
     product_result: ProductIssuesResult
@@ -579,31 +584,39 @@ class ChatAnalysisReportService:
         )
         return exclude
 
-    # ---------------- 1-3 三维分析（两批合并调用）----------------
+    # ---------------- 1-4 四维分析（两批合并调用）----------------
 
     async def _analyze_dimensions(
         self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], codec: Optional[_TranscriptCodec] = None
     ) -> Tuple[
+        RequirementAnalysisResult,
         DemandAnalysisResult,
         ServiceQualityResult,
         ProductIssuesResult,
     ]:
         """
-        三维分析合并执行：同一份 transcript 切块后调用 LLM。
+        四维分析合并执行：同一份 transcript 切块后调用 LLM。
 
         - 默认两批并行：批 A（客户视角）CustomerViewBatchResult + 批 B（问题视角）IssueViewBatchResult
         - ``CHAT_ANALYSIS_MERGE_BATCHES=true`` 时合为单批 DayViewBatchResult（省一份 transcript 输入）
-        - 各维度沿用原 reduce 逻辑（证据过滤 / 来源反查 / 名称回填 / 跨块主题合并）
+        - 需求清单按部门组枚举注入 prompt；条目做优先级/组规整 + 多客户来源回填
+        - 诉求分析做跨块主题合并 + 诉求条目来源回填；与需求清单各自独立 try，互不阻塞
         - 批内全部 chunk 失败时该批输出空模型；两批互不影响
 
         :param groups: 多群消息列表 (roomid, room_name, msgs)
         :param codec: 短编号编解码器（传入时 transcript 用短编号，结果回映射真实 msgid）
-        :return: (诉求, 服务效果, 产品问题) 三个维度结果
-        :rtype: Tuple[DemandAnalysisResult, ServiceQualityResult, ProductIssuesResult]
+        :return: (需求清单, 诉求内容, 服务效果, 产品问题) 四个维度结果
+        :rtype: Tuple[RequirementAnalysisResult, DemandAnalysisResult, ServiceQualityResult, ProductIssuesResult]
         """
         non_empty = [g for g in groups if g[2]]
         if not non_empty:
-            return DemandAnalysisResult(), ServiceQualityResult(), ProductIssuesResult()
+            return (
+                RequirementAnalysisResult(),
+                DemandAnalysisResult(),
+                ServiceQualityResult(),
+                ProductIssuesResult(),
+            )
+        group_names = [d.name for d in await DepartmentRepository(self.db).list_active()]
         full_transcript, all_valid = self._format_multi_group_transcript(non_empty, codec)
         chunks_text = split_transcript(full_transcript)
         logger.info(
@@ -615,7 +628,7 @@ class ChatAnalysisReportService:
         )
         if settings.CHAT_ANALYSIS_MERGE_BATCHES:
             merged_results = await map_invoke(
-                MERGED_VIEW_BATCH_PROMPT,
+                build_merged_view_batch_prompt(group_names),
                 DayViewBatchResult,
                 chunks_text,
                 "DayViewBatchResult",
@@ -623,7 +636,7 @@ class ChatAnalysisReportService:
                 time_slot=self._time_slot,
                 usage_tracker=self._usage_tracker,
             )
-            results_a = [CustomerViewBatchResult(demand=m.demand) for m in merged_results]
+            results_a = [CustomerViewBatchResult(requirement=m.requirement, demand=m.demand) for m in merged_results]
             results_b = [
                 IssueViewBatchResult(service_quality=m.service_quality, product_issues=m.product_issues)
                 for m in merged_results
@@ -631,7 +644,7 @@ class ChatAnalysisReportService:
         else:
             results_a, results_b = await asyncio.gather(
                 map_invoke(
-                    CUSTOMER_VIEW_BATCH_PROMPT,
+                    build_customer_view_batch_prompt(group_names),
                     CustomerViewBatchResult,
                     chunks_text,
                     "CustomerViewBatchResult",
@@ -651,6 +664,24 @@ class ChatAnalysisReportService:
             )
         if codec is not None:
             self._decode_batch_evidence(results_a, results_b, codec)
+        requirement_result: RequirementAnalysisResult = RequirementAnalysisResult()
+        if results_a:
+            try:
+                items_all: List[RequirementItem] = []
+                for r in results_a:
+                    items_all.extend(self._filter_evidence(r.requirement.items, all_valid))
+                # 优先级/组枚举规整（跨块不合并，组内排序展示）
+                self._normalize_requirement_items(items_all, set(group_names) | {"待定"})
+                # 需求条目从证据反查多客户来源并补名称
+                await self._resolve_requirement_customers(items_all, non_empty)
+                requirement_result = RequirementAnalysisResult(items=items_all)
+            except Exception as exc:
+                logger.opt(exception=True).warning(
+                    "客户视角批（需求清单）reduce 失败，输出空结果: error_type={} error={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
+                requirement_result = RequirementAnalysisResult()
         demand_result: DemandAnalysisResult = DemandAnalysisResult()
         if results_a:
             try:
@@ -670,7 +701,7 @@ class ChatAnalysisReportService:
                 demand_result = DemandAnalysisResult(topics=topics_all, demands=demands_all, top_questions=top_qs_all)
             except Exception as exc:
                 logger.opt(exception=True).warning(
-                    "客户视角批（诉求）reduce 失败，输出空结果: error_type={} error={}",
+                    "客户视角批（诉求内容）reduce 失败，输出空结果: error_type={} error={}",
                     type(exc).__name__,
                     str(exc),
                 )
@@ -698,10 +729,141 @@ class ChatAnalysisReportService:
                 )
                 service_result, product_result = ServiceQualityResult(), ProductIssuesResult()
         return (
+            requirement_result,
             demand_result,
             service_result,
             product_result,
         )
+
+    @staticmethod
+    def _normalize_requirement_items(items: List[RequirementItem], valid_groups: Set[str]) -> None:
+        """
+        需求条目规整（就地修改）：优先级归一为 P1/P2/P3（非法降为 P3）、组不在枚举内归「待定」。
+
+        :param items: 需求条目列表
+        :type items: List[RequirementItem]
+        :param valid_groups: 合法组名集合（活跃部门 ∪ 待定）
+        :type valid_groups: Set[str]
+        :return: None
+        :rtype: None
+        """
+        for item in items:
+            priority = str(item.priority or "").strip().upper()
+            item.priority = priority if priority in ("P1", "P2", "P3") else "P3"
+            item.module = str(item.module or "").strip()
+            group = str(item.group or "").strip()
+            item.group = group if group in valid_groups else "待定"
+            item.issue_summary = str(item.issue_summary or "").strip()
+            item.requirement = str(item.requirement or "").strip()
+
+    # 单条需求项最多回填的来源客户数（与展示层客户标签上限一致）
+    REQUIREMENT_MAX_CUSTOMERS = 6
+
+    async def _resolve_requirement_customers(
+        self, items: List[RequirementItem], groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+    ) -> None:
+        """
+        从需求条目已校验的 evidence_message_ids 反查多客户来源（就地覆盖，不信任 LLM 预填值）。
+
+        每条需求收集去重后的 (roomid, customer_wx_user_id) 对（上限 ``REQUIREMENT_MAX_CUSTOMERS``），
+        再批量补齐 room_name / customer_name。
+
+        :param items: 需求条目列表
+        :type items: List[RequirementItem]
+        :param groups: 多群消息列表 (roomid, room_name, messages)
+        :type groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+        :return: None
+        :rtype: None
+        """
+        msg_index: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        for roomid, _room_name, msgs in groups:
+            for m in msgs:
+                msg_index[m["msgid"]] = (roomid, m)
+        roomids = set()
+        customer_ids = set()
+        for item in items:
+            seen: Set[Tuple[str, str]] = set()
+            refs: List[RequirementCustomerRef] = []
+            for msgid in item.evidence_message_ids or []:
+                if len(refs) >= self.REQUIREMENT_MAX_CUSTOMERS:
+                    break
+                entry = msg_index.get(msgid)
+                if not entry or int(entry[1].get("sender_type") or 0) != 3:
+                    continue
+                customer_wx_user_id = str(entry[1].get("from_user") or "") or None
+                key = (entry[0], customer_wx_user_id or "")
+                if key in seen:
+                    continue
+                seen.add(key)
+                refs.append(RequirementCustomerRef(roomid=entry[0], customer_wx_user_id=customer_wx_user_id))
+                roomids.add(entry[0])
+                if customer_wx_user_id:
+                    customer_ids.add(customer_wx_user_id)
+            item.customers = refs
+        room_name_map = await RoomRepository(self.db).map_roomid_to_room_name(list(roomids)) if roomids else {}
+        customer_map = (
+            await WecomExternalUserRepository(self.db).batch_get_by_wx_user_ids(list(customer_ids))
+            if customer_ids
+            else {}
+        )
+        for item in items:
+            for ref in item.customers:
+                if ref.roomid:
+                    ref.room_name = room_name_map.get(ref.roomid)
+                if ref.customer_wx_user_id:
+                    ref.customer_name = getattr(customer_map.get(ref.customer_wx_user_id), "name", None)
+
+    def _build_requirement_payload(self, requirement_result: RequirementAnalysisResult) -> Dict[str, Any]:
+        """
+        把需求清单结果组装为落库/接口载荷：按组分组（待定置末，组内 P1→P3 排序）+ 服务端计算 summary。
+
+        :param requirement_result: 需求清单 LLM 结果
+        :type requirement_result: RequirementAnalysisResult
+        :return: {groups: [{group_name, items: [...]}], summary: {group_count, item_count, p1_count, customer_count}}
+        :rtype: Dict[str, Any]
+        """
+        priority_order = {"P1": 0, "P2": 1, "P3": 2}
+        grouped: Dict[str, List[RequirementItem]] = {}
+        for item in requirement_result.items:
+            grouped.setdefault(item.group or "待定", []).append(item)
+        group_names = sorted(name for name in grouped if name != "待定")
+        if "待定" in grouped:
+            group_names.append("待定")
+        customer_keys: Set[Tuple[str, str]] = set()
+        p1_count = 0
+        groups_payload: List[Dict[str, Any]] = []
+        for name in group_names:
+            items = sorted(grouped[name], key=lambda it: priority_order.get(it.priority, 3))
+            item_payloads: List[Dict[str, Any]] = []
+            for item in items:
+                if item.priority == "P1":
+                    p1_count += 1
+                customers = []
+                for ref in item.customers:
+                    key = (ref.roomid or "", ref.customer_name or ref.customer_wx_user_id or "")
+                    if key[1]:
+                        customer_keys.add(key)
+                    customers.append(ref.model_dump())
+                item_payloads.append(
+                    {
+                        "issue_summary": item.issue_summary,
+                        "requirement": item.requirement,
+                        "priority": item.priority,
+                        "module": item.module,
+                        "customers": customers,
+                        "evidence_message_ids": item.evidence_message_ids,
+                    }
+                )
+            groups_payload.append({"group_name": name, "items": item_payloads})
+        return {
+            "groups": groups_payload,
+            "summary": {
+                "group_count": len(groups_payload),
+                "item_count": sum(len(g["items"]) for g in groups_payload),
+                "p1_count": p1_count,
+                "customer_count": len(customer_keys),
+            },
+        }
 
     @staticmethod
     def _decode_batch_evidence(results_a: List[Any], results_b: List[Any], codec: _TranscriptCodec) -> None:
@@ -724,6 +886,8 @@ class ChatAnalysisReportService:
             return decoded
 
         for result in results_a:
+            for item in result.requirement.items:
+                item.evidence_message_ids = _decode_ids(item.evidence_message_ids)
             for topic in result.demand.topics:
                 topic.evidence_message_ids = _decode_ids(topic.evidence_message_ids)
             for demand in result.demand.demands:
@@ -739,7 +903,16 @@ class ChatAnalysisReportService:
     async def _consolidate_topics(
         self, partial_topics: List[List[DemandTopic]], all_valid_ids: set
     ) -> List[DemandTopic]:
-        """跨块主题合并。"""
+        """
+        跨块主题合并：多块产出的主题分布片段经 LLM 合并为全局 TOP 主题。
+
+        :param partial_topics: 各块的主题分布片段列表
+        :type partial_topics: List[List[DemandTopic]]
+        :param all_valid_ids: 全量合法 msgid 集合（合并结果证据过滤用）
+        :type all_valid_ids: set
+        :return: 合并后的主题列表；合并调用失败时退化为按主题词去重拼接
+        :rtype: List[DemandTopic]
+        """
         flat = [t for topics in partial_topics for t in topics]
         if not flat:
             return []
@@ -1067,11 +1240,13 @@ class ChatAnalysisReportService:
             # 2. 行为数据（算法算，始终全量）
             behavior = self._compute_behavior_analysis(groups_raw)
 
-            # 3. 三维 LLM 分析（date 级复用 / 两批或合批 map_invoke；skip_llm 时跳过）
+            # 3. 四维 LLM 分析（date 级复用 / 两批或合批 map_invoke；skip_llm 时跳过）
+            requirement_result = RequirementAnalysisResult()
             demand_result = DemandAnalysisResult()
             service_result = ServiceQualityResult()
             product_result = ProductIssuesResult()
             if llm_context is not None:
+                requirement_result = llm_context.requirement_result
                 demand_result = llm_context.demand_result
                 service_result = llm_context.service_result
                 product_result = llm_context.product_result
@@ -1090,6 +1265,7 @@ class ChatAnalysisReportService:
                     if codec is None:
                         codec = self._build_transcript_codec(groups_for_llm)
                     (
+                        requirement_result,
                         demand_result,
                         service_result,
                         product_result,
@@ -1143,6 +1319,7 @@ class ChatAnalysisReportService:
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
+            report.requirement_analysis_json = self._build_requirement_payload(requirement_result)
             report.demand_analysis_json = {
                 "topics": [t.model_dump() for t in demand_result.topics],
                 "demands": [d.model_dump() for d in demand_result.demands],
@@ -1324,6 +1501,7 @@ class ChatAnalysisReportService:
                 type(exc).__name__,
                 str(exc),
             )
+        requirement_result = RequirementAnalysisResult()
         demand_result = DemandAnalysisResult()
         service_result = ServiceQualityResult()
         product_result = ProductIssuesResult()
@@ -1337,6 +1515,7 @@ class ChatAnalysisReportService:
                     len(groups_raw),
                 )
             (
+                requirement_result,
                 demand_result,
                 service_result,
                 product_result,
@@ -1365,6 +1544,7 @@ class ChatAnalysisReportService:
             records=records,
             exclude_msgids=exclude_msgids,
             intent_summary=intent_summary,
+            requirement_result=requirement_result,
             demand_result=demand_result,
             service_result=service_result,
             product_result=product_result,

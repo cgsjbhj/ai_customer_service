@@ -42,7 +42,8 @@ class ChatAnalysisReport(Base):
     :ivar staff_snapshot_json: 员工时效分布（按部门分组）
     :ivar group_reply_stats_json: 员工群回复统计（全群口径，不区分绑定关系）
     :ivar customer_volume_json: 客户咨询量 TOP N
-    :ivar demand_analysis_json: 诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）
+    :ivar demand_analysis_json: 诉求内容分析（2026-09 恢复，与需求清单并存；原始结构，分组查询时计算）
+    :ivar requirement_analysis_json: 需求分析清单（LLM 提炼可排期需求，按部门组归类）
     :ivar sentiment_analysis_json: 已停用（2026-08），列保留历史数据，代码不再读写
     :ivar product_issues_json: 产品/活动问题（痛点/bug/文案歧义）
     :ivar model_name: 实际模型名
@@ -79,7 +80,10 @@ class ChatAnalysisReport(Base):
         JSON, nullable=True, comment="客户咨询量 TOP N"
     )
     demand_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
-        JSON, nullable=True, comment="诉求内容分析（咨询/反馈/投诉/建议/成交 + 主题）"
+        JSON, nullable=True, comment="诉求内容分析（2026-09 恢复，与需求清单并存；原始结构，分组查询时计算）"
+    )
+    requirement_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON, nullable=True, comment="需求分析清单（LLM 提炼可排期需求，按部门组归类，P1-P3 优先级）"
     )
     sentiment_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="已停用（2026-08），列保留历史数据，代码不再读写"

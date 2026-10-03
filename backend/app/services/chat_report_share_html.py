@@ -4,16 +4,19 @@
 # @File: chat_report_share_html.py
 # @Author: 万思磊
 # @Date: 2026/8/26
-# @Desc: 聊天分析报告分享页渲染 — 从报告结构化数据生成单文件自包含 HTML（内联 CSS + 原生 JS 折叠交互），
-#        按前端 ChatAnalysisView 九大模块复刻页面观感；所有数据插值经 HTML 转义防存储型 XSS。
-#        纯渲染模块：不触 DB/Redis/COS，context 由 chat_report_share_service 组装。
+# @Desc: 聊天分析报告分享页渲染 — 从报告结构化数据生成单文件自包含 HTML（内联 CSS + 原生 JS），
+#        左侧栏目导航 + 内容区切换（平滑动画），各栏目工具条筛选 / 客户端分页 / CSV 导出；
+#        栏目集含「需求分析清单」与恢复的「诉求内容分析」（2026-09 起并存），编号随实际渲染栏目连续重排（月报六栏）。
+#        所有数据插值经 HTML 转义防存储型 XSS；纯渲染模块：不触 DB/Redis/COS，
+#        context 由 chat_report_share_service 组装。
 
 import html
+import json
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # ── 样式配色说明（与前端页面配色对齐，页面改版时在下文 _CSS 内单点同步） ──────────
-# 主色 #2d8cf0（区块标题竖条，ChatAnalysisView .sub-title/.track-title）
+# 主色 #2d8cf0（导航高亮/区块标题竖条，ChatAnalysisView .sub-title/.track-title）
 # 页面背景 #f5f7f9（layout-content 同色）/ 主文字 #1f2937 / 次要文字 #6b7280
 
 # 一览图 KPI 回复时长分桶（与前端 OVERVIEW_BUCKET_DEFS 对齐）
@@ -39,15 +42,6 @@ _BEHAVIOR_SLOT_LABELS: Dict[str, str] = {
     "afternoon": "下午(12-18)",
     "evening": "晚间(18-24)",
     "night": "夜间(0-6)",
-}
-# 诉求分类标签 + 配色（与前端 demandCatLabels/demandCatType 对齐）
-_DEMAND_CATS: Dict[str, Dict[str, str]] = {
-    "consultation": {"label": "咨询", "kind": "info"},
-    "feedback": {"label": "反馈", "kind": "warning"},
-    "complaint": {"label": "投诉", "kind": "error"},
-    "suggestion": {"label": "建议", "kind": "success"},
-    "order": {"label": "成交", "kind": "success"},
-    "irrelevant": {"label": "无关", "kind": "default"},
 }
 # 产品/活动问题类别标签（与前端 productKindLabels 对齐）
 _PRODUCT_KINDS: Dict[str, str] = {
@@ -75,34 +69,63 @@ _SEVERITY_KINDS: Dict[str, str] = {
 _P50_TIP = "P50（中位数）：50% 的会话等待时间不超过该值，反映典型等待水平"
 _P90_TIP = "P90：90% 的会话等待时间不超过该值，反映最差 10% 客户的长尾等待体验"
 _REPLY_BUCKET_TIP = "该员工本时段已回复回合按等待时长细分：0-5 / 5-10 / 10-15 / 15-30 / 30 分钟以上，值为次数"
+# 栏目中文序号（编号随实际渲染栏目连续重排：日报九栏一~九，月报六栏一~六）
+_CN_NUMERALS: Tuple[str, ...] = (
+    "一",
+    "二",
+    "三",
+    "四",
+    "五",
+    "六",
+    "七",
+    "八",
+    "九",
+    "十",
+    "十一",
+    "十二",
+)
 
 # 页面样式（纯字符串常量，配色与前端页面一致，页面改版时在此单点同步）
 _CSS = """* { box-sizing: border-box; }
 body { margin: 0; background: #f5f7f9; color: #1f2937;
   font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
   "Microsoft YaHei", sans-serif; }
-.report { max-width: 900px; margin: 0 auto; padding: 12px; }
-/* 头部卡片（对应页面筛选卡） */
+.report { max-width: 1100px; margin: 0 auto; padding: 12px; }
+/* 头部卡片（对应页面筛选卡）：标题区 + 移动端导航开关 + 导出全部 */
 .page-head { background: #fff; border-radius: 4px; padding: 14px 20px; margin-bottom: 16px;
-  box-shadow: 0 1px 2px rgba(0,0,0,.04); }
+  box-shadow: 0 1px 2px rgba(0,0,0,.04); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.page-head .head-main { flex: 1; min-width: 220px; }
 .page-title { font-size: 18px; font-weight: 600; }
 .page-meta { margin-top: 6px; font-size: 13px; color: #6b7280; }
 .page-meta .sep { margin: 0 8px; }
-/* 折叠区块（对应 n-collapse） */
-.sec { background: #fff; border-radius: 4px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.04);
-  overflow: hidden; }
-.sec-head { display: flex; align-items: center; padding: 12px 16px; cursor: pointer; user-select: none; }
-.sec-arrow { width: 0; height: 0; margin-right: 8px; transition: transform .2s;
-  border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid #2d8cf0; }
-.sec.closed .sec-arrow { transform: rotate(-90deg); }
+.nav-toggle { display: none; padding: 6px 12px; border: 1px solid #dcdfe6; border-radius: 4px;
+  background: #fff; color: #4b5563; font: inherit; font-size: 13px; cursor: pointer; }
+.nav-toggle:hover { border-color: #2d8cf0; color: #2d8cf0; }
+/* 布局：左侧栏目导航 + 右侧内容区 */
+.layout { display: flex; gap: 12px; align-items: flex-start; }
+.side-nav { width: 205px; flex: none; position: sticky; top: 12px; background: #fff; border-radius: 4px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04); padding: 8px 0; max-height: calc(100vh - 24px); overflow-y: auto; }
+.nav-item { padding: 9px 14px; font-size: 13.5px; color: #374151; cursor: pointer;
+  border-left: 3px solid transparent; transition: all .15s; }
+.nav-item:hover { color: #2d8cf0; background: #f7fbff; }
+.nav-item.active { color: #2d8cf0; border-left-color: #2d8cf0; background: #f2f8ff; font-weight: 600; }
+.nav-close { display: none; padding: 8px 14px; font-size: 13px; color: #9ca3af; cursor: pointer; }
+.content { flex: 1; min-width: 0; }
+/* 区块卡片：仅当前选中栏目可见，切换带淡入上移动画 */
+.sec { display: none; background: #fff; border-radius: 4px; margin-bottom: 12px;
+  box-shadow: 0 1px 2px rgba(0,0,0,.04); overflow: hidden; }
+.sec.active { display: block; }
+.sec.enter { animation: secEnter .25s ease-out; }
+@keyframes secEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.sec-head { display: flex; align-items: center; padding: 12px 16px; }
 .sec-title { font-size: 15px; font-weight: 600; }
-.sec.closed .sec-body { display: none; }
 .sec-body { padding: 4px 16px 16px; }
 /* 统计卡（对应 n-statistic 网格） */
 .stat-grid { display: grid; gap: 14px 12px; margin: 8px 0 4px; }
+.cols-3 { grid-template-columns: repeat(3, 1fr); }
 .cols-4 { grid-template-columns: repeat(4, 1fr); }
 .cols-5 { grid-template-columns: repeat(5, 1fr); }
-@media (max-width: 640px) { .cols-4, .cols-5 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 640px) { .cols-3, .cols-4, .cols-5 { grid-template-columns: repeat(2, 1fr); } }
 .stat-label { font-size: 12px; color: #6b7280; }
 .stat-value { font-size: 22px; font-weight: 600; line-height: 1.4; word-break: break-all; }
 .stat-label .help { cursor: help; border-bottom: 1px dashed currentColor; }
@@ -125,13 +148,7 @@ body { margin: 0; background: #f5f7f9; color: #1f2937;
   border-left: 4px solid #2d8cf0; }
 .dept-title, .sub-title { font-size: 14px; font-weight: 600; margin: 12px 0 6px; padding-left: 8px;
   border-left: 3px solid #2d8cf0; }
-/* 主题行 / 话术短板列表（对应 .topic-row / .dot-list） */
-.topic-list { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
-.topic-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: #f9fafb;
-  border-radius: 6px; flex-wrap: wrap; }
-.topic-name { font-size: 14px; font-weight: 500; }
-.topic-count { font-size: 13px; color: #6b7280; }
-.topic-sample { font-size: 13px; color: #9ca3af; }
+/* 话术短板列表（对应 .dot-list） */
 .dot-list { margin: 8px 0 0; padding-left: 20px; }
 .dot-list li { font-size: 13px; color: #374151; line-height: 1.8; }
 /* 进度条（对应 n-progress line） */
@@ -145,15 +162,296 @@ body { margin: 0; background: #f5f7f9; color: #1f2937;
 .slot-title { font-size: 13px; color: #6b7280; }
 .slot-list .tag { background: #ecf5ff; color: #2d8cf0; }
 .empty { padding: 40px 0; text-align: center; color: #9ca3af; }
-.hint { margin: 6px 0 0; font-size: 12px; color: #9ca3af; }"""
+.hint { margin: 6px 0 0; font-size: 12px; color: #9ca3af; }
+/* 筛选工具条（chips / 下拉 / 搜索 / 计数） */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
+.tb-search { flex: 1 1 200px; min-width: 160px; padding: 6px 10px; border: 1px solid #dcdfe6;
+  border-radius: 4px; font: inherit; font-size: 13px; color: #1f2937; background: #fff; }
+.tb-search:focus { outline: none; border-color: #2d8cf0; box-shadow: 0 0 0 2px rgba(45,140,240,.12); }
+.tb-select { padding: 6px 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit;
+  font-size: 13px; background: #fff; color: #1f2937; }
+.tb-label { font-size: 13px; color: #6b7280; }
+.tb-count { font-size: 12px; color: #9ca3af; white-space: nowrap; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 3px 11px; border: 1px solid #e5e7eb; background: #fff; border-radius: 999px;
+  font: inherit; font-size: 12px; color: #4b5563; cursor: pointer; transition: all .15s; }
+.chip:hover { border-color: #2d8cf0; color: #2d8cf0; }
+.chip.active { background: #2d8cf0; border-color: #2d8cf0; color: #fff; }
+/* 客户端分页 */
+.pager { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; font-size: 12px; color: #6b7280; }
+.pager button { padding: 3px 10px; border: 1px solid #dcdfe6; background: #fff; border-radius: 4px;
+  font: inherit; font-size: 12px; cursor: pointer; color: #4b5563; }
+.pager button:hover:not(:disabled) { border-color: #2d8cf0; color: #2d8cf0; }
+.pager button:disabled { opacity: .45; cursor: default; }
+.pg-info b { color: #2d8cf0; font-weight: 600; }
+/* 提示条 */
+.tip-bar { font-size: 12px; color: #6b7280; background: #f7faff; border: 1px solid #e3eefc;
+  border-radius: 4px; padding: 6px 10px; margin: 6px 0 8px; }
+.tip-bar b { color: #2d8cf0; }
+/* 导出按钮（栏目级 + 页面级导出全部） */
+.exp-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px;
+  border: 1px solid #d9dce3; border-radius: 4px; background: #fff; color: #4b5563; font: inherit;
+  font-size: 12px; cursor: pointer; transition: all .15s; flex: none; }
+.exp-btn:hover { border-color: #2d8cf0; color: #2d8cf0; background: #f2f8ff; }
+.exp-btn::before { content: "\\21E9"; font-size: 11px; line-height: 1; }
+/* 需求分析清单：组分块行 / 客户标签 / 优先级药丸 */
+.group-row td { background: #f3f7fd; font-weight: 600; color: #1a4b8c; font-size: 12.5px; letter-spacing: .5px; }
+.req-tbl { table-layout: fixed; }
+.req-tbl th:nth-child(1) { width: 34%; }
+.req-tbl th:nth-child(2) { width: 26%; }
+.req-tbl th:nth-child(3) { width: 8%; }
+.req-tbl th:nth-child(4) { width: 12%; }
+.req-tbl th:nth-child(5) { width: 20%; }
+.req-tbl td.wrap { min-width: 0; }
+.demand-tbl { table-layout: fixed; }
+.demand-tbl th:nth-child(1) { width: 14%; }
+.demand-tbl th:nth-child(2) { width: 30%; }
+.demand-tbl th:nth-child(3) { width: 36%; }
+.demand-tbl th:nth-child(4) { width: 20%; }
+.room-sub { color: #9ca3af; font-size: 12px; }
+.cust-tag { display: inline-block; margin: 0 4px 3px 0; padding: 1px 8px; border-radius: 3px;
+  font-size: 12px; color: #1a6fd4; background: #eef5ff; border: 1px solid #d6e6fb; cursor: pointer;
+  transition: all .15s; white-space: nowrap; }
+.cust-tag:hover { background: #2d8cf0; border-color: #2d8cf0; color: #fff; }
+.prio { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px;
+  font-weight: 600; line-height: 1.7; }
+.prio-p1 { background: rgba(208,48,80,.1); color: #d03050; }
+.prio-p2 { background: rgba(240,160,32,.14); color: #c47f0a; }
+.prio-p3 { background: #f4f4f5; color: #6b7280; }
+/* toast 反馈 */
+.toast { position: fixed; left: 50%; bottom: 34px; transform: translate(-50%, 10px);
+  background: rgba(31,41,55,.93); color: #fff; font-size: 13px; padding: 8px 16px; border-radius: 6px;
+  opacity: 0; transition: all .25s; z-index: 80; pointer-events: none; max-width: 80vw; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+/* 筛选/分页隐藏工具类 */
+.hidden, .pg-hidden { display: none !important; }
+/* 移动端遮罩（默认不渲染） */
+.nav-mask { display: none; }
+/* 窄屏：导航收纳为左侧抽屉 */
+@media (max-width: 768px) {
+  .layout { display: block; }
+  .side-nav { position: fixed; left: 0; top: 0; bottom: 0; width: 225px; max-height: none;
+    border-radius: 0; z-index: 70; transform: translateX(-102%); transition: transform .25s ease;
+    padding: 12px 0; }
+  body.nav-open .side-nav { transform: none; box-shadow: 6px 0 24px rgba(0,0,0,.12); }
+  .nav-mask { display: block; position: fixed; inset: 0; background: rgba(17,24,39,.28);
+    opacity: 0; pointer-events: none; transition: opacity .25s; z-index: 65; }
+  body.nav-open .nav-mask { opacity: 1; pointer-events: auto; }
+  .nav-toggle { display: inline-flex; }
+  .nav-close { display: block; }
+}"""
 
-_JS = "\n".join(
-    [
-        "document.querySelectorAll('.sec-head').forEach(function (head) {",
-        "  head.addEventListener('click', function () { head.parentNode.classList.toggle('closed'); });",
-        "});",
-    ]
-)
+# 页面交互脚本（纯字符串模板；__SHARE_LABEL__ 在构建时替换为 json.dumps 的安全字面量）。
+# 功能：栏目切换（平滑动画）/ 移动端导航抽屉 / 通用筛选控制器（chips+下拉+搜索+计数+分页）/
+# 空组块联动隐藏 / CSV 导出（栏目级 + 全量）/ 需求清单客户名 → 超时清单筛选跳转 / toast 反馈
+_JS_TEMPLATE = """(function () {
+'use strict';
+var CONFIG = { label: __SHARE_LABEL__ };
+var sections = Array.prototype.slice.call(document.querySelectorAll('main.content section.sec'));
+var navItems = Array.prototype.slice.call(document.querySelectorAll('.side-nav .nav-item'));
+
+/* ---------- 栏目切换（仅一个栏目可见 + 淡入动画） ---------- */
+function activate(key) {
+  sections.forEach(function (s) { s.classList.toggle('active', s.id === 'sec-' + key); });
+  navItems.forEach(function (n) { n.classList.toggle('active', n.getAttribute('data-target') === key); });
+  var el = document.getElementById('sec-' + key);
+  if (el) { el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter'); }
+  document.body.classList.remove('nav-open');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+navItems.forEach(function (n) {
+  n.addEventListener('click', function () { activate(n.getAttribute('data-target')); });
+});
+
+/* ---------- 移动端导航抽屉 ---------- */
+var navToggle = document.getElementById('navToggle');
+if (navToggle) navToggle.addEventListener('click', function () { document.body.classList.toggle('nav-open'); });
+var navMask = document.getElementById('navMask');
+if (navMask) navMask.addEventListener('click', function () { document.body.classList.remove('nav-open'); });
+var navClose = document.getElementById('navClose');
+if (navClose) navClose.addEventListener('click', function () { document.body.classList.remove('nav-open'); });
+
+/* ---------- toast 反馈 ---------- */
+var toastEl = document.getElementById('toast');
+var toastTimer = null;
+function toast(msg) {
+  if (!toastEl) return;
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2200);
+}
+
+/* ---------- 通用筛选控制器：chips/下拉（data-dim）+ 搜索 + 计数 + 客户端分页 ---------- */
+function makeCtrl(section) {
+  var rows = Array.prototype.slice.call(section.querySelectorAll('table.tbl tbody tr'));
+  var st = { q: '', vals: {}, page: 1, size: parseInt(section.getAttribute('data-page-size'), 10) || 0 };
+  section.querySelectorAll('[data-dim]').forEach(function (ctrl) {
+    var dim = ctrl.getAttribute('data-dim');
+    st.vals[dim] = '__ALL__';
+    if (ctrl.classList.contains('chips')) {
+      ctrl.addEventListener('click', function (e) {
+        var chip = e.target.closest('.chip');
+        if (!chip) return;
+        ctrl.querySelectorAll('.chip').forEach(function (c) { c.classList.remove('active'); });
+        chip.classList.add('active');
+        st.vals[dim] = chip.getAttribute('data-val');
+        apply(true);
+      });
+    } else {
+      ctrl.addEventListener('change', function () { st.vals[dim] = ctrl.value; apply(true); });
+    }
+  });
+  var search = section.querySelector('[data-role="search"]');
+  if (search) search.addEventListener('input', function () { st.q = this.value.trim(); apply(true); });
+  var pagerHost = section.querySelector('[data-pager]');
+  var countEl = section.querySelector('[data-count]');
+
+  function rowMatch(tr) {
+    if (st.q && tr.textContent.toLowerCase().indexOf(st.q.toLowerCase()) < 0) return false;
+    for (var dim in st.vals) {
+      var v = st.vals[dim];
+      if (v !== '__ALL__' && tr.getAttribute('data-' + dim) !== v) return false;
+    }
+    return true;
+  }
+
+  function renderPager(pages, total) {
+    if (!pagerHost || st.size <= 0) return;
+    pagerHost.innerHTML = '';
+    var prev = document.createElement('button');
+    prev.type = 'button'; prev.textContent = '上一页'; prev.disabled = st.page <= 1;
+    prev.onclick = function () { st.page--; apply(false); };
+    var info = document.createElement('span');
+    info.className = 'pg-info';
+    info.innerHTML = '共 <b>' + total + '</b> 条 · 第 ' + st.page + ' / ' + pages + ' 页';
+    var next = document.createElement('button');
+    next.type = 'button'; next.textContent = '下一页'; next.disabled = st.page >= pages;
+    next.onclick = function () { st.page++; apply(false); };
+    pagerHost.appendChild(prev); pagerHost.appendChild(info); pagerHost.appendChild(next);
+  }
+
+  function apply(resetPage) {
+    if (resetPage) st.page = 1;
+    var shown = [];
+    rows.forEach(function (tr) {
+      var isGroup = tr.classList.contains('group-row');
+      var ok = isGroup ? true : rowMatch(tr);
+      tr.classList.toggle('hidden', !ok);
+      if (ok && !isGroup) shown.push(tr);
+    });
+    /* 需求清单组标题行：该组无可见明细时整体隐藏 */
+    rows.forEach(function (tr) {
+      if (!tr.classList.contains('group-row')) return;
+      var g = tr.getAttribute('data-group');
+      var any = shown.some(function (r) { return r.getAttribute('data-group') === g; });
+      tr.classList.toggle('hidden', !any);
+    });
+    rows.forEach(function (tr) { tr.classList.remove('pg-hidden'); });
+    var pages = 1;
+    if (st.size > 0) {
+      pages = Math.max(1, Math.ceil(shown.length / st.size));
+      if (st.page > pages) st.page = pages;
+      shown.forEach(function (tr, i) {
+        if (i < (st.page - 1) * st.size || i >= st.page * st.size) tr.classList.add('pg-hidden');
+      });
+    }
+    renderPager(pages, shown.length);
+    /* 部门/轨道小节（标题 + 表格块）：表格全空时整块隐藏（仅 data-block 标记的表格参与） */
+    Array.prototype.forEach.call(section.querySelectorAll('.tbl-wrap[data-block]'), function (wrap) {
+      var any = wrap.querySelectorAll('tbody tr:not(.hidden):not(.pg-hidden)').length > 0;
+      wrap.classList.toggle('hidden', !any);
+      var prev = wrap.previousElementSibling;
+      if (prev && (prev.classList.contains('dept-title') || prev.classList.contains('track-title')
+        || prev.classList.contains('sub-title'))) prev.classList.toggle('hidden', !any);
+    });
+    if (countEl) countEl.textContent = '筛选结果 ' + shown.length + ' 条';
+  }
+
+  apply(false);
+  return { st: st, apply: apply, section: section };
+}
+var CTRLS = {};
+sections.forEach(function (s) { CTRLS[s.getAttribute('data-key')] = makeCtrl(s); });
+
+/* ---------- CSV 导出（客户端，\\ufeff BOM，Excel 可直接打开；仅导出当前筛选可见行） ---------- */
+function csvCell(v) {
+  v = (v === null || v === undefined) ? '' : String(v);
+  if (/[",\\r\\n]/.test(v)) v = '"' + v.replace(/"/g, '""') + '"';
+  return v;
+}
+function sectionCsv(section) {
+  var titleEl = section.querySelector('.sec-title');
+  var lines = [titleEl ? titleEl.textContent.trim() : ''];
+  Array.prototype.forEach.call(section.querySelectorAll('table.tbl'), function (tb) {
+    var out = [];
+    if (tb.tHead && tb.tHead.rows[0]) {
+      out.push(Array.prototype.map.call(tb.tHead.rows[0].cells, function (c) {
+        return csvCell(c.textContent.trim());
+      }).join(','));
+    }
+    Array.prototype.forEach.call(tb.tBodies[0].rows, function (tr) {
+      if (tr.classList.contains('hidden') || tr.classList.contains('pg-hidden')) return;
+      out.push(Array.prototype.map.call(tr.cells, function (c) {
+        return csvCell(c.textContent.trim());
+      }).join(','));
+    });
+    if (out.length > 1) lines.push(out.join('\\r\\n'));
+  });
+  return lines.join('\\r\\n\\r\\n');
+}
+function safeName(t) { return t.replace(/[\\/\\\\:*?"<>|\\s、（）()]+/g, ''); }
+function download(name, text) {
+  var blob = new Blob(['\\ufeff' + text], { type: 'text/csv;charset=utf-8;' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 150);
+}
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest ? e.target.closest('.exp-btn') : null;
+  if (!btn) return;
+  if (btn.getAttribute('data-export') === 'all') {
+    var parts = sections.map(sectionCsv).filter(function (t) { return t && t.trim(); });
+    if (!parts.length) { toast('暂无可导出内容'); return; }
+    download(CONFIG.label + '_全量导出.csv', parts.join('\\r\\n\\r\\n\\r\\n'));
+    toast('已导出全部 ' + sections.length + ' 个栏目');
+    return;
+  }
+  var sec = document.getElementById('sec-' + btn.getAttribute('data-export'));
+  if (!sec) return;
+  var title = sec.querySelector('.sec-title').textContent.trim();
+  download(CONFIG.label + '_' + safeName(title) + '.csv', sectionCsv(sec));
+  toast('已导出：' + title);
+});
+
+/* ---------- 需求清单客户名 → 跳转超时会话清单并按该客户筛选 ---------- */
+document.addEventListener('click', function (e) {
+  var t = e.target.closest ? e.target.closest('.cust-tag[data-cust]') : null;
+  if (!t) return;
+  var name = t.getAttribute('data-cust');
+  activate('timeout');
+  var sec = document.getElementById('sec-timeout');
+  var search = sec ? sec.querySelector('[data-role="search"]') : null;
+  if (search) search.value = name;
+  var ctrl = CTRLS['timeout'];
+  if (ctrl) { ctrl.st.q = name; ctrl.apply(true); }
+  toast('已按客户「' + name + '」筛选超时会话清单');
+});
+})();"""
+
+
+def _build_js(label: str) -> str:
+    """
+    构建页面脚本：把导出文件名标签注入 JS 模板（json.dumps 生成安全字面量，防脚本注入）。
+
+    :param label: 导出文件名前缀（如 "聊天分析报告_2026-09-21_白天(09:00-18:30)"）
+    :type label: str
+    :return: 完整页面脚本字符串
+    :rtype: str
+    """
+    return _JS_TEMPLATE.replace("__SHARE_LABEL__", json.dumps(label, ensure_ascii=False))
 
 
 def _esc(value: Any) -> str:
@@ -229,7 +527,7 @@ def _tag(label: str, kind: str = "default") -> str:
 
 def _esc_attr(value: Any) -> str:
     """
-    HTML 属性上下文转义（含引号转义，防属性逃逸；仅用于 title 等固定提示属性）。
+    HTML 属性上下文转义（含引号转义，防属性逃逸；仅用于 title/data-* 等属性值）。
     :param value: 原始值
     :type value: Any
     :return: 转义后的字符串
@@ -259,7 +557,7 @@ def _stat(label: str, value: Any, tip: str = "") -> str:
 def _stat_grid(cols: str, stats: List[str]) -> str:
     """
     渲染统计卡网格容器。
-    :param cols: 列数样式类（cols-4 / cols-5）
+    :param cols: 列数样式类（cols-3 / cols-4 / cols-5）
     :type cols: str
     :param stats: 统计卡 HTML 列表
     :type stats: List[str]
@@ -269,29 +567,107 @@ def _stat_grid(cols: str, stats: List[str]) -> str:
     return f'<div class="stat-grid {cols}">' + "".join(stats) + "</div>"
 
 
-def _table(headers: List[str], rows: List[List[str]], wrap_cols: Optional[List[int]] = None) -> str:
+def _table(
+    headers: List[str],
+    rows: List[List[str]],
+    wrap_cols: Optional[List[int]] = None,
+    row_attrs: Optional[List[Dict[str, Any]]] = None,
+    block: bool = False,
+    extra_class: str = "",
+) -> str:
     """
     渲染表格（对应 n-data-table size=small；行内容应为已构建的 HTML 片段，文本值须先经 _esc）。
+
+    行属性（row_attrs）用于筛选控制器的 data-* 维度标记；单格行自动跨全列（需求清单组标题行）。
+
     :param headers: 表头文本列表（内部转义）
     :type headers: List[str]
     :param rows: 行列表，每行为单元格 HTML 列表
     :type rows: List[List[str]]
     :param wrap_cols: 允许换行的列下标（长文本列，如问题/说明）
     :type wrap_cols: Optional[List[int]]
+    :param row_attrs: 与 rows 平行的行属性字典列表（属性值经 _esc_attr）
+    :type row_attrs: Optional[List[Dict[str, Any]]]
+    :param block: 是否标记为可整块隐藏的表格（筛选后全空时连同前邻小节标题隐藏）
+    :type block: bool
+    :param extra_class: 附加表格样式类（如 req-tbl）
+    :type extra_class: str
     :return: 表格 HTML（外层带横向滚动容器）
     :rtype: str
     """
     wrap = set(wrap_cols or [])
     head_cells = "".join(f"<th>{_esc(h)}</th>" for h in headers)
     body_rows = []
-    for row in rows:
-        cells = "".join(f"<td{' class="wrap"' if idx in wrap else ''}>{cell}</td>" for idx, cell in enumerate(row))
-        body_rows.append(f"<tr>{cells}</tr>")
+    for idx, row in enumerate(rows):
+        if len(row) == 1 and len(headers) > 1:
+            cells = f'<td colspan="{len(headers)}">{row[0]}</td>'
+        else:
+            td_parts = []
+            for c, cell in enumerate(row):
+                td_parts.append(f'<td class="wrap">{cell}</td>' if c in wrap else f"<td>{cell}</td>")
+            cells = "".join(td_parts)
+        attrs = row_attrs[idx] if row_attrs and idx < len(row_attrs) else {}
+        attr_str = "".join(f' {k}="{_esc_attr(v)}"' for k, v in (attrs or {}).items())
+        body_rows.append(f"<tr{attr_str}>{cells}</tr>")
     body = "".join(body_rows)
+    block_attr = ' data-block="1"' if block else ""
+    tbl_cls = f"tbl {extra_class}".strip()
     return (
-        '<div class="tbl-wrap"><table class="tbl">'
+        f'<div class="tbl-wrap"{block_attr}><table class="{tbl_cls}">'
         f"<thead><tr>{head_cells}</tr></thead><tbody>{body}</tbody></table></div>"
     )
+
+
+def _toolbar_html(
+    section_key: str,
+    dims: Optional[List[Dict[str, Any]]] = None,
+    placeholder: str = "搜索…",
+) -> str:
+    """
+    渲染栏目筛选工具条（chips / 下拉 + 搜索框 + 结果计数，供页面 JS 控制器按 data-* 绑定）。
+
+    :param section_key: 栏目键（写入计数目标 data-count）
+    :type section_key: str
+    :param dims: 筛选维度列表，每项含 label / dim / style（chips|select）/ options=[(标签, 值)]
+    :type dims: Optional[List[Dict[str, Any]]]
+    :param placeholder: 搜索框占位文案
+    :type placeholder: str
+    :return: 工具条 HTML
+    :rtype: str
+    """
+    parts: List[str] = ['<div class="toolbar">']
+    for dim in dims or []:
+        parts.append(f'<span class="tb-label">{_esc(dim["label"])}：</span>')
+        options: List[Tuple[str, str]] = dim.get("options") or []
+        if dim.get("style") == "chips":
+            parts.append(f'<div class="chips" data-dim="{_esc_attr(dim["dim"])}">')
+            parts.append('<button class="chip active" type="button" data-val="__ALL__">全部</button>')
+            for label, value in options:
+                parts.append(f'<button class="chip" type="button" data-val="{_esc_attr(value)}">{_esc(label)}</button>')
+            parts.append("</div>")
+        else:
+            parts.append(f'<select class="tb-select" data-dim="{_esc_attr(dim["dim"])}">')
+            parts.append('<option value="__ALL__">全部</option>')
+            for label, value in options:
+                parts.append(f'<option value="{_esc_attr(value)}">{_esc(label)}</option>')
+            parts.append("</select>")
+    parts.append(f'<input class="tb-search" type="search" data-role="search" placeholder="{_esc_attr(placeholder)}">')
+    parts.append(f'<span class="tb-count" data-count="{_esc_attr(section_key)}"></span>')
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _cn_number(index: int) -> str:
+    """
+    栏目序号转中文数字（编号随实际渲染栏目连续重排）。
+    :param index: 1 起的栏目序号
+    :type index: int
+    :return: 中文数字（超界回退阿拉伯数字）
+    :rtype: str
+    """
+    if 1 <= index <= len(_CN_NUMERALS):
+        return _CN_NUMERALS[index - 1]
+    return str(index)
 
 
 def _track_title(text: str) -> str:
@@ -327,23 +703,32 @@ def _sub_title(text: str) -> str:
     return f'<div class="sub-title">{_esc(text)}</div>'
 
 
-def _section(title: str, body_html: str, closed: bool = False) -> str:
+def _section_shell(key: str, title: str, body_html: str, active: bool = False, page_size: int = 0) -> str:
     """
-    渲染可折叠区块外壳（对应 n-collapse-item，closed=True 时默认折叠，点击头部展开/折叠）。
-    :param title: 区块标题（内部转义）
+    渲染栏目区块外壳：标题行 + 栏目级导出按钮 + 内容体（active 标记当前选中栏目）。
+
+    :param key: 栏目键（DOM id 为 sec-{key}，data-key 供 JS 控制器注册）
+    :type key: str
+    :param title: 栏目标题（含序号，内部转义）
     :type title: str
     :param body_html: 区块内容 HTML
     :type body_html: str
-    :param closed: 是否默认折叠
-    :type closed: bool
+    :param active: 是否默认选中（仅第一个渲染栏目为 True）
+    :type active: bool
+    :param page_size: 客户端分页每页条数（>0 时启用分页，当前仅超时会话清单）
+    :type page_size: int
     :return: 区块 HTML
     :rtype: str
     """
-    sec_cls = "sec closed" if closed else "sec"
+    sec_cls = "sec active" if active else "sec"
+    page_attr = f' data-page-size="{page_size}"' if page_size > 0 else ""
     return (
-        f'<section class="{sec_cls}">'
-        '<div class="sec-head"><span class="sec-arrow"></span>'
-        f'<span class="sec-title">{_esc(title)}</span></div>'
+        f'<section class="{sec_cls}" id="sec-{_esc_attr(key)}" data-key="{_esc_attr(key)}"{page_attr}>'
+        '<div class="sec-head">'
+        f'<span class="sec-title">{_esc(title)}</span>'
+        f'<button class="exp-btn" type="button" data-export="{_esc_attr(key)}" '
+        'title="导出本栏目数据为 CSV（Excel 可直接打开）">导出</button>'
+        "</div>"
         f'<div class="sec-body">{body_html}</div>'
         "</section>"
     )
@@ -363,9 +748,11 @@ def _bucket_total(item: Dict[str, Any]) -> int:
 
 def _section_overview(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    一、一览图 KPI：8 个统计卡 + 回复时长分桶分布表（与页面模块一对齐）。
+    一览图 KPI：8 个统计卡 + 回复时长分桶分布表（与页面模块一对齐）。
     :param data: overview_json
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（该栏目无筛选维度，参数保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
@@ -396,15 +783,32 @@ def _section_overview(data: Dict[str, Any], monthly: bool = False) -> str:
     return "".join(parts)
 
 
+def _timeout_status(item: Dict[str, Any]) -> str:
+    """
+    超时清单行状态维度值（供筛选控制器）：未回复 unanswered / 超时 timeout / 正常回复 normal。
+    :param item: 清单事件字典
+    :type item: Dict[str, Any]
+    :return: 状态维度值
+    :rtype: str
+    """
+    is_timeout = item.get("is_timeout")
+    if is_timeout is None:
+        return "unanswered"
+    return "timeout" if is_timeout else "normal"
+
+
 def _section_timeout(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    四、超时会话清单：全量表格（与页面模块四对齐，去掉分页/导出）。
+    超时会话清单：状态/关键字筛选 + 客户端分页（50/页）+ 结果计数 + 全量表格 + CSV 导出按钮（外壳提供）。
     :param data: {"items": 事件列表, "total": 总数, "truncated": 是否截断, "scope_note": 口径说明（月报）}
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（月报带 scope_note 口径说明）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
-    rows = []
+    rows: List[List[str]] = []
+    row_attrs: List[Dict[str, Any]] = []
     for item in data.get("items") or []:
         is_timeout = item.get("is_timeout")
         if is_timeout is None:
@@ -423,31 +827,43 @@ def _section_timeout(data: Dict[str, Any], monthly: bool = False) -> str:
                 timeout_tag,
             ]
         )
+        row_attrs.append({"data-status": _timeout_status(item)})
     parts: List[str] = []
     if data.get("scope_note"):
         # 月报口径说明（日报不带该字段，渲染行为不变）
         parts.append(f'<p class="hint">{_esc(data.get("scope_note"))}</p>')
+    status_dim = {
+        "label": "状态",
+        "dim": "status",
+        "style": "select",
+        "options": [("仅超时", "timeout"), ("仅未回复", "unanswered")],
+    }
+    parts.append(_toolbar_html("timeout", [status_dim], "搜索客户 / 群名 / 问题…"))
     parts.append(
         _table(
             ["群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时"],
             rows,
             wrap_cols=[2],
+            row_attrs=row_attrs,
         )
     )
+    parts.append('<div class="pager" data-pager></div>')
     if data.get("truncated"):
         parts.append(f'<p class="hint">共 {data.get("total", 0)} 条，仅展示前 {len(rows)} 条</p>')
     return "".join(parts)
 
 
-def _staff_rows(staffs: List[Dict[str, Any]]) -> List[List[str]]:
+def _staff_rows(staffs: List[Dict[str, Any]], dept_name: str) -> Tuple[List[List[str]], List[Dict[str, Any]]]:
     """
-    独占组员工表行构建（与页面 exclusiveColumns 对齐）。
+    独占组员工表行构建（与页面 exclusiveColumns 对齐），行带 data-dept 供部门筛选。
     :param staffs: 员工统计项列表
     :type staffs: List[Dict[str, Any]]
-    :return: 表格行列表
-    :rtype: List[List[str]]
+    :param dept_name: 所属部门名（筛选维度值）
+    :type dept_name: str
+    :return: (表格行列表, 行属性列表)
+    :rtype: Tuple[List[List[str]], List[Dict[str, Any]]]
     """
-    return [
+    rows = [
         [
             _esc(s.get("staff_name") or s.get("responder_wx_user_id")),
             _esc(s.get("replied_room_count", 0)),
@@ -461,6 +877,24 @@ def _staff_rows(staffs: List[Dict[str, Any]]) -> List[List[str]]:
         ]
         for s in staffs
     ]
+    attrs = [{"data-dept": dept_name} for _ in staffs]
+    return rows, attrs
+
+
+def _staff_dept_options(data: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """
+    员工时效部门筛选选项（独占轨部门名，去重保序）。
+    :param data: staff_snapshot_json
+    :type data: Dict[str, Any]
+    :return: [(标签, 值)] 列表
+    :rtype: List[Tuple[str, str]]
+    """
+    names: List[str] = []
+    for dept in (data.get("exclusive") or {}).get("departments") or []:
+        name = dept.get("department_name") or "未命名部门"
+        if name not in names:
+            names.append(name)
+    return [(n, n) for n in names]
 
 
 def _replied_room_header(monthly: bool) -> str:
@@ -548,8 +982,8 @@ def _group_reply_headers(monthly: bool) -> List[str]:
 
 def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    二、员工时效分布（独占 / 共享双轨）：覆盖统计卡、部门表、共享团队卡、个人首响贡献、
-    分桶矩阵、未匹配回复人（与页面模块二对齐，P50/P90 以 title 提示）。
+    员工时效分布（独占 / 共享双轨）：覆盖统计卡、部门表、共享团队卡、个人首响贡献、
+    分桶矩阵、未匹配回复人（与页面对齐，P50/P90 以 title 提示）；支持部门筛选 + 员工搜索。
     :param data: staff_snapshot_json
     :type data: Dict[str, Any]
     :param monthly: 是否月报（True 时回复量列采用群·日口径并附口径注记）
@@ -560,6 +994,8 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
     parts: List[str] = []
     if monthly:
         parts.append(f'<p class="hint">{_esc(_MONTHLY_ROOM_SCOPE_NOTE)}</p>')
+    staff_dept_dim = {"label": "部门", "dim": "dept", "style": "select", "options": _staff_dept_options(data)}
+    parts.append(_toolbar_html("staff", [staff_dept_dim], "搜索员工 / 企微id…"))
     exclusive = data.get("exclusive") or {}
     coverage = exclusive.get("coverage") or {}
 
@@ -581,8 +1017,10 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
         staffs = dept.get("staffs") or []
         if not staffs:
             continue
-        dept_tables.append(_dept_title(dept.get("department_name") or "未命名部门"))
-        dept_tables.append(_table(_exclusive_headers(monthly), _staff_rows(staffs)))
+        dept_name = dept.get("department_name") or "未命名部门"
+        rows, attrs = _staff_rows(staffs, dept_name)
+        dept_tables.append(_dept_title(dept_name))
+        dept_tables.append(_table(_exclusive_headers(monthly), rows, row_attrs=attrs, block=True))
     # 未分配部门员工不纳入双轨统计：历史 JSON 残留数据也不再渲染
     if dept_tables:
         parts.append("".join(dept_tables))
@@ -625,7 +1063,7 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
             for s in contrib
         ]
         parts.append(_sub_title("个人首响贡献"))
-        parts.append(_table(_shared_headers(monthly), contrib_rows))
+        parts.append(_table(_shared_headers(monthly), contrib_rows, block=True))
 
     # 绑定员工回复时间细分矩阵（行=员工，列=回复时间段，值=次数）
     matrix_rows: List[List[str]] = []
@@ -646,6 +1084,7 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
             _table(
                 ["部门", "员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"],
                 matrix_rows,
+                block=True,
             )
         )
 
@@ -665,6 +1104,7 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
             _table(
                 ["员工", *[b["label"] for b in _REPLY_BUCKETS], "合计"],
                 shared_matrix_rows,
+                block=True,
             )
         )
 
@@ -680,19 +1120,24 @@ def _section_staff(data: Dict[str, Any], monthly: bool = False) -> str:
             ]
             for u in unmatched
         ]
-        parts.append(_table(_unmatched_headers(monthly), unmatched_rows))
+        parts.append(_table(_unmatched_headers(monthly), unmatched_rows, block=True))
     return "".join(parts)
 
 
-def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
+def _group_reply_rows(
+    items: List[Dict[str, Any]],
+    dept_dim: bool = True,
+) -> Tuple[List[List[str]], List[Dict[str, Any]]]:
     """
-    员工群回复统计项转表格行（组内行序保持接口返回的回复量(群)降序）。
+    员工群回复统计项转表格行（组内行序保持接口返回的回复量(群)降序），行带 data-dept 供部门筛选。
     :param items: 统计项列表
     :type items: List[Dict[str, Any]]
-    :return: 表格行列表
-    :rtype: List[List[str]]
+    :param dept_dim: 是否输出 data-dept 行属性（历史无部门数据回退单表时不输出，避免页面出现隐藏的部门字样）
+    :type dept_dim: bool
+    :return: (表格行列表, 行属性列表)
+    :rtype: Tuple[List[List[str]], List[Dict[str, Any]]]
     """
-    return [
+    rows = [
         [
             _esc(i.get("responder_wx_user_id")),
             _esc(i.get("staff_name")),
@@ -701,11 +1146,41 @@ def _group_reply_rows(items: List[Dict[str, Any]]) -> List[List[str]]:
         ]
         for i in items
     ]
+    if not dept_dim:
+        return rows, [{} for _ in items]
+
+    def _dept_of(i: Dict[str, Any]) -> str:
+        """统计项部门维度值（无部门信息归「未分配部门」）。"""
+        if i.get("department_id") is None:
+            return "未分配部门"
+        return i.get("department_name") or "未命名部门"
+
+    attrs = [{"data-dept": _dept_of(i)} for i in items]
+    return rows, attrs
+
+
+def _group_reply_dept_options(items: List[Dict[str, Any]]) -> List[Tuple[str, str]]:
+    """
+    群回复统计部门筛选选项（部门名去重保序，「未分配部门」置末；仅分组模式调用）。
+    :param items: 统计项列表
+    :type items: List[Dict[str, Any]]
+    :return: [(标签, 值)] 列表
+    :rtype: List[Tuple[str, str]]
+    """
+    names: List[str] = []
+    for i in items:
+        name = (i.get("department_name") or "未命名部门") if i.get("department_id") is not None else "未分配部门"
+        if name not in names:
+            names.append(name)
+    if "未分配部门" in names:
+        names.remove("未分配部门")
+        names.append("未分配部门")
+    return [(n, n) for n in names]
 
 
 def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     """
-    三、员工群回复统计（全群口径，纯消息口径：发送过消息即计入，与页面模块三对齐）：按部门分表展示，
+    员工群回复统计（全群口径，纯消息口径：发送过消息即计入）：按部门分表展示 + 部门筛选 + 搜索，
     分组规则与前端一致——存在任一部门id非空的项即进入分组模式（部门id升序，部门名空回退"未命名部门"），
     部门为空的项归入末尾「未分配部门」表；全部无部门信息（历史数据）回退单张总表。
     :param items: 统计项列表
@@ -715,9 +1190,20 @@ def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> 
     :return: 区块内容 HTML
     :rtype: str
     """
-    if not any(i.get("department_id") is not None for i in items):
-        table = _table(_group_reply_headers(monthly), _group_reply_rows(items))
-        return f'<p class="hint">{_esc(_GROUP_REPLY_SCOPE_NOTE_MONTHLY)}</p>{table}' if monthly else table
+    grouped_mode = any(i.get("department_id") is not None for i in items)
+    dept_dims = (
+        [{"label": "部门", "dim": "dept", "style": "select", "options": _group_reply_dept_options(items)}]
+        if grouped_mode
+        else []
+    )
+    toolbar = _toolbar_html("group_reply", dept_dims, "搜索员工 / 企微id…")
+
+    if not grouped_mode:
+        rows, attrs = _group_reply_rows(items, dept_dim=False)
+        table = _table(_group_reply_headers(monthly), rows, row_attrs=attrs, block=True)
+        if monthly:
+            return f'<p class="hint">{_esc(_GROUP_REPLY_SCOPE_NOTE_MONTHLY)}</p>{toolbar}{table}'
+        return toolbar + table
 
     grouped: Dict[int, Dict[str, Any]] = {}
     unassigned: List[Dict[str, Any]] = []
@@ -733,21 +1219,26 @@ def _section_group_reply(items: List[Dict[str, Any]], monthly: bool = False) -> 
     parts: List[str] = []
     if monthly:
         parts.append(f'<p class="hint">{_esc(_GROUP_REPLY_SCOPE_NOTE_MONTHLY)}</p>')
+    parts.append(toolbar)
     for department_id in sorted(grouped):
         entry = grouped[department_id]
+        rows, attrs = _group_reply_rows(entry["items"])
         parts.append(_dept_title(entry["department_name"] or "未命名部门"))
-        parts.append(_table(_group_reply_headers(monthly), _group_reply_rows(entry["items"])))
+        parts.append(_table(_group_reply_headers(monthly), rows, row_attrs=attrs, block=True))
     if unassigned:
+        rows, attrs = _group_reply_rows(unassigned)
         parts.append(_dept_title("未分配部门"))
-        parts.append(_table(_group_reply_headers(monthly), _group_reply_rows(unassigned)))
+        parts.append(_table(_group_reply_headers(monthly), rows, row_attrs=attrs, block=True))
     return "".join(parts)
 
 
 def _section_behavior(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    五、行为数据：统计卡 + 发言时段分布标签（与页面模块五对齐）。
+    行为数据：统计卡 + 发言时段分布标签（与页面对齐）。
     :param data: behavior_analysis_json
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
@@ -773,58 +1264,206 @@ def _section_behavior(data: Dict[str, Any], monthly: bool = False) -> str:
     return "".join(parts)
 
 
-def _section_demand(data: Dict[str, Any], monthly: bool = False) -> str:
+def _requirement_customers_html(customers: List[Dict[str, Any]]) -> str:
     """
-    六、诉求内容分析：主题分布列表 + 诉求分类表（与页面模块六对齐，去掉"查看聊天"操作列）。
-    :param data: demand_analysis_json
+    需求项来源客户标签组：客户名可点击（data-cust），hover title 展示企微群名（跳转超时清单筛选）。
+    :param customers: 来源客户列表（customer_name/customer_wx_user_id/roomid/room_name）
+    :type customers: List[Dict[str, Any]]
+    :return: 客户标签 HTML（空列表返回 "-"）
+    :rtype: str
+    """
+    tags = []
+    for c in customers:
+        name = c.get("customer_name") or c.get("customer_wx_user_id") or ""
+        if not name:
+            continue
+        room = c.get("room_name") or c.get("roomid") or "-"
+        tags.append(
+            f'<span class="cust-tag" data-cust="{_esc_attr(name)}" title="{_esc_attr("企微群：" + room)}">'
+            f"{_esc(name)}</span>"
+        )
+    return "".join(tags) if tags else "-"
+
+
+def _section_requirement(data: Dict[str, Any], monthly: bool = False) -> str:
+    """
+    需求分析清单：统计卡（组数/需求项/P1/涉及客户）+ 优先级口径提示条 + 组/优先级/模块 chips
+    + 关键字搜索 + 按组分块表（组标题行 + 明细行，客户名可点击跳转超时清单筛选）。
+    :param data: requirement_analysis_json（{"groups": [...], "summary": {...}}）
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（月报不产出该栏目，参数保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
-    parts: List[str] = []
-    topics = data.get("topics") or []
-    if topics:
-        rows = []
-        for idx, t in enumerate(topics, 1):
-            sample = (
-                f'<span class="topic-sample">{_esc(t.get("sample_question"))}</span>'
-                if t.get("sample_question")
-                else ""
-            )
+    groups = data.get("groups") or []
+    summary = data.get("summary") or {}
+    parts: List[str] = [
+        _stat_grid(
+            "cols-4",
+            [
+                _stat("组数", summary.get("group_count", len(groups))),
+                _stat("需求项", summary.get("item_count", 0)),
+                _stat("P1 需求", summary.get("p1_count", 0)),
+                _stat("涉及客户", summary.get("customer_count", 0)),
+            ],
+        ),
+        '<div class="tip-bar">优先级口径：<b>P1</b> 影响业务主流程 / 多客户高频；<b>P2</b> 影响效率或体验；'
+        "<b>P3</b> 单客户 / 低频。点击客户名可跳转<b>超时会话清单</b>并按该客户筛选。</div>",
+    ]
+    group_names = [g.get("group_name") or "待定" for g in groups]
+    module_names = sorted(
+        {
+            (it.get("module") or "").strip()
+            for g in groups
+            for it in (g.get("items") or [])
+            if (it.get("module") or "").strip()
+        }
+    )
+    dims: List[Dict[str, Any]] = [
+        {"label": "组", "dim": "group", "style": "chips", "options": [(n, n) for n in group_names]},
+        {"label": "优先级", "dim": "priority", "style": "chips", "options": [("P1", "P1"), ("P2", "P2"), ("P3", "P3")]},
+    ]
+    if module_names:
+        dims.append({"label": "模块", "dim": "module", "style": "chips", "options": [(m, m) for m in module_names]})
+    parts.append(_toolbar_html("requirement", dims, "搜索问题 / 需求 / 客户名…"))
+
+    rows: List[List[str]] = []
+    row_attrs: List[Dict[str, Any]] = []
+    for g in groups:
+        gname = g.get("group_name") or "待定"
+        rows.append([_esc(gname)])
+        row_attrs.append({"class": "group-row", "data-group": gname})
+        for it in g.get("items") or []:
+            priority = str(it.get("priority") or "P3")
+            module = (it.get("module") or "").strip()
             rows.append(
-                f'<div class="topic-row">{_tag(f"#{idx}", "info")}'
-                f'<span class="topic-name">{_esc(t.get("topic"))}</span>'
-                f'<span class="topic-count">{_esc(t.get("count", 0))} 次</span>{sample}</div>'
-            )
-        parts.append(_sub_title("主题分布"))
-        parts.append('<div class="topic-list">' + "".join(rows) + "</div>")
-    demands = data.get("demands") or []
-    if demands:
-        demand_rows = []
-        for d in demands:
-            cat = _DEMAND_CATS.get(
-                d.get("category") or "",
-                {"label": d.get("category") or "-", "kind": "default"},
-            )
-            demand_rows.append(
                 [
-                    _tag(cat["label"], cat["kind"]),
-                    _esc(d.get("title")),
-                    _esc(d.get("detail")),
-                    _esc(d.get("customer_name") or d.get("customer_wx_user_id")),
-                    _esc(d.get("room_name") or d.get("roomid")),
+                    _esc(it.get("issue_summary")),
+                    _esc(it.get("requirement")),
+                    f'<span class="prio prio-{html.escape(priority.lower(), quote=True)}">{_esc(priority)}</span>',
+                    _esc(module) if module else "-",
+                    _requirement_customers_html(it.get("customers") or []),
                 ]
             )
-        parts.append(_sub_title("诉求分类"))
-        parts.append(_table(["类别", "诉求", "说明", "客户", "群"], demand_rows, wrap_cols=[1, 2]))
+            attrs: Dict[str, Any] = {"data-group": gname, "data-priority": priority}
+            if module:
+                attrs["data-module"] = module
+            row_attrs.append(attrs)
+    parts.append(
+        _table(
+            ["客户问题汇总", "提炼需求", "优先级", "模块", "来源客户"],
+            rows,
+            wrap_cols=[0, 1, 4],
+            row_attrs=row_attrs,
+            extra_class="req-tbl",
+        )
+    )
+    return "".join(parts)
+
+
+def _section_demand(data: Dict[str, Any], monthly: bool = False) -> str:
+    """
+    诉求内容分析（2026-09 恢复）：统计卡（组数/诉求项/未绑定）+ 主题分布与高频问题摘要
+    + 组别/诉求分类 chips + 按组别分块表（组标题行 + 明细行，未绑定组置底）。
+
+    :param data: 组别分组后的 demand 载荷（groups/topics/top_questions/summary）
+    :type data: Dict[str, Any]
+    :param monthly: 是否月报（月报不产出该栏目，参数保持注册表签名一致）
+    :type monthly: bool
+    :return: 区块内容 HTML
+    :rtype: str
+    """
+    groups = data.get("groups") or []
+    summary = data.get("summary") or {}
+    category_tag_kinds = {
+        "consultation": "info",
+        "feedback": "warning",
+        "complaint": "error",
+        "suggestion": "success",
+        "order": "info",
+        "irrelevant": "default",
+    }
+    parts: List[str] = [
+        _stat_grid(
+            "cols-3",
+            [
+                _stat("组数", summary.get("group_count", len(groups))),
+                _stat("诉求项", summary.get("item_count", 0)),
+                _stat("未绑定诉求", summary.get("unbound_count", 0), tip="来源群未绑定负责人或负责人无部门"),
+            ],
+        )
+    ]
+    # 辅助摘要：主题分布 / 高频问题（有内容才渲染）
+    topics = data.get("topics") or []
+    top_questions = data.get("top_questions") or []
+    if topics:
+        parts.append(_sub_title("主题分布"))
+        topic_rows = [
+            [_esc(t.get("topic")), str(t.get("count", 0)), _esc(t.get("sample_question")) or "-"] for t in topics
+        ]
+        parts.append(_table(["主题", "近似次数", "代表问题"], topic_rows, wrap_cols=[2]))
+    if top_questions:
+        parts.append(_sub_title("高频问题"))
+        question_rows = [[_esc(q.get("question")), str(q.get("count", 0))] for q in top_questions]
+        parts.append(_table(["问题", "次数"], question_rows))
+
+    group_names = [g.get("group_name") or "未绑定" for g in groups]
+    category_options = sorted(
+        {
+            (str(it.get("category_label") or it.get("category") or ""), str(it.get("category") or ""))
+            for g in groups
+            for it in (g.get("items") or [])
+            if (it.get("category") or "").strip()
+        }
+    )
+    dims: List[Dict[str, Any]] = [
+        {"label": "组别", "dim": "group", "style": "chips", "options": [(n, n) for n in group_names]},
+        {"label": "诉求分类", "dim": "category", "style": "chips", "options": category_options},
+    ]
+    parts.append(_sub_title("诉求明细（按群绑定负责人所属组别）"))
+    parts.append(_toolbar_html("demand", dims, "搜索标题 / 说明 / 客户名…"))
+
+    rows: List[List[str]] = []
+    row_attrs: List[Dict[str, Any]] = []
+    for g in groups:
+        gname = g.get("group_name") or "未绑定"
+        rows.append([_esc(gname)])
+        row_attrs.append({"class": "group-row", "data-group": gname})
+        for it in g.get("items") or []:
+            category = str(it.get("category") or "")
+            category_label = str(it.get("category_label") or category or "-")
+            kind = category_tag_kinds.get(category, "default")
+            customer = it.get("customer_name") or "-"
+            room = it.get("room_name") or it.get("roomid") or "-"
+            rows.append(
+                [
+                    _tag(category_label, kind),
+                    _esc(it.get("title")),
+                    _esc(it.get("detail")) or "-",
+                    f'{_esc(customer)}<span class="room-sub">（{_esc(room)}）</span>',
+                ]
+            )
+            row_attrs.append({"data-group": gname, "data-category": category})
+    parts.append(
+        _table(
+            ["诉求分类", "诉求标题", "说明", "来源客户"],
+            rows,
+            wrap_cols=[1, 2, 3],
+            row_attrs=row_attrs,
+            extra_class="demand-tbl",
+        )
+    )
     return "".join(parts)
 
 
 def _section_service(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    七、服务效果分析：解决率进度条 + 闭环统计 + 话术短板 + 问题表（与页面模块七对齐）。
+    服务效果分析：解决率进度条 + 闭环统计 + 话术短板 + 问题表（类型筛选 + 搜索）。
     :param data: service_quality_json
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
@@ -841,7 +1480,12 @@ def _section_service(data: Dict[str, Any], monthly: bool = False) -> str:
                 _stat("闭环数", data.get("closed_loop_count", 0)),
                 _stat("未闭环数", data.get("unresolved_count", 0)),
             ],
-        )
+        ),
+        _toolbar_html(
+            "service",
+            [{"label": "类型", "dim": "cat", "style": "select", "options": list(_SERVICE_CATS.items())}],
+            "搜索描述 / 员工…",
+        ),
     ]
     shortcomings = data.get("script_shortcomings") or []
     if shortcomings:
@@ -849,33 +1493,41 @@ def _section_service(data: Dict[str, Any], monthly: bool = False) -> str:
         parts.append('<ul class="dot-list">' + "".join(f"<li>{_esc(s)}</li>" for s in shortcomings) + "</ul>")
     issues = data.get("issues") or []
     if issues:
-        issue_rows = [
-            [
-                _esc(_SERVICE_CATS.get(i.get("category") or "", i.get("category") or "-")),
-                _esc(i.get("description")),
-                _esc(i.get("staff_name")),
-            ]
-            for i in issues
-        ]
+        issue_rows = []
+        issue_attrs: List[Dict[str, Any]] = []
+        for i in issues:
+            category = i.get("category") or ""
+            issue_rows.append(
+                [
+                    _esc(_SERVICE_CATS.get(category, category or "-")),
+                    _esc(i.get("description")),
+                    _esc(i.get("staff_name")),
+                ]
+            )
+            issue_attrs.append({"data-cat": category})
         parts.append(_sub_title("服务质量问题"))
-        parts.append(_table(["类别", "描述", "员工"], issue_rows, wrap_cols=[1]))
+        parts.append(_table(["类别", "描述", "员工"], issue_rows, wrap_cols=[1], row_attrs=issue_attrs))
     return "".join(parts)
 
 
 def _section_product(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    八、产品/活动问题表（与页面模块八对齐，去掉"查看聊天"操作列）。
+    产品/活动问题表（类型筛选 + 搜索；客户列保留追溯）。
     :param data: product_issues_json
     :type data: Dict[str, Any]
+    :param monthly: 是否月报（保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
-    rows = []
+    rows: List[List[str]] = []
+    row_attrs: List[Dict[str, Any]] = []
     for p in data.get("items") or []:
         severity = p.get("severity") or "-"
+        kind = p.get("kind") or ""
         rows.append(
             [
-                _tag(_PRODUCT_KINDS.get(p.get("kind") or "", p.get("kind") or "-")),
+                _tag(_PRODUCT_KINDS.get(kind, kind or "-")),
                 _esc(p.get("title")),
                 _esc(p.get("detail")),
                 _tag(severity, _SEVERITY_KINDS.get(severity, "default")),
@@ -883,14 +1535,21 @@ def _section_product(data: Dict[str, Any], monthly: bool = False) -> str:
                 _esc(p.get("room_name") or p.get("roomid")),
             ]
         )
-    return _table(["类别", "问题", "建议", "严重度", "客户", "群"], rows, wrap_cols=[1, 2])
+        row_attrs.append({"data-cat": kind})
+    return _toolbar_html(
+        "product",
+        [{"label": "类型", "dim": "cat", "style": "select", "options": list(_PRODUCT_KINDS.items())}],
+        "搜索问题 / 建议 / 客户…",
+    ) + _table(["类别", "问题", "建议", "严重度", "客户", "群"], rows, wrap_cols=[1, 2], row_attrs=row_attrs)
 
 
 def _section_volume(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     """
-    九、客户咨询量 TOP：排名/客户/咨询回合数（与页面模块九对齐）。
+    客户咨询量 TOP：排名/客户/咨询回合数（关键字搜索）。
     :param items: 咨询量统计项列表
     :type items: List[Dict[str, Any]]
+    :param monthly: 是否月报（保持注册表签名一致）
+    :type monthly: bool
     :return: 区块内容 HTML
     :rtype: str
     """
@@ -902,28 +1561,32 @@ def _section_volume(items: List[Dict[str, Any]], monthly: bool = False) -> str:
         ]
         for idx, i in enumerate(items, 1)
     ]
-    return _table(["排名", "客户", "咨询回合数"], rows)
+    return _toolbar_html("volume", None, "搜索客户名…") + _table(["排名", "客户", "咨询回合数"], rows)
 
 
-# 模块渲染注册表：(context.modules 键, 区块标题, 渲染函数)，顺序与页面九大模块一致
+# 模块渲染注册表：(context.modules 键, 栏目基础标题, 渲染函数)，顺序与页面栏目一致；
+# 编号在渲染时按实际渲染的栏目连续重排（日报九栏一~九，月报六栏一~六）
 _SECTION_RENDERERS = [
-    ("overview", "一、一览图 KPI", _section_overview),
-    ("staff", "二、员工时效分布（独占 / 共享双轨）", _section_staff),
-    ("group_reply", "三、员工群回复统计（全群口径）", _section_group_reply),
-    ("timeout", "四、超时会话清单（按超时阈值）", _section_timeout),
-    ("behavior", "五、行为数据", _section_behavior),
-    ("demand", "六、诉求内容分析", _section_demand),
-    ("service", "七、服务效果分析", _section_service),
-    ("product", "八、产品 / 活动问题", _section_product),
-    ("volume", "九、客户咨询量 TOP", _section_volume),
+    ("overview", "一览图 KPI", _section_overview),
+    ("staff", "员工时效分布（独占 / 共享双轨）", _section_staff),
+    ("group_reply", "员工群回复统计（全群口径）", _section_group_reply),
+    ("timeout", "超时会话清单（按超时阈值）", _section_timeout),
+    ("behavior", "行为数据", _section_behavior),
+    ("requirement", "需求分析清单", _section_requirement),
+    ("demand", "诉求内容分析", _section_demand),
+    ("service", "服务效果分析", _section_service),
+    ("product", "产品 / 活动问题", _section_product),
+    ("volume", "客户咨询量 TOP", _section_volume),
 ]
 
 
 def render_share_html(context: Dict[str, Any]) -> str:
     """
-    把分享上下文渲染为完整自包含 HTML 页面（与前端报告页面观感一致，免登录可直开）。
-    空模块（None）整块省略；全部为空时渲染空态提示。
-    折叠策略：默认仅展开第一个区块，其余区块折叠（点击区块头可展开）。
+    把分享上下文渲染为完整自包含 HTML 页面（左侧栏目导航 + 内容区切换，免登录可直开）。
+
+    空模块（None）整块省略（含导航项）；全部为空时渲染空态提示（无导航）。
+    默认选中第一个渲染栏目；栏目切换/筛选/分页/CSV 导出由内嵌原生 JS 驱动。
+
     :param context: {"report_date": str, "slot_label": str, "monthly": bool, "modules": {模块键: 数据或 None}}
     :type context: Dict[str, Any]
     :return: 完整 HTML 文档字符串
@@ -934,21 +1597,65 @@ def render_share_html(context: Dict[str, Any]) -> str:
     monthly = bool(context.get("monthly"))
     modules = context.get("modules") or {}
 
-    sections: List[str] = []
-    for key, title, renderer in _SECTION_RENDERERS:
+    rendered: List[Dict[str, str]] = []
+    for key, base_title, renderer in _SECTION_RENDERERS:
         data = modules.get(key)
         if not data:
             continue
         body = renderer(data, monthly)
-        if body:
-            sections.append(_section(title, body, closed=bool(sections)))
+        if not body:
+            continue
+        index = len(rendered) + 1
+        rendered.append(
+            {
+                "key": key,
+                "title": f"{_cn_number(index)}、{base_title}",
+                "body": body,
+            }
+        )
 
-    body_html = (
-        f'<div class="page-head"><div class="page-title">聊天分析报告</div>'
-        f'<div class="page-meta"><span>报告日期：{report_date}</span><span class="sep">·</span>'
-        f"<span>时段：{slot_label}</span></div></div>"
+    label = f"聊天分析报告_{context.get('report_date')}_{context.get('slot_label')}"
+    export_all_tip = "导出全部栏目为 CSV（Excel 可直接打开）"
+    export_all_btn = (
+        f'<button class="exp-btn" type="button" data-export="all" title="{_esc_attr(export_all_tip)}">导出全部</button>'
+        if rendered
+        else ""
     )
-    body_html += "".join(sections) if sections else '<div class="empty">暂无数据</div>'
+    head_html = (
+        '<div class="page-head">'
+        '<button class="nav-toggle" id="navToggle" type="button">☰ 栏目</button>'
+        '<div class="head-main">'
+        '<div class="page-title">聊天分析报告</div>'
+        f'<div class="page-meta"><span>报告日期：{report_date}</span><span class="sep">·</span>'
+        f"<span>时段：{slot_label}</span></div>"
+        "</div>"
+        f"{export_all_btn}"
+        "</div>"
+    )
+
+    if rendered:
+        nav_items = "".join(
+            f'<div class="nav-item{" active" if i == 0 else ""}" data-target="{_esc_attr(entry["key"])}">'
+            f"{_esc(entry['title'])}</div>"
+            for i, entry in enumerate(rendered)
+        )
+        sections_html = "".join(
+            _section_shell(
+                entry["key"],
+                entry["title"],
+                entry["body"],
+                active=i == 0,
+                page_size=50 if entry["key"] == "timeout" else 0,
+            )
+            for i, entry in enumerate(rendered)
+        )
+        body_html = (
+            f'<div class="layout"><nav class="side-nav" id="sideNav">'
+            f'<div class="nav-close" id="navClose">✕ 收起导航</div>{nav_items}</nav>'
+            f'<main class="content">{sections_html}</main></div>'
+        )
+    else:
+        body_html = '<div class="empty">暂无数据</div>'
 
     return "\n".join(
         [
@@ -960,8 +1667,13 @@ def render_share_html(context: Dict[str, Any]) -> str:
             f"<title>聊天分析报告 {report_date} {slot_label}</title>",
             f"<style>{_CSS}</style>",
             "</head>",
-            f'<body><div class="report">{body_html}</div>',
-            f"<script>{_JS}</script>",
+            '<body><div class="report">',
+            head_html,
+            body_html,
+            "</div>",
+            '<div class="nav-mask" id="navMask"></div>',
+            '<div class="toast" id="toast"></div>',
+            f"<script>{_build_js(label)}</script>",
             "</body>",
             "</html>",
         ]

@@ -122,28 +122,75 @@ export interface BehaviorData {
   at_service_count?: number
 }
 
-// ── 诉求内容 ──────────────────────────────────────────
-export interface DemandTopic {
-  topic: string
-  count: number
-  sample_question?: string | null
-  evidence_message_ids: string[]
-}
-export interface DemandItem {
-  category: string
-  title: string
-  detail: string
-  evidence_message_ids: string[]
-  // 来源群/客户（后端从证据反查回填；旧报告可能无此字段）
+// ── 需求分析清单（按部门组归类的可排期需求）──────────────
+export interface RequirementCustomerRef {
   customer_wx_user_id?: string | null
   customer_name?: string | null
   roomid?: string | null
   room_name?: string | null
 }
+export interface RequirementItem {
+  issue_summary: string
+  requirement: string
+  priority: 'P1' | 'P2' | 'P3'
+  module: string
+  customers: RequirementCustomerRef[]
+  evidence_message_ids: string[]
+}
+export interface RequirementGroup {
+  group_name: string
+  items: RequirementItem[]
+}
+export interface RequirementSummary {
+  group_count: number
+  item_count: number
+  p1_count: number
+  customer_count: number
+}
+export interface RequirementData {
+  groups?: RequirementGroup[]
+  summary?: RequirementSummary
+}
+
+// ── 诉求内容分析（按群负责人所属组别分组，2026-09 恢复）──
+export interface DemandItemData {
+  /** 诉求分类码（六类枚举） */
+  category: string
+  /** 诉求分类中文标签 */
+  category_label: string
+  title: string
+  detail: string
+  customer_name?: string | null
+  roomid?: string | null
+  room_name?: string | null
+  /** 组别（群负责人所属部门；未绑定） */
+  owner_group: string
+  evidence_message_ids: string[]
+}
+export interface DemandGroupData {
+  group_name: string
+  items: DemandItemData[]
+}
+export interface DemandSummaryData {
+  group_count: number
+  item_count: number
+  category_counts?: Record<string, number>
+  unbound_count: number
+}
+export interface DemandTopicItem {
+  topic: string
+  count: number
+  sample_question?: string | null
+}
+export interface DemandQuestionItem {
+  question: string
+  count: number
+}
 export interface DemandData {
-  topics?: DemandTopic[]
-  demands?: DemandItem[]
-  top_questions?: Array<{ question: string; count: number; evidence_message_ids: string[] }>
+  groups?: DemandGroupData[]
+  topics?: DemandTopicItem[]
+  top_questions?: DemandQuestionItem[]
+  summary?: DemandSummaryData
 }
 
 // ── 服务效果 ──────────────────────────────────────────
@@ -206,12 +253,23 @@ export interface TimeoutConversationsResponse {
   total: number
 }
 
+// ── 超时清单服务端筛选（查询与导出共用） ────────────────
+export interface TimeoutFilterParams {
+  /** 关键字：客户名/群名/问题内容模糊匹配 */
+  keyword?: string | null
+  /** 回复人（员工名，精确匹配） */
+  responder?: string | null
+  /** 状态筛选：timeout=仅超时 / unanswered=仅未回复 */
+  status?: 'timeout' | 'unanswered' | null
+}
+
 // ── 模块状态信号 ──────────────────────────────────────
 export interface ModuleStatusData {
   overview: boolean
   behavior: boolean
   staff_timeliness: boolean
   customer_volume: boolean
+  requirement: boolean
   demand: boolean
   service_quality: boolean
   product_issues: boolean
@@ -238,6 +296,53 @@ export interface MonthlyReportDate {
   report_month: string
   /** 月报行的 report_date（= 该月最后一天，查询月报各模块时传该值 + time_slot='month'） */
   report_date: string
+}
+
+// ── 统一栏目导出 ──────────────────────────────────────
+export type ExportModule =
+  | 'all'
+  | 'overview'
+  | 'staff-timeliness'
+  | 'group-reply-stats'
+  | 'timeout'
+  | 'behavior'
+  | 'requirement'
+  | 'demand'
+  | 'service-quality'
+  | 'product-issues'
+  | 'customer-volume'
+
+/** 月报支持的导出栏目子集（无 LLM 栏目） */
+export const MONTHLY_EXPORT_MODULES: ExportModule[] = [
+  'all', 'overview', 'staff-timeliness', 'group-reply-stats', 'timeout', 'behavior', 'customer-volume',
+]
+
+export interface ReportExportParams {
+  /** 报告日期 ISO（日报模式） */
+  report_date?: string | null
+  time_slot?: TimeSlot
+  /** 报告月份 YYYY-MM（月报模式，与 report_date 二选一） */
+  report_month?: string | null
+  // 超时清单筛选（服务端）
+  keyword?: string | null
+  responder?: string | null
+  status?: 'timeout' | 'unanswered' | null
+  // 需求清单筛选（与客户端筛选同口径）
+  group?: string | null
+  priority?: 'P1' | 'P2' | 'P3' | null
+  biz_module?: string | null
+  // 诉求内容分析筛选（与客户端筛选同口径）
+  demand_group?: string | null
+  demand_category?: string | null
+  // LLM/统计栏目筛选（与客户端筛选同口径）
+  category?: string | null
+  department?: string | null
+  text?: string | null
+}
+
+export interface ReportExportData {
+  filename: string
+  content_base64: string
 }
 
 // ── API 函数 ──────────────────────────────────────────
@@ -268,6 +373,9 @@ export function getCustomerVolume(report_date: string, time_slot: TimeSlot, top_
     report_date, time_slot, top_n: top_n ?? undefined,
   }) as unknown as Promise<CustomerVolumeData>
 }
+export function getRequirements(report_date: string, time_slot: TimeSlot): Promise<RequirementData> {
+  return request.post('/chat-analysis/requirements', { report_date, time_slot }) as unknown as Promise<RequirementData>
+}
 export function getDemand(report_date: string, time_slot: TimeSlot): Promise<DemandData> {
   return request.post('/chat-analysis/demand', { report_date, time_slot }) as unknown as Promise<DemandData>
 }
@@ -282,19 +390,8 @@ export function getTimeoutConversations(requestData: {
   time_slot: TimeSlot
   page?: number
   page_size?: number
-}): Promise<TimeoutConversationsResponse> {
+} & TimeoutFilterParams): Promise<TimeoutConversationsResponse> {
   return request.post('/chat-analysis/timeout-conversations', requestData) as unknown as Promise<TimeoutConversationsResponse>
-}
-
-export interface TimeoutConversationExportData {
-  filename: string
-  content_base64: string
-}
-export function exportTimeoutConversations(requestData: {
-  report_date: string
-  time_slot: TimeSlot
-}): Promise<TimeoutConversationExportData> {
-  return request.post('/chat-analysis/timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
 }
 
 // ── 月报超时会话清单（口径同日报，仅统计白天 09:00-18:30 时段） ──
@@ -302,13 +399,13 @@ export function getMonthlyTimeoutConversations(requestData: {
   report_month: string
   page?: number
   page_size?: number
-}): Promise<TimeoutConversationsResponse> {
+} & TimeoutFilterParams): Promise<TimeoutConversationsResponse> {
   return request.post('/chat-analysis/monthly-timeout-conversations', requestData) as unknown as Promise<TimeoutConversationsResponse>
 }
-export function exportMonthlyTimeoutConversations(requestData: {
-  report_month: string
-}): Promise<TimeoutConversationExportData> {
-  return request.post('/chat-analysis/monthly-timeout-conversations/export', requestData) as unknown as Promise<TimeoutConversationExportData>
+
+// ── 统一栏目导出（all=多 sheet 全量；筛选参数应用当前栏目筛选） ──
+export function exportReportModule(module: ExportModule, params: ReportExportParams): Promise<ReportExportData> {
+  return request.post('/chat-analysis/export', { module, ...params }) as unknown as Promise<ReportExportData>
 }
 
 // ── 员工群回复统计（全群口径，不区分绑定关系） ──────────

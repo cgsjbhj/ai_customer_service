@@ -117,6 +117,7 @@ class TestProcessMonth:
         assert report.customer_volume_json == {"items": []}
         assert report.behavior_analysis_json == {}
         assert report.demand_analysis_json is None
+        assert report.requirement_analysis_json is None
         assert report.product_issues_json is None
         assert report.service_quality_json is None
 

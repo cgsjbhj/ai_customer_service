@@ -101,34 +101,132 @@ describe('chat analysis report API', () => {
       time_slot: 'night',
     })
   })
+
+  it('requests the requirement list and the restored demand analysis', async () => {
+    const response = {
+      groups: [{ group_name: 'AI组', items: [] }],
+      summary: { group_count: 1, item_count: 0, p1_count: 0, customer_count: 0 },
+    }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { getRequirements } = await import('@/api/modules/chat-analysis-report')
+    await expect(getRequirements('2026-08-01', 'day')).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/requirements', {
+      report_date: '2026-08-01',
+      time_slot: 'day',
+    })
+
+    // 诉求内容分析（2026-09 恢复）：组别分组 + 辅助摘要
+    const demandResponse = {
+      groups: [{ group_name: 'AI组', items: [] }],
+      topics: [],
+      top_questions: [],
+      summary: { group_count: 1, item_count: 0, category_counts: {}, unbound_count: 0 },
+    }
+    mockPost.mockResolvedValueOnce(demandResponse)
+    const { getDemand } = await import('@/api/modules/chat-analysis-report')
+    await expect(getDemand('2026-08-01', 'day')).resolves.toEqual(demandResponse)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/demand', {
+      report_date: '2026-08-01',
+      time_slot: 'day',
+    })
+  })
 })
 
-describe('monthly timeout conversations API', () => {
+describe('timeout conversations API', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('requests monthly timeout conversations with report_month + pagination', async () => {
+  it('passes server-side filter params (keyword/responder/status) with pagination', async () => {
+    const response = { items: [], page: 1, page_size: 20, total: 3 }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { getTimeoutConversations } = await import('@/api/modules/chat-analysis-report')
+    await expect(
+      getTimeoutConversations({
+        report_date: '2026-08-01', time_slot: 'day',
+        page: 2, page_size: 20,
+        keyword: '厦门好壶气', responder: '彭丽', status: 'unanswered',
+      }),
+    ).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/timeout-conversations', {
+      report_date: '2026-08-01',
+      time_slot: 'day',
+      page: 2,
+      page_size: 20,
+      keyword: '厦门好壶气',
+      responder: '彭丽',
+      status: 'unanswered',
+    })
+  })
+
+  it('requests monthly timeout conversations with report_month + filters', async () => {
     const response = { items: [], page: 1, page_size: 20, total: 3 }
     mockPost.mockResolvedValueOnce(response)
 
     const { getMonthlyTimeoutConversations } = await import('@/api/modules/chat-analysis-report')
-    await expect(getMonthlyTimeoutConversations({ report_month: '2026-08', page: 1, page_size: 20 })).resolves.toEqual(response)
+    await expect(
+      getMonthlyTimeoutConversations({ report_month: '2026-08', page: 1, page_size: 20, keyword: '楚禾鲜' }),
+    ).resolves.toEqual(response)
     expect(mockPost).toHaveBeenCalledWith('/chat-analysis/monthly-timeout-conversations', {
       report_month: '2026-08',
       page: 1,
       page_size: 20,
+      keyword: '楚禾鲜',
+    })
+  })
+})
+
+describe('unified report export API', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('exports a single module with report location (daily)', async () => {
+    const response = { filename: 'chat_report_2026-08-01_白天_需求分析清单.xlsx', content_base64: 'aGk=' }
+    mockPost.mockResolvedValueOnce(response)
+
+    const { exportReportModule } = await import('@/api/modules/chat-analysis-report')
+    await expect(
+      exportReportModule('requirement', { report_date: '2026-08-01', time_slot: 'day' }),
+    ).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/export', {
+      module: 'requirement',
+      report_date: '2026-08-01',
+      time_slot: 'day',
     })
   })
 
-  it('requests monthly timeout conversations export', async () => {
-    const response = { filename: 'timeout_conversations_2026-08_day.xlsx', content_base64: 'aGk=' }
+  it('exports all modules with month location (monthly)', async () => {
+    const response = { filename: 'chat_report_2026-08_月报_全量导出.xlsx', content_base64: 'aGk=' }
     mockPost.mockResolvedValueOnce(response)
 
-    const { exportMonthlyTimeoutConversations } = await import('@/api/modules/chat-analysis-report')
-    await expect(exportMonthlyTimeoutConversations({ report_month: '2026-08' })).resolves.toEqual(response)
-    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/monthly-timeout-conversations/export', {
+    const { exportReportModule } = await import('@/api/modules/chat-analysis-report')
+    await expect(
+      exportReportModule('all', { report_month: '2026-08' }),
+    ).resolves.toEqual(response)
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/export', {
+      module: 'all',
       report_month: '2026-08',
+    })
+  })
+
+  it('passes section filter params (export what you see)', async () => {
+    mockPost.mockResolvedValueOnce({ filename: 'x.xlsx', content_base64: '' })
+
+    const { exportReportModule } = await import('@/api/modules/chat-analysis-report')
+    await exportReportModule('timeout', {
+      report_date: '2026-08-01', time_slot: 'day',
+      keyword: '客户A', responder: '彭丽', status: 'timeout',
+    })
+    expect(mockPost).toHaveBeenCalledWith('/chat-analysis/export', {
+      module: 'timeout',
+      report_date: '2026-08-01',
+      time_slot: 'day',
+      keyword: '客户A',
+      responder: '彭丽',
+      status: 'timeout',
     })
   })
 })

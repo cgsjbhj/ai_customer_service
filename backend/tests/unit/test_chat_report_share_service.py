@@ -67,9 +67,33 @@ def _succeeded_report():
             "shared": {"individual_contrib": []},
         },
         behavior_analysis_json={"customer_message_count": 100},
-        demand_analysis_json={"topics": [], "demands": []},
+        requirement_analysis_json={
+            "groups": [
+                {
+                    "group_name": "AI组",
+                    "items": [
+                        {
+                            "issue_summary": "下单后状态不自动流转",
+                            "requirement": "订单保存后按规则自动流转",
+                            "priority": "P1",
+                            "module": "订单",
+                            "customers": [
+                                {
+                                    "customer_wx_user_id": "c1",
+                                    "customer_name": "张三",
+                                    "roomid": "r1",
+                                    "room_name": "观麦1群",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "summary": {"group_count": 1, "item_count": 1, "p1_count": 1, "customer_count": 1},
+        },
         service_quality_json={"resolution_rate": 0.5},
         product_issues_json={"items": []},
+        demand_analysis_json=None,
     )
 
 
@@ -126,6 +150,85 @@ class TestBuildContext:
         assert modules["timeout"]["items"][0].get("roomid") == "r1"
         assert modules["group_reply"][0]["staff_name"] == "王五"
         assert modules["volume"][0]["turn_count"] == 5
+        # 需求分析清单与诉求内容分析并存：requirement 透传，demand 空结构按空模块省略
+        assert modules["requirement"]["groups"][0]["group_name"] == "AI组"
+        assert modules["demand"] is None
+
+    async def test_demand_module_grouped_by_owner_department(self):
+        """有 demand 数据时按负责人部门分组内嵌；月报不含该栏目。"""
+        report = _succeeded_report()
+        report.demand_analysis_json = {
+            "topics": [{"topic": "物流", "count": 2, "sample_question": "何时发货", "evidence_message_ids": ["m1"]}],
+            "demands": [
+                {
+                    "category": "consultation",
+                    "title": "咨询A",
+                    "detail": "d",
+                    "customer_name": "张三",
+                    "roomid": "r1",
+                    "room_name": "观麦1群",
+                    "evidence_message_ids": ["m1"],
+                }
+            ],
+            "top_questions": [],
+        }
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+
+        async def fake_map(db, roomids):
+            return {"r1": "AI组"}
+
+        class _FakeDeptRepo:
+            def __init__(self, db):
+                pass
+
+            async def list_active(self):
+                return [SimpleNamespace(name="AI组")]
+
+        with patches[0], patches[1], patches[2]:
+            with (
+                patch(f"{_MOD}.map_roomid_to_owner_departments", fake_map),
+                patch(f"{_MOD}.DepartmentRepository", _FakeDeptRepo),
+            ):
+                context = await service._build_share_context(report)
+        demand = context["modules"]["demand"]
+        assert demand["groups"][0]["group_name"] == "AI组"
+        assert demand["groups"][0]["items"][0]["category_label"] == "咨询"
+        assert demand["summary"]["item_count"] == 1
+        assert demand["topics"][0]["topic"] == "物流"
+
+        # 月报：LLM 栏目不挂载
+        month_report = self._month_report_like(report)
+        with patches[0], patches[1], patches[2]:
+            with (
+                patch(f"{_MOD}.map_roomid_to_owner_departments", fake_map),
+                patch(f"{_MOD}.DepartmentRepository", _FakeDeptRepo),
+            ):
+                month_context = await service._build_share_context(month_report)
+        assert month_context["modules"]["demand"] is None
+
+    @staticmethod
+    def _month_report_like(report):
+        """把日报 fake 复制为月报口径（月末 + month 槽）。"""
+        month_report = _succeeded_report()
+        month_report.report_date = date(2026, 8, 31)
+        month_report.time_slot = "month"
+        month_report.demand_analysis_json = report.demand_analysis_json
+        month_report.requirement_analysis_json = None
+        return month_report
+
+    async def test_empty_requirement_groups_omitted(self):
+        # 需求清单空分组（LLM 关闭/降级）按空模块省略，分享页不渲染该栏目
+        report = _succeeded_report()
+        report.requirement_analysis_json = {
+            "groups": [],
+            "summary": {"group_count": 0, "item_count": 0, "p1_count": 0, "customer_count": 0},
+        }
+        redis = _make_redis()
+        service, _, _, patches = _make_service(redis, report=report)
+        with patches[0], patches[1], patches[2]:
+            context = await service._build_share_context(report)
+        assert context["modules"]["requirement"] is None
 
     async def test_no_timeout_signal_omits_timeout_module(self):
         report = _succeeded_report()
@@ -200,9 +303,10 @@ class TestBuildMonthContext:
         service.report_repo.list_all_timeout_conversations_range.assert_not_awaited()
 
 
-def test_render_version_bumped_for_month_timeout_scope():
-    """渲染版本随报告口径变更升版（旧分享链接自动失效重渲染）：v6=群回复统计消息口径，v5=回复量群·日口径。"""
-    assert _RENDER_VERSION == 6
+def test_render_version_bumped_for_leftnav_redesign():
+    """渲染版本随分享页重设计升版（旧分享链接自动失效重渲染）：
+    v8=左侧栏目导航 + 筛选/分页/CSV 导出 + 恢复诉求内容分析栏目（组别分组）。"""
+    assert _RENDER_VERSION == 8
 
 
 class TestCreateOrReuse:

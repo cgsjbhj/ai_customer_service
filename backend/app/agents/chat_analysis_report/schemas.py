@@ -4,7 +4,7 @@
 # @File: schemas.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 3 维分析）
+# @Desc: 聊天分析报告 LLM 结构化输出契约（意图分类 + 需求清单/诉求内容/服务效果/产品问题 4 维分析）
 
 from typing import List, Literal, Optional
 
@@ -34,7 +34,35 @@ class IntentClassificationResult(CSTBaseModel):
     items: List[MessageIntentItem] = Field(default_factory=list)
 
 
-# ── 1. 诉求内容分析 ────────────────────────────────────
+# ── 1. 需求分析清单 ───────────────────────────────────
+class RequirementCustomerRef(CSTBaseModel):
+    """需求项来源客户引用（由后端从证据消息反查回填，不信任 LLM 预填值）。"""
+
+    customer_wx_user_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    roomid: Optional[str] = None
+    room_name: Optional[str] = None
+
+
+class RequirementItem(_EvidenceBase):
+    """可排期需求项。"""
+
+    issue_summary: str  # 客户问题汇总（多条原话聚合，≤120 字）
+    requirement: str  # 提炼需求（可排期改进表述，≤80 字）
+    priority: str = "P3"  # P1/P2/P3
+    module: str = ""  # 业务模块标签（订单/采购/分拣/财务/商品/进销存/供应链/打印/系统稳定性…自由归类）
+    group: str = "待定"  # 负责组（注入部门枚举；无法判断归「待定」）
+    # 来源客户（后端从证据消息反查回填）
+    customers: List[RequirementCustomerRef] = Field(default_factory=list)
+
+
+class RequirementAnalysisResult(CSTBaseModel):
+    """需求分析清单 LLM 输出（分组与统计由服务端计算）。"""
+
+    items: List[RequirementItem] = Field(default_factory=list)
+
+
+# ── 1b. 诉求内容分析（2026-09 恢复，与需求清单并存）─────────
 class DemandTopic(_EvidenceBase):
     """主题聚类项。"""
 
@@ -57,7 +85,7 @@ class DemandItem(_EvidenceBase):
 
 
 class DemandAnalysisResult(CSTBaseModel):
-    """诉求内容分析输出。"""
+    """诉求内容分析输出（topics/demands/top_questions）。"""
 
     topics: List[DemandTopic] = Field(default_factory=list)
     demands: List[DemandItem] = Field(default_factory=list)
@@ -106,8 +134,9 @@ class ProductIssuesResult(CSTBaseModel):
 
 # ── 5. 合并批输出（两批，共用同一份 transcript 切块）─────────
 class CustomerViewBatchResult(CSTBaseModel):
-    """客户视角批：诉求，单次调用合并输出。"""
+    """客户视角批：需求分析清单 + 诉求内容分析，单次调用合并输出。"""
 
+    requirement: RequirementAnalysisResult = Field(default_factory=RequirementAnalysisResult)
     demand: DemandAnalysisResult = Field(default_factory=DemandAnalysisResult)
 
 
@@ -119,8 +148,9 @@ class IssueViewBatchResult(CSTBaseModel):
 
 
 class DayViewBatchResult(CSTBaseModel):
-    """全维度合批（CHAT_ANALYSIS_MERGE_BATCHES=true）：三段单次调用合并输出，省一份 transcript 输入。"""
+    """全维度合批（CHAT_ANALYSIS_MERGE_BATCHES=true）：四段单次调用合并输出，省 transcript 输入。"""
 
+    requirement: RequirementAnalysisResult = Field(default_factory=RequirementAnalysisResult)
     demand: DemandAnalysisResult = Field(default_factory=DemandAnalysisResult)
     service_quality: ServiceQualityResult = Field(default_factory=ServiceQualityResult)
     product_issues: ProductIssuesResult = Field(default_factory=ProductIssuesResult)

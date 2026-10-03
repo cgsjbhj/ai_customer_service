@@ -4,13 +4,15 @@
 # @File: prompts.py
 # @Author: 万思磊
 # @Date: 2026/7/31
-# @Desc: 聊天分析报告 LLM 提示词（消息意图分类 + 3 维分析）
+# @Desc: 聊天分析报告 LLM 提示词（消息意图分类 + 需求清单/诉求内容/服务效果/产品问题 4 维分析）
 
-PROMPT_VERSION = "v4"
+from typing import List
+
+PROMPT_VERSION = "v6"
 
 SYSTEM_PROMPT = """你是客服运营分析助手。仅根据给出的群聊消息生成 JSON 对象，不得补充会话外事实。
 不要返回 Markdown、解释、引用原文或额外字段。所有 evidence_message_ids 必须是输入消息中实际出现的消息编号；没有可验证证据的条目必须省略。
-输出务必精炼：所有描述类字段控制在 50 字以内，禁止复读原文长段。"""
+输出务必精炼：所有描述类字段控制在 50 字以内，禁止复读原文长段（需求清单的 issue_summary 可放宽至 120 字）。"""
 
 # ── 0. 消息意图分类（用于过滤收尾话术，提升时效统计准确性）─────────
 INTENT_CLASSIFY_PROMPT = """下面给出多个群的某日客户消息（sender_type=3），每条消息以 [编号] 标识。请逐条判断其意图：
@@ -22,7 +24,36 @@ INTENT_CLASSIFY_PROMPT = """下面给出多个群的某日客户消息（sender_
 仅对输入的客户消息分类，每条输出一项；msgid 必须原样使用输入编号，禁止改写、截断或额外拼接。
 不要输出 reason 或任何额外字段。acknowledgment 与 noise 会被排除出回复时效统计。"""
 
-# ── 1. 诉求内容分析 ────────────────────────────────────
+# ── 1. 需求分析清单 ───────────────────────────────────
+REQUIREMENT_PROMPT_TEMPLATE = """请从以下多群单日聊天记录（消息以 [编号] 标识）中提炼**可排期的客户需求**：
+- 聚合同类客户问题为一条需求（问题汇总合并多条原话要点，不逐条罗列）
+- 提炼为可排期的改进表述（做什么、解决什么），不复述抱怨
+- 优先级口径：P1 影响业务主流程 / 多客户高频；P2 影响效率或体验；P3 单客户 / 低频
+- 业务模块（module）自由归类：订单/采购/分拣/财务/商品/进销存/供应链/打印/标签/系统稳定性 等
+- 负责组（group）必须从下列枚举中选择：{group_candidates}；确实无法判断时填 "待定"
+
+返回 JSON（items ≤15 项，超出按 P1>P2>P3 优先保留）：
+{{"items": [{{"issue_summary": "客户问题汇总(≤120字，同类问题聚合)", "requirement": "提炼需求(≤80字，可排期改进表述)", "priority": "P1|P2|P3", "module": "业务模块", "group": "负责组", "evidence_message_ids": ["输入编号", ...]}}]}}
+仅保留有真实证据的条目（evidence_message_ids 使用输入编号）；不要输出客户名称/群名等来源字段（由系统从证据回填）。
+没有可验证证据时返回空数组。"""
+
+
+def build_requirement_prompt(group_names: List[str]) -> str:
+    """
+    组装需求分析清单 prompt，注入部门组枚举（含「待定」兜底）。
+
+    :param group_names: 活跃部门组名列表（来自部门表）
+    :type group_names: List[str]
+    :return: 需求清单分析 prompt
+    :rtype: str
+    """
+    candidates = [name.strip() for name in group_names if name and name.strip()]
+    if "待定" not in candidates:
+        candidates.append("待定")
+    return REQUIREMENT_PROMPT_TEMPLATE.format(group_candidates="、".join(candidates))
+
+
+# ── 1b. 诉求内容分析（2026-09 恢复，与需求清单并存）─────────
 DEMAND_PROMPT = """请分析以下多群单日聊天记录（消息以 [编号] 标识），做两件事：
 1) 提取客户咨询的主题分布与高频问题；
 2) 将客户诉求按下列类别归类——
@@ -39,6 +70,12 @@ DEMAND_PROMPT = """请分析以下多群单日聊天记录（消息以 [编号] 
  "top_questions": [{"question": "高频问题", "count": n, "evidence_message_ids": [...]}]}
 主题由你自由归纳，不预设固定分类；count 为近似次数；evidence_message_ids 使用输入编号。
 没有可验证证据的条目必须省略。"""
+
+# ── 跨块主题合并（分块时用）────────────────────────────
+CONSOLIDATION_PROMPT = """以下是同一日、多个群/多个时段已提取的主题分布片段。请将它们合并为全局 TOP 主题分布（≤8 项，按 count 降序）。
+返回 JSON：{"topics": [{"topic": "合并后主题词", "count": n, "sample_question": "代表问题(≤50字)", "evidence_message_ids": ["输入编号", ...]}]}
+仍然只能使用出现过的输入编号；不得杜撰事实或证据。"""
+
 
 # ── 2. 服务效果分析 ────────────────────────────────────
 SERVICE_QUALITY_PROMPT = """请评估以下多群单日聊天记录中**客服侧**的服务处理质量：
@@ -65,19 +102,28 @@ PRODUCT_ISSUES_PROMPT = """请从以下多群单日聊天记录中识别产品/�
 {"items": [{"kind": "product_pain|activity_bug|copy_ambiguity|feature_gap", "title": "问题标题", "detail": "建议如何改进(≤50字)", "severity": "low|medium|high", "evidence_message_ids": [...]}]}
 仅保留有真实证据的条目（evidence_message_ids 使用输入编号），没有则返回空数组。"""
 
-# ── 跨块主题合并（分块时用）────────────────────────────
-CONSOLIDATION_PROMPT = """以下是同一日、多个群/多个时段已提取的主题分布片段。请将它们合并为全局 TOP 主题分布（≤8 项，按 count 降序）。
-返回 JSON：{"topics": [{"topic": "合并后主题词", "count": n, "sample_question": "代表问题(≤50字)", "evidence_message_ids": ["输入编号", ...]}]}
-仍然只能使用出现过的输入编号；不得杜撰事实或证据。"""
 
 # ── 4. 合并批（两批共用同一份 transcript，降低重复输入 token）──
-CUSTOMER_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做客户视角的分析，输出一个 JSON 对象（顶层 key：demand）。
+def build_customer_view_batch_prompt(group_names: List[str]) -> str:
+    """
+    组装客户视角批 prompt（顶层 key：requirement / demand）。
+
+    :param group_names: 活跃部门组名列表
+    :type group_names: List[str]
+    :return: 客户视角批 prompt
+    :rtype: str
+    """
+    return f"""请对以下多群单日聊天记录做客户视角两项分析，输出一个合并 JSON 对象（顶层 key：requirement / demand）。
+
+【requirement - 需求分析清单】
+{build_requirement_prompt(group_names).strip()}
 
 【demand - 诉求内容分析】
 {DEMAND_PROMPT.strip()}
 
-返回 JSON 顶层结构：{{"demand": <诉求分析 JSON>}}
-子对象遵循上述返回格式；无内容时对应数组为空。"""
+返回 JSON 顶层结构：{{"requirement": <需求清单 JSON>, "demand": <诉求分析 JSON>}}
+两个子对象分别遵循各自上述返回格式；两段都必须输出（无内容时对应数组为空）。"""
+
 
 ISSUE_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做问题视角的两项分析，输出一个合并 JSON 对象（两个顶层 key：service_quality / product_issues）。
 
@@ -90,8 +136,21 @@ ISSUE_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做问题视�
 返回 JSON 顶层结构：{{"service_quality": <服务效果 JSON>, "product_issues": <产品问题 JSON>}}
 两个子对象分别遵循各自上述返回格式；两段都必须输出（无内容时对应数组为空）。"""
 
+
 # ── 5. 全维度合批（CHAT_ANALYSIS_MERGE_BATCHES=true 时替代上面两批）──
-MERGED_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做三项分析，输出一个合并 JSON 对象（三个顶层 key：demand / service_quality / product_issues）。
+def build_merged_view_batch_prompt(group_names: List[str]) -> str:
+    """
+    组装全维度合批 prompt（四个顶层 key：requirement / demand / service_quality / product_issues）。
+
+    :param group_names: 活跃部门组名列表
+    :type group_names: List[str]
+    :return: 全维度合批 prompt
+    :rtype: str
+    """
+    return f"""请对以下多群单日聊天记录做四项分析，输出一个合并 JSON 对象（四个顶层 key）。
+
+【requirement - 需求分析清单】
+{build_requirement_prompt(group_names).strip()}
 
 【demand - 诉求内容分析】
 {DEMAND_PROMPT.strip()}
@@ -102,5 +161,6 @@ MERGED_VIEW_BATCH_PROMPT = f"""请对以下多群单日聊天记录做三项分�
 【product_issues - 产品/活动问题】
 {PRODUCT_ISSUES_PROMPT.strip()}
 
-返回 JSON 顶层结构：{{"demand": <诉求分析 JSON>, "service_quality": <服务效果 JSON>, "product_issues": <产品问题 JSON>}}
-三个子对象分别遵循各自上述返回格式；三段都必须输出（无内容时对应数组为空）。"""
+返回 JSON 顶层结构：
+{{"requirement": <需求清单 JSON>, "demand": <诉求分析 JSON>, "service_quality": <服务效果 JSON>, "product_issues": <产品问题 JSON>}}
+四个子对象分别遵循各自上述返回格式；四段都必须输出（无内容时对应数组为空）。"""

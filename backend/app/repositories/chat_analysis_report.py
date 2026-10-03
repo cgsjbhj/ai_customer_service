@@ -409,20 +409,29 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         time_slot: str,
         page: int = 1,
         page_size: int = 20,
+        keyword: Optional[str] = None,
+        responder: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Tuple[List[ChatAnalysisReplyEvent], int]:
         """
-        列出超时（``is_timeout``）或未回复的会话事件，支持分页。
+        列出超时（``is_timeout``）或未回复的会话事件，支持筛选与分页。
 
+        :param report_date: 报告日期
+        :param time_slot: 时段
+        :param page: 页码（1 起）
+        :param page_size: 每页条数
+        :param keyword: 关键字（客户名/群名/问题内容模糊匹配）
+        :param responder: 回复人（员工名，精确匹配）
+        :param status: 状态筛选（timeout=仅超时 / unanswered=仅未回复，缺省全部）
         :return: (事件列表, 总数)
         :rtype: Tuple[List[ChatAnalysisReplyEvent], int]
         """
-        conditions = [
-            *self._slot_conds(report_date, time_slot),
-            or_(
-                ChatAnalysisReplyEvent.is_timeout.is_(True),
-                ChatAnalysisReplyEvent.reply_msgid.is_(None),
-            ),
-        ]
+        conditions = self._filter_conds(
+            self._timeout_conds(self._slot_conds(report_date, time_slot)),
+            keyword=keyword,
+            responder=responder,
+            status=status,
+        )
         total = (
             await self.db.execute(select(func.count()).select_from(ChatAnalysisReplyEvent).where(*conditions))
         ).scalar() or 0
@@ -442,17 +451,71 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         self,
         report_date: date,
         time_slot: str,
+        keyword: Optional[str] = None,
+        responder: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> List[ChatAnalysisReplyEvent]:
-        """列出超时或未回复会话事件全量（不分页，供 Excel 导出）。"""
+        """
+        列出超时或未回复会话事件全量（不分页，供 Excel 导出；支持筛选）。
+
+        :param report_date: 报告日期
+        :param time_slot: 时段
+        :param keyword: 关键字（客户名/群名/问题内容模糊匹配）
+        :param responder: 回复人（员工名，精确匹配）
+        :param status: 状态筛选（timeout/unanswered）
+        :return: 事件列表（等待时长降序，未回复排最后）
+        :rtype: List[ChatAnalysisReplyEvent]
+        """
+        conditions = self._filter_conds(
+            self._timeout_conds(self._slot_conds(report_date, time_slot)),
+            keyword=keyword,
+            responder=responder,
+            status=status,
+        )
         result = await self.db.execute(
             select(ChatAnalysisReplyEvent)
-            .where(*self._timeout_conds(self._slot_conds(report_date, time_slot)))
+            .where(*conditions)
             .order_by(
                 ChatAnalysisReplyEvent.reply_duration_seconds.desc().nulls_last(),
                 ChatAnalysisReplyEvent.id.asc(),
             )
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    def _filter_conds(
+        base: List[Any],
+        keyword: Optional[str] = None,
+        responder: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[Any]:
+        """
+        在超时清单口径上叠加高级筛选（查询接口与导出共用，保证「所见即所得」）。
+
+        :param base: 基础条件列表（含超时口径）
+        :param keyword: 关键字（客户名/群名/问题内容 ilike 模糊）
+        :param responder: 回复人（员工名精确匹配）
+        :param status: 状态筛选（timeout=仅超时 / unanswered=仅未回复）
+        :return: 叠加筛选后的条件列表
+        :rtype: List[Any]
+        """
+        conditions = list(base)
+        if keyword:
+            like = f"%{keyword.strip()}%"
+            conditions.append(
+                or_(
+                    ChatAnalysisReplyEvent.room_name.ilike(like),
+                    ChatAnalysisReplyEvent.customer_name.ilike(like),
+                    ChatAnalysisReplyEvent.question_content.ilike(like),
+                )
+            )
+        if responder:
+            conditions.append(ChatAnalysisReplyEvent.staff_name == responder.strip())
+        if status == "timeout":
+            conditions.append(ChatAnalysisReplyEvent.is_timeout.is_(True))
+        elif status == "unanswered":
+            conditions.append(ChatAnalysisReplyEvent.reply_msgid.is_(None))
+        return conditions
 
     @staticmethod
     def _timeout_conds(base: List[Any]) -> List[Any]:
@@ -472,9 +535,12 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         slots: Tuple[str, ...],
         page: int = 1,
         page_size: int = 20,
+        keyword: Optional[str] = None,
+        responder: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> Tuple[List[ChatAnalysisReplyEvent], int]:
         """
-        列出日期区间内指定时段集合的超时或未回复会话事件，支持分页（月报清单口径）。
+        列出日期区间内指定时段集合的超时或未回复会话事件，支持筛选与分页（月报清单口径）。
 
         过滤与排序规则与单日 ``list_timeout_conversations`` 完全一致，
         仅日期维度从单日扩展为区间。
@@ -489,10 +555,21 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         :type page: int
         :param page_size: 每页条数
         :type page_size: int
+        :param keyword: 关键字（客户名/群名/问题内容模糊匹配）
+        :type keyword: Optional[str]
+        :param responder: 回复人（员工名，精确匹配）
+        :type responder: Optional[str]
+        :param status: 状态筛选（timeout/unanswered）
+        :type status: Optional[str]
         :return: (事件列表, 总数)
         :rtype: Tuple[List[ChatAnalysisReplyEvent], int]
         """
-        conditions = self._timeout_conds(self._range_conds(start_date, end_date, slots))
+        conditions = self._filter_conds(
+            self._timeout_conds(self._range_conds(start_date, end_date, slots)),
+            keyword=keyword,
+            responder=responder,
+            status=status,
+        )
         total = (
             await self.db.execute(select(func.count()).select_from(ChatAnalysisReplyEvent).where(*conditions))
         ).scalar() or 0
@@ -513,9 +590,12 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         start_date: date,
         end_date: date,
         slots: Tuple[str, ...],
+        keyword: Optional[str] = None,
+        responder: Optional[str] = None,
+        status: Optional[str] = None,
     ) -> List[ChatAnalysisReplyEvent]:
         """
-        列出日期区间内指定时段集合的超时或未回复会话事件全量（不分页，供月度导出/分享页）。
+        列出日期区间内指定时段集合的超时或未回复会话事件全量（不分页，供月度导出/分享页；支持筛选）。
 
         :param start_date: 起始日期（含）
         :type start_date: date
@@ -523,10 +603,21 @@ class ChatAnalysisReportRepository(BaseRepository[ChatAnalysisReport]):
         :type end_date: date
         :param slots: 纳入的时段集合（月报取 ``("day",)``）
         :type slots: Tuple[str, ...]
+        :param keyword: 关键字（客户名/群名/问题内容模糊匹配）
+        :type keyword: Optional[str]
+        :param responder: 回复人（员工名，精确匹配）
+        :type responder: Optional[str]
+        :param status: 状态筛选（timeout/unanswered）
+        :type status: Optional[str]
         :return: 事件列表（等待时长降序，未回复排最后）
         :rtype: List[ChatAnalysisReplyEvent]
         """
-        conditions = self._timeout_conds(self._range_conds(start_date, end_date, slots))
+        conditions = self._filter_conds(
+            self._timeout_conds(self._range_conds(start_date, end_date, slots)),
+            keyword=keyword,
+            responder=responder,
+            status=status,
+        )
         result = await self.db.execute(
             select(ChatAnalysisReplyEvent)
             .where(*conditions)

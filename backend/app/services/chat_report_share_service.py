@@ -26,7 +26,12 @@ from app.repositories.chat_analysis_report import (
     MONTH_SLOT,
     ChatAnalysisReportRepository,
 )
+from app.repositories.department import DepartmentRepository
 from app.repositories.file_record_repository import FileRecordRepository
+from app.services.chat_analysis_demand import (
+    group_demands_by_owner_department,
+    map_roomid_to_owner_departments,
+)
 from app.services.chat_analysis_report import SLOT_LABELS
 from app.services.chat_report_share_html import render_share_html
 from app.services.file_record_service import cleanup_if_zero
@@ -69,7 +74,7 @@ def _timeout_event_dict(e: Any) -> Dict[str, Any]:
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 6  # v6: 群回复统计改纯消息口径（发送即计入）并更新注记；v5: 月报回复量改群·日口径并标注
+_RENDER_VERSION = 8  # v8: 恢复诉求内容分析栏目（组别分组 + 组别/诉求分类筛选），旧链接自动失效重渲染
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -151,6 +156,26 @@ class ChatReportShareService:
 
         group_reply_items = await self.report_repo.get_group_reply_stats(report_date, time_slot)
         volume_items = await self.report_repo.aggregate_customer_volume(report_date, time_slot, DEFAULT_TOP_N)
+        # 需求清单：空分组（LLM 关闭/降级产出空清单）按空模块省略
+        requirement_json = report.requirement_analysis_json or None
+        if requirement_json and not requirement_json.get("groups"):
+            requirement_json = None
+        # 诉求内容分析：按群负责人所属组别分组后内嵌（空结构按空模块省略；月报不含 LLM 栏目）
+        demand_module: Optional[Dict[str, Any]] = None
+        if time_slot != MONTH_SLOT:
+            demand_payload = report.demand_analysis_json or {}
+            if demand_payload.get("demands") or demand_payload.get("topics") or demand_payload.get("top_questions"):
+                roomids = sorted(
+                    {
+                        str(d.get("roomid"))
+                        for d in demand_payload.get("demands") or []
+                        if isinstance(d, dict) and d.get("roomid")
+                    }
+                )
+                room_dept = await map_roomid_to_owner_departments(self.db, roomids)
+                dept_order = [d.name for d in await DepartmentRepository(self.db).list_active()]
+                grouped = group_demands_by_owner_department(demand_payload, room_dept, dept_order)
+                demand_module = grouped.model_dump()
 
         return {
             "report_date": report_date.isoformat(),
@@ -162,7 +187,8 @@ class ChatReportShareService:
                 "staff": snap if (has_staff and snap) else None,
                 "group_reply": group_reply_items or None,
                 "behavior": report.behavior_analysis_json or None,
-                "demand": report.demand_analysis_json or None,
+                "requirement": requirement_json,
+                "demand": demand_module,
                 "service": report.service_quality_json or None,
                 "product": report.product_issues_json or None,
                 "volume": volume_items or None,

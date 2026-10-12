@@ -37,6 +37,7 @@ from app.agents.chat_analysis_report.schemas import (
     CustomerViewBatchResult,
     DayViewBatchResult,
     DemandAnalysisResult,
+    DemandQuestion,
     DemandTopic,
     IntentClassificationResult,
     IssueViewBatchResult,
@@ -695,6 +696,8 @@ class ChatAnalysisReportService:
                 # 跨块主题合并
                 if len(chunks_text) > 1:
                     topics_all = await self._consolidate_topics([[t] for t in topics_all], all_valid)
+                # 跨块高频问题合并（同文本聚合 count，按 count 降序截断 TOP 8）
+                top_qs_all = self._merge_top_questions(top_qs_all)
                 # 诉求分类条目从证据反查群/客户并补名称
                 self._resolve_source_from_evidence(demands_all, non_empty)
                 await self._backfill_source_names(demands_all)
@@ -899,6 +902,37 @@ class ChatAnalysisReportService:
                 issue.evidence_message_ids = _decode_ids(issue.evidence_message_ids)
             for item in result.product_issues.items:
                 item.evidence_message_ids = _decode_ids(item.evidence_message_ids)
+
+    @staticmethod
+    def _merge_top_questions(questions: List[DemandQuestion], top_n: int = 8) -> List[DemandQuestion]:
+        """
+        跨块高频问题确定性合并：同文本聚合 count、合并证据去重，按 count 降序截断 TOP N。
+
+        与主题合并不同，问题文本相对具体，确定性合并零额外 LLM 成本且无幻觉风险；
+        历史空壳条目（question 为空，2026-10 前落库）一并过滤。
+
+        :param questions: 各 chunk 过滤证据后拼接的高频问题列表
+        :type questions: List[DemandQuestion]
+        :param top_n: 保留条数上限（与提示词口径一致）
+        :type top_n: int
+        :return: 合并去重排序截断后的高频问题列表
+        :rtype: List[DemandQuestion]
+        """
+        merged: Dict[str, DemandQuestion] = {}
+        for q in questions:
+            key = q.question.strip()
+            if not key:
+                continue
+            if key in merged:
+                merged[key].count += q.count
+                merged[key].evidence_message_ids = list(
+                    dict.fromkeys(merged[key].evidence_message_ids + q.evidence_message_ids)
+                )
+            else:
+                copied = q.model_copy(deep=True)
+                copied.question = key
+                merged[key] = copied
+        return sorted(merged.values(), key=lambda q: q.count, reverse=True)[:top_n]
 
     async def _consolidate_topics(
         self, partial_topics: List[List[DemandTopic]], all_valid_ids: set

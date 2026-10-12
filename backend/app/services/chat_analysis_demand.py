@@ -121,8 +121,9 @@ def group_demands_by_owner_department(
         if isinstance(t, dict)
     ]
     top_questions = [
-        DemandQuestionOut(question=str(q.get("question") or ""), count=int(q.get("count") or 0))
+        DemandQuestionOut(question=str(q.get("question") or "").strip(), count=int(q.get("count") or 0))
         for q in demand_payload.get("top_questions") or []
-        if isinstance(q, dict)
+        if isinstance(q, dict) and str(q.get("question") or "").strip()
     ]
-    return DemandListResponse(groups=groups, topics=topics, top_questions=top_questions, summary=summary)
+    top_questions.sort(key=lambda q: q.count, reverse=True)
+    return DemandListResponse(groups=groups, topics=topics, top_questions=top_questions[:8], summary=summary)

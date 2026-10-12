@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
 
+from app.agents.chat_analysis_report.schemas import DemandAnalysisResult, DemandQuestion
 from app.services.chat_analysis_demand import (
     DEMAND_UNBOUND_GROUP,
     group_demands_by_owner_department,
@@ -113,6 +114,37 @@ class TestGroupDemandsByOwnerDepartment:
         payload = {"demands": ["bad-row", {"category": "order", "title": "ok", "roomid": "room-1"}]}
         result = group_demands_by_owner_department(payload, {"room-1": "AI组"})
         assert [i.title for i in result.groups[0].items] == ["ok"]
+
+    def test_top_questions_legacy_shell_rows_filtered_and_capped(self) -> None:
+        """历史空壳条目（缺 question 字段）过滤；有效条目按 count 降序取 TOP 8。"""
+        shell_rows = [{"evidence_message_ids": [f"e{i}"]} for i in range(20)]  # 2026-10 前落库的坏数据
+        valid_rows = [{"question": f"问题{i}", "count": i, "evidence_message_ids": [f"v{i}"]} for i in range(1, 11)]
+        payload = {"demands": [], "topics": [], "top_questions": shell_rows + valid_rows}
+        result = group_demands_by_owner_department(payload, {})
+        assert [q.question for q in result.top_questions] == [f"问题{i}" for i in range(10, 2, -1)]
+        assert result.top_questions[0].count == 10
+
+
+class TestDemandQuestionSchema:
+    """DemandQuestion 契约：LLM 输出的 question/count 必须被解析保留（回归：曾用 _EvidenceBase 静默丢字段）。"""
+
+    def test_llm_fields_preserved_after_validate(self) -> None:
+        """LLM 按提示词输出的完整条目解析后 question/count 不丢。"""
+        parsed = DemandQuestion.model_validate({"question": "什么时候到账", "count": 5, "evidence_message_ids": ["m1"]})
+        assert parsed.question == "什么时候到账"
+        assert parsed.count == 5
+        assert parsed.evidence_message_ids == ["m1"]
+
+    def test_batch_result_keeps_top_question_fields(self) -> None:
+        """DemandAnalysisResult 解析 top_questions 时保留 question/count（json_mode 解析路径）。"""
+        raw = {
+            "topics": [],
+            "demands": [],
+            "top_questions": [{"question": "q", "count": 2, "evidence_message_ids": []}],
+        }
+        result = DemandAnalysisResult.model_validate(raw)
+        assert result.top_questions[0].question == "q"
+        assert result.top_questions[0].count == 2
 
 
 class TestMapRoomidToOwnerDepartments:

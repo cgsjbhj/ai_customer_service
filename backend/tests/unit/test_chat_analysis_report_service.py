@@ -21,6 +21,7 @@ from app.agents.chat_analysis_report.schemas import (
     CustomerViewBatchResult,
     DemandAnalysisResult,
     DemandItem,
+    DemandQuestion,
     DemandTopic,
     IntentClassificationResult,
     IssueViewBatchResult,
@@ -827,7 +828,9 @@ def _dim_msg(
     }
 
 
-def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
+def _batch_a_result(
+    topic_suffix: str, msgid: str, top_questions: Optional[List[Any]] = None
+) -> CustomerViewBatchResult:
     """构造批 A（客户视角）单 chunk 结果。"""
     return CustomerViewBatchResult(
         requirement=RequirementAnalysisResult(
@@ -852,7 +855,7 @@ def _batch_a_result(topic_suffix: str, msgid: str) -> CustomerViewBatchResult:
                     evidence_message_ids=[msgid],
                 )
             ],
-            top_questions=[],
+            top_questions=top_questions or [],
         ),
     )
 
@@ -1064,6 +1067,52 @@ class TestAnalyzeDimensions:
         assert len(demand.topics) == 1
         assert demand.topics[0].topic == "主题X"
         assert demand.topics[0].count == 4
+
+    async def test_multi_chunk_top_questions_merged_dedup_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """多 chunk 高频问题：同文本聚合 count、按 count 降序、截断 TOP 8（回归：曾直接拼接 526 条）。"""
+        service = self._service()
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.split_transcript",
+            MagicMock(return_value=["chunk-0", "chunk-1"]),
+        )
+        top_a = [DemandQuestion(question=f"问题{i}", count=i, evidence_message_ids=["m1"]) for i in range(1, 11)]
+        top_b = [DemandQuestion(question="问题5", count=7, evidence_message_ids=["m2"])] + [
+            DemandQuestion(question=f"其他{i}", count=1, evidence_message_ids=["m2"]) for i in range(6)
+        ]
+
+        async def fake_map_invoke(
+            prompt,
+            model,
+            chunks_text,
+            dimension_label,
+            report_date=None,
+            time_slot=None,
+            usage_tracker=None,
+        ):  # type: ignore[no-untyped-def]
+            if dimension_label == "CustomerViewBatchResult":
+                return [
+                    _batch_a_result("X", "m1", top_questions=top_a),
+                    _batch_a_result("X", "m2", top_questions=top_b),
+                ]
+            return []
+
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", fake_map_invoke)
+
+        async def failing_invoke_json(*args, **kwargs):  # type: ignore[no-untyped-def]
+            # 多 chunk 会触发 _consolidate_topics 真实 invoke_json → 创建进程级 LLMClient 单例，
+            # 污染后续 test_llm 的单例断言，且可能真实外呼 LLM；mock 掉走确定性退化合并。
+            raise RuntimeError("合并调用失败")
+
+        monkeypatch.setattr("app.services.chat_analysis_report.invoke_json", failing_invoke_json)
+        (_requirement, demand, _service_quality, _product) = await service._analyze_dimensions(self._groups())
+
+        questions = demand.top_questions
+        assert len(questions) == 8
+        # 同文本聚合：问题5 = 5 + 7 = 12 居首；其余按 count 降序
+        assert questions[0].question == "问题5"
+        assert questions[0].count == 12
+        assert questions[0].evidence_message_ids == ["m1", "m2"]
+        assert [q.count for q in questions[1:]] == [10, 9, 8, 7, 6, 4, 3]
 
     async def test_batch_a_failure_does_not_affect_batch_b(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """批 A 全部 chunk 失败（返回空）时输出空模型，批 B 正常产出。"""

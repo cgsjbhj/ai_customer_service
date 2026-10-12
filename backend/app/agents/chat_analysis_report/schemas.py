@@ -84,12 +84,19 @@ class DemandItem(_EvidenceBase):
     room_name: Optional[str] = None
 
 
+class DemandQuestion(_EvidenceBase):
+    """高频问题项（question/count 缺一不可，否则查询端按空壳条目过滤）。"""
+
+    question: str
+    count: int = 0
+
+
 class DemandAnalysisResult(CSTBaseModel):
     """诉求内容分析输出（topics/demands/top_questions）。"""
 
     topics: List[DemandTopic] = Field(default_factory=list)
     demands: List[DemandItem] = Field(default_factory=list)
-    top_questions: List[_EvidenceBase] = Field(default_factory=list)
+    top_questions: List[DemandQuestion] = Field(default_factory=list)
 
 
 # ── 2. 服务效果分析 ────────────────────────────────────
@@ -158,4 +165,4 @@ class DayViewBatchResult(CSTBaseModel):
 
 # ── 兼容旧引用（consolidation）─────────────────────────
 TopicCluster = DemandTopic
-TopQuestion = _EvidenceBase
+TopQuestion = DemandQuestion

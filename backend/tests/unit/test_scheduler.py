@@ -12,6 +12,7 @@ import pytest
 from asyncz.schedulers.asyncio import AsyncIOScheduler
 from asyncz.stores.redis import RedisStore
 
+from app.core.config import settings
 from scheduler.scheduler import (
     _create_store,
     build_scheduler,
@@ -71,14 +72,23 @@ class TestBuildScheduler:
 class TestRegisterTasks:
     """register_tasks — 遍历装饰器注册表"""
 
-    def test_register_daily_chat_sync(self) -> None:
-        """验证注册后 daily_chat_sync 存在"""
+    def test_register_incremental_chat_sync(self) -> None:
+        """验证注册后 incremental_chat_sync 存在（原 daily_chat_sync 已高频化停用）"""
         scheduler = build_scheduler("redis://localhost:6379/0")
         register_tasks(scheduler)
-        task = scheduler.get_task("daily_chat_sync")
+        task = scheduler.get_task("incremental_chat_sync")
         assert task is not None
-        assert task.id == "daily_chat_sync"
-        assert task.name == "每日企微群聊记录采集"
+        assert task.id == "incremental_chat_sync"
+        assert task.name == "企微群聊记录增量采集"
+
+    def test_register_daily_member_sync(self) -> None:
+        """验证注册后 daily_member_sync 存在（从采集任务拆出的每日成员同步）"""
+        scheduler = build_scheduler("redis://localhost:6379/0")
+        register_tasks(scheduler)
+        task = scheduler.get_task("daily_member_sync")
+        assert task is not None
+        assert task.id == "daily_member_sync"
+        assert task.name == "每日企微群成员全量同步"
 
     def test_register_daily_chat_summary_task(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """验证停用后 daily_chat_summary 不再注册（2026-08-18 停用每日群聊摘要定时任务）。
@@ -110,7 +120,7 @@ class TestRegisterTasks:
         register_tasks(scheduler)
         register_tasks(scheduler)
         tasks = scheduler.get_tasks()
-        chat_sync_tasks = [t for t in tasks if t.id == "daily_chat_sync"]
+        chat_sync_tasks = [t for t in tasks if t.id == "incremental_chat_sync"]
         assert len(chat_sync_tasks) == 1
 
     def test_get_tasks_returns_registered(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,9 +134,11 @@ class TestRegisterTasks:
         register_tasks(scheduler)
         tasks = scheduler.get_tasks()
         task_ids = [t.id for t in tasks]
-        assert "daily_chat_sync" in task_ids
+        assert "incremental_chat_sync" in task_ids
+        assert "daily_member_sync" in task_ids
         assert "daily_chat_analysis_report" in task_ids
         assert "daily_chat_summary" not in task_ids
+        assert "daily_chat_sync" not in task_ids
 
     def test_add_task_uses_serializable_fn(self) -> None:
         """register_tasks 传给 add_task 的 fn 必须是 run_task + args=(spec,)(可被 asyncz RedisStore 序列化),
@@ -166,21 +178,22 @@ class TestRegistry:
         from scheduler.registry import all_tasks
 
         ids = {spec.id for spec in all_tasks()}
-        assert {"daily_chat_sync", "daily_chat_analysis_report"} <= ids
+        assert {"incremental_chat_sync", "daily_member_sync", "daily_chat_analysis_report"} <= ids
+        assert "daily_chat_sync" not in ids
 
-    def test_cron_trigger_args_preserved(self) -> None:
-        """任务自描述的 cron 时间符合「行为保持」要求"""
+    def test_trigger_args_preserved(self) -> None:
+        """任务自描述的触发参数符合「行为保持」要求（interval 分钟数来自 settings，下限 1）"""
         from scheduler.registry import all_tasks
 
         spec_map = {spec.id: spec for spec in all_tasks()}
-        assert spec_map["daily_chat_sync"].trigger_args == {
-            "hour": "1",
-            "minute": "0",
-            "mistrigger_grace_time": 3600,  # daily_chat_sync 单独放宽 misfire 宽限至 1 小时(覆盖全局 300s)
+        assert spec_map["incremental_chat_sync"].trigger == "interval"
+        assert spec_map["incremental_chat_sync"].trigger_args == {
+            "minutes": max(1, settings.CHAT_SYNC_INTERVAL_MINUTES),  # 下限 1，默认 5
         }
-        assert spec_map["daily_chat_summary"].trigger_args == {
-            "hour": "3",
-            "minute": "0",
+        assert spec_map["daily_member_sync"].trigger == "cron"
+        assert spec_map["daily_member_sync"].trigger_args == {
+            "hour": "1",
+            "minute": "5",
         }
         assert spec_map["daily_chat_analysis_report"].trigger_args == {
             "hour": "3",

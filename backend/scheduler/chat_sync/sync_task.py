@@ -4,14 +4,14 @@
 # @File: sync_task.py
 # @Author: 金松
 # @Date: 2026/7/13
-# @Desc: 企微群聊聊天记录每日采集任务
-#        由 Asyncz 调度器触发（每日凌晨 1:00）
+# @Desc: 企微群聊聊天记录增量采集任务（原每日采集 daily_chat_sync 高频化改造）
+#        由 Asyncz 调度器按 interval 触发（默认每 5 分钟，CHAT_SYNC_INTERVAL_MINUTES 可配）
 #        主流程：
-#        1. 初始化 SDK + API + Decryptor + Fetcher + Persister
+#        1. 初始化 SDK + API + Decryptor + Fetcher + Persister + Publisher
 #        2. 查询 last_seq（断点续拉）
-#        3. 计算目标日期（前一天 + 补拉缺失日期）
-#        4. 拉取 → 解密 → 验证群成员 → 过滤 → 分组
-#        5. 按天+群维度 upsert → 标记采集完成
+#        3. 拉取 → 解密 → 验证群成员 → 过滤 → 分组
+#        4. 按天+群维度 upsert → 发布增量事件 → 收尾翻尾（历史日期 partial → success）
+#        全量成员同步已拆出为独立每日任务（scheduler/chat_sync/member_sync.py）
 
 import os
 from dataclasses import dataclass
@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.models.file_record import FileRecord
 from app.repositories.chat_record import CollectionTrackerRepository
@@ -28,7 +29,9 @@ from app.services.chat_image_service import ChatImageMeta, resolve_image_meta
 from scheduler.chat_sync.crypto import RSADecryptor
 from scheduler.chat_sync.decryptor import MessageDecryptor
 from scheduler.chat_sync.fetcher import ChatFetcher
+from scheduler.chat_sync.increment_publisher import IncrementPublisher
 from scheduler.chat_sync.persister import ChatPersister
+from scheduler.chat_sync.room_detail_cache import RoomDetailCache
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from scheduler.chat_sync.wework_api import WeworkAPI
 from scheduler.registry import task
@@ -53,16 +56,13 @@ class _Config:
 
 _config = _Config()
 
-# 补拉窗口（天）
-_BACKFILL_WINDOW_START = 5  # 往前检查到今天-5
-_BACKFILL_WINDOW_END = 2  # 到今天-2
-
 
 def _load_config() -> None:
     """
     从环境变量加载配置（惰性加载，首次使用时初始化）
 
     :return: None
+    :rtype: None
     """
     _config.corpid = os.getenv("WEWORK_CORPID", "")
     _config.contact_secret = os.getenv("WEWORK_CONTACT_SECRET", "")
@@ -81,32 +81,32 @@ def _load_config() -> None:
 
 
 @task(
-    id="daily_chat_sync",
-    name="每日企微群聊记录采集",
-    hour="1",
-    minute="0",
-    needs_db=False,  # 任务体按 DB 片段自管短 session（用时借、不用即还），不再用 runner 注入的全程 session
-    mistrigger_grace_time=3600,  # 1 小时 misfire 宽限: 长任务(拉取+解密+图片+upsert)延迟超 5min 全局默认时不丢弃
+    id="incremental_chat_sync",
+    name="企微群聊记录增量采集",
+    trigger="interval",
+    minutes=max(1, settings.CHAT_SYNC_INTERVAL_MINUTES),
+    needs_db=False,  # 任务体按 DB 片段自管短 session（用时借、不用即还），不用 runner 注入的全程 session
 )
-async def daily_chat_sync(ctx: TaskContext) -> None:
+async def incremental_chat_sync(ctx: TaskContext) -> None:
     """
-    每日群聊记录采集任务（Asyncz 入口）
+    企微群聊记录增量采集任务（Asyncz interval 入口）
 
     流程：
     1. 加载配置、初始化依赖
-    2. 查询 last_seq 和缺失日期
-    3. 逐批拉取+解密+过滤+分组，每批立即持久化（async generator 逐批消费）
-    4. 全量外部群成员同步
+    2. 查询 last_seq（断点续拉，重启/漏触发期间的消息由游标自动补齐）
+    3. 逐批拉取+解密+过滤+分组，每批持久化成功后发布增量事件（async generator 逐批消费）
+    4. 收尾翻尾：历史日期 partial → success（高频化后静默日不再有「次日重采翻转」路径）
 
     DB session 由任务体按片段自管（AsyncSessionLocal 开短 session，用时借、不用即还）；
-    SDK/RSA/api 生命周期由任务体管理。needs_db=False，ctx.db 不使用。
+    SDK/RSA/api/publisher 生命周期由任务体管理。needs_db=False，ctx.db 不使用。
 
     :param ctx: 任务运行上下文（db 未使用）
     :type ctx: TaskContext
     :return: None
+    :rtype: None
     """
     logger.info("=" * 60)
-    logger.info("开始每日群聊记录采集任务")
+    logger.info("开始企微群聊记录增量采集任务")
     logger.info("=" * 60)
 
     # ── 1. 加载配置 ──
@@ -118,8 +118,9 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
 
     session_factory = AsyncSessionLocal
 
-    # 预声明 api，供 finally 安全引用
+    # 预声明 api / publisher，供 finally 安全引用
     api: Optional[WeworkAPI] = None
+    publisher: Optional[IncrementPublisher] = None
 
     try:
         # SDK Manager — 可能因 macOS .so 不可用而优雅降级
@@ -156,9 +157,11 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
             api=api,
             target_userid=_config.target_userid,
             session_factory=session_factory,
+            room_detail_cache=RoomDetailCache(),
         )
 
         persister = ChatPersister(session_factory)
+        publisher = IncrementPublisher()
 
         # ── 2. 查询 last_seq（短 session，用完即还） ──
         # 注意：企微 SDK 的 GetChatData 只支持向前拉取，不支持往低 seq 回退游标。
@@ -171,9 +174,10 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
 
         logger.info(f"当前 last_seq={last_seq}")
 
-        # ── 3. 逐批拉取 + 解密 + 分组 + 持久化 ──
+        # ── 3. 逐批拉取 + 解密 + 分组 + 持久化 + 发布 ──
         collected_dates: Set[date] = set()
         total_msgs = 0
+        total_events = 0
         async for batch_msgs, batch_seq in fetcher.fetch_day(last_seq=last_seq):
             # 阶段A: 事务外解析本批 image 消息元数据 (DB 预检跨批去重 + 批内去重, 杜绝孤儿 COS 对象)
             image_metas = await _resolve_image_metas(session_factory, sdk, batch_msgs)
@@ -190,24 +194,33 @@ async def daily_chat_sync(ctx: TaskContext) -> None:
             total_msgs += batch_total
             logger.info(f"本批采集完成: {len(date_counts)} 个日期, {batch_total} 条消息")
 
-        if total_msgs > 0:
-            logger.info(f"采集完成: 累计 {len(collected_dates)} 个日期, {total_msgs} 条消息")
+            # 持久化成功后发布增量事件（发布失败不阻断采集，见 IncrementPublisher）
+            total_events += await publisher.publish_batch(batch_msgs, batch_seq)
 
-        # ── 4. 全量外部群成员同步 ──
-        try:
-            await fetcher.sync_all_known_members()
-        except Exception:
-            logger.exception("全量成员同步异常，不影响采集主流程")
+        if total_msgs > 0:
+            logger.info(f"采集完成: 累计 {len(collected_dates)} 个日期, {total_msgs} 条消息, {total_events} 条增量事件")
+
+        # ── 4. 收尾翻尾：历史日期 partial → success ──
+        # 高频化后跨日批次不再必然包含昨日消息（静默日），读取端（03:00 报告）按
+        # success 过滤会漏整天；游标已保证此刻该拉的消息全部落库，翻尾安全。
+        async with session_factory() as s:
+            tracker_repo = CollectionTrackerRepository(s)
+            flipped = await tracker_repo.flip_past_dates_to_success(today)
+            await s.commit()
+        if flipped:
+            logger.info(f"翻尾完成: {flipped} 个历史日期 partial → success")
 
     except Exception:
         logger.exception("采集任务异常终止")
         raise  # 交给 runner 统一记「定时任务失败」日志
     finally:
+        if publisher is not None:
+            await publisher.close()
         if api is not None:
             await api.close()
 
     logger.info("=" * 60)
-    logger.info("每日群聊记录采集任务结束")
+    logger.info("企微群聊记录增量采集任务结束")
     logger.info("=" * 60)
 
 

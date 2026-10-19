@@ -27,6 +27,10 @@ PERSIST_GROUP: str = "gm-persisters"
 WEBHOOK_TASK_STREAM: str = "webhook_task_stream"
 WEBHOOK_GROUP: str = "gm-webhook-workers"
 
+# 聊天增量消息 Stream (采集侧持久化成功后按 date+room 发布, 独立 stream + 消费者组)
+CHAT_INCREMENTAL_STREAM: str = "chat_incremental_stream"
+CHAT_INCREMENTAL_GROUP: str = "gm-chat-incremental-workers"
+
 # Stream 发布侧近似修剪上限 (XADD MAXLEN ~): 单 stream 条目数硬上限,
 # 防故障期指数入队导致 Redis 内存无界增长
 STREAM_MAXLEN: int = 50000

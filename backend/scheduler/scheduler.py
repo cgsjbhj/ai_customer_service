@@ -158,8 +158,11 @@ _TASK_MODULES: Tuple[str, ...] = (
     # 每日群日聊天运营摘要（daily_chat_summary）已停用 2026-08-18：
     # 恢复时把下行加回本清单，并从 _REMOVED_TASK_IDS 移除 "daily_chat_summary"。
     # "scheduler.chat_summary.summary_task",
-    # 每日聊天记录采集（daily_chat_sync）
+    # 企微群聊记录增量采集（incremental_chat_sync, interval 每 CHAT_SYNC_INTERVAL_MINUTES 分钟；
+    # 原每日采集 daily_chat_sync 已高频化停用 2026-10）
     "scheduler.chat_sync.sync_task",
+    # 每日企微群成员全量同步（daily_member_sync, 01:05；从采集任务拆出）
+    "scheduler.chat_sync.member_sync",
     # 文件兜底定时清理
     # "scheduler.file_cleanup.cleanup_task",
 )
@@ -169,6 +172,7 @@ _TASK_MODULES: Tuple[str, ...] = (
 _REMOVED_TASK_IDS: Tuple[str, ...] = (
     "daily_chat_summary",  # 每日群日聊天运营摘要（service/repository/测试代码保留，仅停用调度）
     "cleanup_pending_file_records",  # 文件兜底定时清理（_TASK_MODULES 中已注释停用）
+    "daily_chat_sync",  # 每日聊天记录采集（已高频化为 incremental_chat_sync interval 任务）
 )
 
 

@@ -21,11 +21,14 @@ from consumer.base_consumer import BaseConsumer, ConsumerResult
 from consumer.broker_adapter import BrokerAdapter
 from consumer.queue_names import (
     AGENT_TASK_QUEUE,
+    CHAT_INCREMENTAL_QUEUE,
     CONVERSATION_PERSIST_QUEUE,
     KNOWLEDGE_IMPORT_QUEUE,
     WEBHOOK_AGENT_TASK_QUEUE,
 )
 from utils.constants import (
+    CHAT_INCREMENTAL_GROUP,
+    CHAT_INCREMENTAL_STREAM,
     CONSUMER_GROUP,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
@@ -100,6 +103,12 @@ def build_redis_stream_topologies(
             stream_name=WEBHOOK_TASK_STREAM,
             group_name=WEBHOOK_GROUP,
             consumer_name=f"gm-webhook-worker-{resolved_process_id}",
+            polling_interval=REDIS_STREAM_POLLING_INTERVAL_MS,
+        ),
+        CHAT_INCREMENTAL_QUEUE: RedisStreamTopology(
+            stream_name=CHAT_INCREMENTAL_STREAM,
+            group_name=CHAT_INCREMENTAL_GROUP,
+            consumer_name=f"gm-chat-incremental-worker-{resolved_process_id}",
             polling_interval=REDIS_STREAM_POLLING_INTERVAL_MS,
         ),
     }

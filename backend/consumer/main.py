@@ -14,11 +14,14 @@ from faststream import FastStream
 
 from app.core.config import settings
 from consumer.agent_task_consumer import AgentTaskConsumer
+from consumer.chat_incremental_consumer import ChatIncrementalConsumer
 from consumer.conversation_persistence_consumer import ConversationPersistenceConsumer
 from consumer.knowledge_import_consumer import KnowledgeImportConsumer
 from consumer.redis_streams_adapter import RedisStreamsAdapter
 from consumer.webhook_agent_consumer import WebhookAgentConsumer
 from utils.constants import (
+    CHAT_INCREMENTAL_GROUP,
+    CHAT_INCREMENTAL_STREAM,
     CONSUMER_GROUP,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
@@ -48,6 +51,7 @@ def build_app() -> FastStream:
         ConversationPersistenceConsumer(),
         KnowledgeImportConsumer(),
         WebhookAgentConsumer(),
+        ChatIncrementalConsumer(),
     ):
         adapter.register_consumer(consumer)
     return FastStream(adapter.broker)
@@ -67,6 +71,7 @@ async def _purge_stale_pending() -> None:
         (TASK_STREAM, CONSUMER_GROUP),
         (KNOWLEDGE_IMPORT_STREAM, KNOWLEDGE_IMPORT_GROUP),
         (WEBHOOK_TASK_STREAM, WEBHOOK_GROUP),
+        (CHAT_INCREMENTAL_STREAM, CHAT_INCREMENTAL_GROUP),
     ]
     client = aioredis.from_url(settings.FASTSTREAM_REDIS_URL)
     try:

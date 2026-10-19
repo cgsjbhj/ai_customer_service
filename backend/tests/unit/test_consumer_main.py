@@ -15,6 +15,8 @@ from faststream.redis import RedisBroker
 
 from consumer.main import _STALE_PENDING_MS, _purge_stale_pending, build_app
 from utils.constants import (
+    CHAT_INCREMENTAL_GROUP,
+    CHAT_INCREMENTAL_STREAM,
     CONSUMER_GROUP,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
@@ -53,7 +55,7 @@ def test_build_app_registers_all_business_consumers(spy_subscriber: List[Dict[st
     app = build_app()
 
     assert isinstance(app, FastStream)
-    assert len(spy_subscriber) == 4
+    assert len(spy_subscriber) == 5
 
     subscribed_pairs = {(call["stream"].name, call["stream"].group) for call in spy_subscriber}
     assert subscribed_pairs == {
@@ -61,6 +63,7 @@ def test_build_app_registers_all_business_consumers(spy_subscriber: List[Dict[st
         (PERSIST_STREAM, PERSIST_GROUP),
         (KNOWLEDGE_IMPORT_STREAM, KNOWLEDGE_IMPORT_GROUP),
         (WEBHOOK_TASK_STREAM, WEBHOOK_GROUP),
+        (CHAT_INCREMENTAL_STREAM, CHAT_INCREMENTAL_GROUP),
     }
 
 
@@ -89,10 +92,10 @@ async def test_purge_stale_pending_only_xacks_stale(
 
     await _purge_stale_pending()
 
-    # 三个目标 stream 各查一次 pending
-    assert mock_client.xpending_range.await_count == 3
+    # 四个目标 stream 各查一次 pending
+    assert mock_client.xpending_range.await_count == 4
     # 每个 stream 只 xack stale_id (新消息保留在 PEL)
-    assert mock_client.xack.await_count == 3
+    assert mock_client.xack.await_count == 4
     for call in mock_client.xack.call_args_list:
         assert stale_id in call.args
         assert new_id not in call.args

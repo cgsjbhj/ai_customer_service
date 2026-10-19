@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.chat_record import ChatRecordDay
@@ -249,6 +250,27 @@ class ChatRecordRepository(BaseRepository[ChatRecordDay]):
         stmt = sa_delete(ChatRecordDay).where(ChatRecordDay.id == record_id)
         await self.db.execute(stmt)
 
+    async def list_recent_roomids(self, since: date) -> List[Tuple[str, Optional[str]]]:
+        """
+        查询 since 起出现过的全部群（distinct roomid + 最新非空 room_name）。
+
+        供每日全量成员同步取「已知群」集合：有消息即有行，天然覆盖全部活跃群；
+        回看窗口与 30 天物理清理对齐即可取到全量。
+
+        :param since: 回看起始日期（含当日）
+        :type since: date
+        :return: (roomid, room_name) 列表，room_name 尽力而为可为 None
+        :rtype: List[Tuple[str, Optional[str]]]
+        """
+        stmt = (
+            select(ChatRecordDay.roomid, func.max(ChatRecordDay.room_name))
+            .where(ChatRecordDay.collect_date >= since)
+            .group_by(ChatRecordDay.roomid)
+            .order_by(ChatRecordDay.roomid.asc())
+        )
+        result = await self.db.execute(stmt)
+        return [(row[0], row[1]) for row in result.all()]
+
 
 class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
     """
@@ -314,6 +336,30 @@ class CollectionTrackerRepository(BaseRepository[CollectionTracker]):
             self.db.add(tracker)
 
         await self.db.flush()
+
+    async def flip_past_dates_to_success(self, today: date) -> int:
+        """
+        将历史日期（collect_date 早于 today）的 partial 记录批量翻转为 success（翻尾步骤）。
+
+        高频增量采集下「次日重采翻转 success」不再必然发生（静默日跨日后无该日期新消息到达，
+        tracker 永远停在 partial，读取端按 success 过滤会漏整天）。本方法作为每轮采集收尾调用：
+        游标断点续拉保证此刻该拉的消息已全部落库，不会把残缺日误标 success。
+
+        :param today: 当前日期（东八区）
+        :type today: date
+        :return: 翻转为 success 的记录数
+        :rtype: int
+        """
+        stmt = (
+            sa_update(CollectionTracker)
+            .where(
+                CollectionTracker.collect_date < today,
+                CollectionTracker.status == CollectionTracker.STATUS_PARTIAL,
+            )
+            .values(status=CollectionTracker.STATUS_SUCCESS)
+        )
+        result = await self.db.execute(stmt)
+        return int(result.rowcount or 0)
 
     async def get_by_date(self, collect_date: date) -> Optional[CollectionTracker]:
         """

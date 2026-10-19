@@ -156,6 +156,12 @@ class Settings(BaseSettings):
     WEWORK_TIMEOUT: int = 30
     WEWORK_TARGET_USERID: str = "maiyun"
 
+    # ---- 企微会话存档增量采集 ----
+    # 增量采集轮询间隔（分钟）：interval 触发器周期，注册时 clamp 到下限 1
+    CHAT_SYNC_INTERVAL_MINUTES: int = 5
+    # 群详情 Redis 跨轮缓存 TTL（秒）：get_group_detail 结果（含失败 False 哨兵）跨采集轮复用
+    CHAT_SYNC_ROOM_DETAIL_TTL_SECONDS: int = 86400
+
     # ---- 企微应用消息推送（聊天分析报告）----
     WEWORK_BOT_AGENT_ID: str = ""
     WEWORK_BOT_SECRET: str = ""

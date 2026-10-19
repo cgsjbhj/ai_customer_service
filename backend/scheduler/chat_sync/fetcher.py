@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.repositories.wecom_user import WecomExternalUserRepository, map_user_type
 from scheduler.chat_sync.decryptor import MessageDecryptor
+from scheduler.chat_sync.room_detail_cache import RoomDetailCache
 from scheduler.chat_sync.sdk_wrapper import SDKManager
 from scheduler.chat_sync.wework_api import WeworkAPI
 from utils.logger_setup import logger
@@ -42,6 +43,9 @@ class ChatFetcher:
     注意：fetcher 只负责采集和验证，不负责持久化
     """
 
+    # 类级默认 None：绕过 __init__ 的构造（如单测 object.__new__）下退化为仅进程内缓存
+    _redis_room_detail_cache: "Optional[RoomDetailCache]" = None
+
     def __init__(
         self,
         sdk: SDKManager,
@@ -51,6 +55,7 @@ class ChatFetcher:
         session_factory: "Optional[async_sessionmaker[AsyncSession]]" = None,
         batch_size: int = _BATCH_SIZE,
         batch_interval: float = _BATCH_INTERVAL_SEC,
+        room_detail_cache: Optional[RoomDetailCache] = None,
     ) -> None:
         """
         :param sdk: 已初始化的 SDKManager 实例
@@ -60,6 +65,7 @@ class ChatFetcher:
         :param session_factory: 异步 session 工厂（可选，注入后用于发送者查表补录按需开短 session）
         :param batch_size: 每批拉取消息数 (默认 500)
         :param batch_interval: 两批次间隔秒数 (默认 0.5)
+        :param room_detail_cache: 群详情 Redis 跨轮缓存（可选，None 时退化为仅进程内缓存）
         """
         self._sdk = sdk
         self._decryptor = decryptor
@@ -78,7 +84,9 @@ class ChatFetcher:
         self._room_name_map: Dict[str, str] = {}
         """roomid → room_name 映射（尽力而为，缺失时消息 room_name 为空）"""
         self._room_detail_cache: Dict[str, Union[Dict[str, Any], bool]] = {}
-        """roomid → get_group_detail 结果缓存（dict 或 False），同批次内复用"""
+        """roomid → get_group_detail 结果缓存（dict 或 False），本任务实例内复用（一级缓存）"""
+        self._redis_room_detail_cache: Optional[RoomDetailCache] = room_detail_cache
+        """群详情 Redis 跨轮缓存（可选二级缓存），None 时仅用进程内缓存"""
 
     # ── 公开入口 ───────────────────────────────────────
 
@@ -188,6 +196,39 @@ class ChatFetcher:
 
     # ── 群验证 ─────────────────────────────────────────
 
+    async def _get_room_detail(self, roomid: str) -> Union[Dict[str, Any], bool]:
+        """
+        取群详情：进程内缓存 → Redis 跨轮缓存 → 企微 API，逐级回填。
+
+        dict 与 False（获取失败/异常降级）统一写入两级缓存，同批次内与跨轮次均不重复
+        调用失败接口；API 限频 sleep 仅发生在实际发起调用后。
+
+        :param roomid: 企微群聊 ID
+        :type roomid: str
+        :return: 群详情 dict 或 False（不可获取）
+        :rtype: Union[Dict[str, Any], bool]
+        """
+        if roomid in self._room_detail_cache:
+            return self._room_detail_cache[roomid]
+
+        detail: Optional[Union[Dict[str, Any], bool]] = None
+        if self._redis_room_detail_cache is not None:
+            detail = await self._redis_room_detail_cache.get(roomid)
+
+        if detail is None:
+            try:
+                detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
+            except Exception:
+                detail = False
+                logger.warning(f"获取群 {roomid} 群详情异常，本批按未知处理")
+            if self._redis_room_detail_cache is not None:
+                await self._redis_room_detail_cache.set(roomid, detail)
+            # API 限频：每个请求间隔至少 50ms (300ms 绰绰有余)
+            await asyncio.sleep(0.3)
+
+        self._room_detail_cache[roomid] = detail
+        return detail
+
     async def _ensure_known_rooms(self, msgs: List[Dict[str, Any]]) -> None:
         """
         收集本批出现的所有群，并对未缓存的群调群详情 API 解析元数据
@@ -216,26 +257,16 @@ class ChatFetcher:
         logger.info(f"发现 {len(new_roomids)} 个新 roomid，正在获取群元数据")
 
         for roomid in new_roomids:
-            try:
-                group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
-                if group_detail is False:
-                    logger.info(f"群 {roomid} 群详情获取失败（非客户群/已解散/跨企业），本批按未知处理")
+            group_detail = await self._get_room_detail(roomid)
+            if group_detail is False:
+                logger.info(f"群 {roomid} 群详情获取失败（非客户群/已解散/跨企业），本批按未知处理")
+            else:
+                room_name = group_detail.get("name", "") or ""
+                if room_name:
+                    self._room_name_map[roomid] = room_name
+                    logger.info(f"群 {roomid} ({room_name}) 群详情获取成功")
                 else:
-                    room_name = group_detail.get("name", "") or ""
-                    if room_name:
-                        self._room_name_map[roomid] = room_name
-                        logger.info(f"群 {roomid} ({room_name}) 群详情获取成功")
-                    else:
-                        logger.info(f"群 {roomid} 群详情获取成功")
-            except Exception:
-                group_detail = False
-                logger.warning(f"获取群 {roomid} 群详情异常，本批按未知处理")
-
-            # dict 或 False 统一缓存，避免同批对失败群重复调 API（见 design D5）
-            self._room_detail_cache[roomid] = group_detail
-
-            # API 限频：每个请求间隔至少 50ms (300ms 绰绰有余)
-            await asyncio.sleep(0.3)
+                    logger.info(f"群 {roomid} 群详情获取成功")
 
         logger.info(f"群元数据解析完成: 本批新增 {len(new_roomids)} 个, 已知累计 {len(self._known_roomids)} 个")
 
@@ -304,13 +335,8 @@ class ChatFetcher:
                 group_name = self._room_name_map.get(roomid, "")
 
                 try:
-                    # 优先从缓存获取群详情
-                    if roomid in self._room_detail_cache:
-                        group_detail = self._room_detail_cache[roomid]
-                    else:
-                        group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
-                        self._room_detail_cache[roomid] = group_detail
-                        await asyncio.sleep(0.3)
+                    # 进程内缓存 → Redis 跨轮缓存 → API，统一经 _get_room_detail
+                    group_detail = await self._get_room_detail(roomid)
 
                     # 群详情为 False（非客户群/已解散/跨企业/上次调用异常）：
                     # 显式跳过，不再重复调 get_group_detail，未命中发送者直接兜底 (uid, 4)
@@ -359,86 +385,6 @@ class ChatFetcher:
 
         logger.info(f"发送者解析完成: 共 {len(result_map)} 个")
         return result_map
-
-    # ── 全量成员同步 ────────────────────────────────────
-
-    async def sync_all_known_members(self) -> None:
-        """
-        全量同步已知群的所有成员到 wecom_external_users 表
-
-        遍历所有出现过的群（_known_roomids），对每个 roomid 从缓存或
-        调用 get_group_detail 获取群详情的 member_list，调用
-        bulk_upsert_from_group(update_existing=True) 写入。
-        群详情为 False（非客户群/已解散/跨企业）的群直接跳过，
-        不写入 wecom_external_users。
-        已存在记录同步更新 name/user_type/group_name（group_id 不更新）。
-
-        限频 300ms，单群同步失败不中断整体流程。
-
-        :return: None
-        :rtype: None
-        """
-        if self._session_factory is None:
-            logger.warning("未注入数据库 session，跳过全量成员同步")
-            return
-
-        if not self._api.is_configured:
-            logger.info("企微 API 未配置，跳过全量成员同步")
-            return
-
-        if not self._known_roomids:
-            logger.info("无已知群，跳过全量成员同步")
-            return
-
-        logger.info(f"开始全量成员同步: {len(self._known_roomids)} 个群")
-
-        # 按需开短 session：全量成员 upsert 统一为一个短事务提交，
-        # 避免持有 idle 连接被对端回收（顺带修复此前仅 flush 无 commit 的写丢失）。
-        synced_count = 0
-        async with self._session_factory() as s:
-            repo = WecomExternalUserRepository(s)
-
-            for roomid in sorted(self._known_roomids):
-                try:
-                    # 优先从缓存获取群详情
-                    if roomid in self._room_detail_cache:
-                        group_detail = self._room_detail_cache[roomid]
-                    else:
-                        group_detail = await self._api.get_group_detail(chat_id=roomid, need_name=1)
-                        self._room_detail_cache[roomid] = group_detail
-
-                    # 缓存为 False 或本次调用返回 False（非客户群/已解散/跨企业）：
-                    # 跳过该群，不写入 wecom_external_users
-                    if group_detail is False:
-                        continue
-
-                    members = group_detail.get("member_list", [])
-                    if not members:
-                        logger.debug(f"群 {roomid} member_list 为空，跳过")
-                        continue
-
-                    group_name = group_detail.get("name", "") or self._room_name_map.get(roomid, "")
-                    if group_name and roomid not in self._room_name_map:
-                        self._room_name_map[roomid] = group_name
-
-                    await repo.bulk_upsert_from_group(
-                        roomid=roomid,
-                        group_name=group_name,
-                        members=members,
-                        target_userid=self._target_userid,
-                        update_existing=True,
-                    )
-                    synced_count += 1
-
-                except Exception:
-                    logger.warning(f"同步群 {roomid} 成员失败，跳过")
-
-                # API 限频
-                await asyncio.sleep(0.3)
-
-            await s.commit()
-
-        logger.info(f"全量成员同步完成: 成功 {synced_count}/{len(self._known_roomids)} 个群")
 
     # ── 分组过滤 ───────────────────────────────────────
 

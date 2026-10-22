@@ -4,7 +4,8 @@
 # @File: test_fetcher_sender_resolve.py
 # @Author: 金松
 # @Date: 2026/7/15
-# @Desc: ChatFetcher._resolve_senders / sync_all_known_members 单元测试 — 批量查表 + 未命中整群补录 + 兜底
+# @Desc: ChatFetcher._resolve_senders 单元测试 — 批量查表 + 未命中整群补录 + 兜底
+#        （全量成员同步已拆出至 member_sync.py，相关测试见 test_member_sync.py）
 #        覆盖 session_factory 注入（按需开短 session，不复用常驻连接）
 
 from typing import Any, Dict, Optional
@@ -248,23 +249,6 @@ class TestResolveSenders:
 
         assert result["new_user"] == ("new_user", 4)
         mock_api.get_group_detail.assert_not_called()  # 缓存命中，不重复调失败 API
-        patched_repo["bulk_upsert_from_group"].assert_not_called()
-
-    async def test_sync_all_known_members_skips_false_cached_room(
-        self, patched_repo: Dict[str, AsyncMock], mock_api: AsyncMock
-    ) -> None:
-        """sync_all_known_members 对群详情缓存为 False 的群直接跳过，不调 API、不写 wecom_external_users"""
-        mock_api.is_configured = True
-        factory = _mock_session_factory()
-        fetcher = _make_fetcher(
-            session_factory=factory,
-            api=mock_api,
-            room_detail_cache={_KNOWN_ROOMID: False},
-        )
-
-        await fetcher.sync_all_known_members()
-
-        mock_api.get_group_detail.assert_not_called()
         patched_repo["bulk_upsert_from_group"].assert_not_called()
 
     async def test_robot_priority_in_bulk_upsert(self, patched_repo: Dict[str, AsyncMock], mock_api: AsyncMock) -> None:

@@ -28,6 +28,7 @@ from consumer.base_consumer import BaseConsumer, ConsumerResult
 from consumer.broker_adapter import BrokerAdapter
 from consumer.queue_names import (
     AGENT_TASK_QUEUE,
+    CHAT_INCREMENTAL_QUEUE,
     CONVERSATION_PERSIST_QUEUE,
     KNOWLEDGE_IMPORT_QUEUE,
     WEBHOOK_AGENT_TASK_QUEUE,
@@ -40,6 +41,8 @@ from consumer.redis_streams_adapter import (
     decode_raw_message,
 )
 from utils.constants import (
+    CHAT_INCREMENTAL_GROUP,
+    CHAT_INCREMENTAL_STREAM,
     CONSUMER_GROUP,
     KNOWLEDGE_IMPORT_GROUP,
     KNOWLEDGE_IMPORT_STREAM,
@@ -192,7 +195,7 @@ def test_broker_adapter_contract_has_no_redis_types() -> None:
 
 def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -> None:
     """
-    验证四个逻辑队列映射到现有 Stream、消费者组和进程唯一名称
+    验证五个逻辑队列映射到现有 Stream、消费者组和进程唯一名称
     :return: None
     :rtype: None
     """
@@ -203,6 +206,7 @@ def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -
         CONVERSATION_PERSIST_QUEUE,
         KNOWLEDGE_IMPORT_QUEUE,
         WEBHOOK_AGENT_TASK_QUEUE,
+        CHAT_INCREMENTAL_QUEUE,
     }
     assert (
         topologies[AGENT_TASK_QUEUE].stream_name,
@@ -224,6 +228,11 @@ def test_redis_topologies_preserve_existing_streams_groups_and_process_names() -
         topologies[WEBHOOK_AGENT_TASK_QUEUE].group_name,
         topologies[WEBHOOK_AGENT_TASK_QUEUE].consumer_name,
     ) == (WEBHOOK_TASK_STREAM, WEBHOOK_GROUP, "gm-webhook-worker-321")
+    assert (
+        topologies[CHAT_INCREMENTAL_QUEUE].stream_name,
+        topologies[CHAT_INCREMENTAL_QUEUE].group_name,
+        topologies[CHAT_INCREMENTAL_QUEUE].consumer_name,
+    ) == (CHAT_INCREMENTAL_STREAM, CHAT_INCREMENTAL_GROUP, "gm-chat-incremental-worker-321")
 
     for topology in topologies.values():
         assert topology.polling_interval == REDIS_STREAM_POLLING_INTERVAL_MS

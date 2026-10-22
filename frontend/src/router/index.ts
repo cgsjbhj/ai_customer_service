@@ -40,13 +40,6 @@ const router = createRouter({
           meta: { title: '群聊记录' },
           component: () => import('@/views/chat-records/ChatRecordView.vue'),
         },
-        // 群聊摘要
-        {
-          path: 'chat-summaries',
-          name: 'chat-summaries',
-          meta: { title: '群聊摘要' },
-          component: () => import('@/views/chat-summaries/GroupDailyChatSummaryView.vue'),
-        },
         // 聊天分析报告（跨群全局日报）
         {
           path: 'chat-analysis',
@@ -79,11 +72,10 @@ const router = createRouter({
           meta: { title: '群绑定管理' },
           component: () => import('@/views/rooms/RoomView.vue'),
         },
+        // 组绑定管理已由统一群绑定取代（直访重定向到群绑定管理）
         {
           path: 'binding-groups',
-          name: 'binding-groups',
-          meta: { title: '组绑定管理' },
-          component: () => import('@/views/binding-groups/BindingGroupsView.vue'),
+          redirect: { name: 'rooms' },
         },
         {
           path: 'roles',

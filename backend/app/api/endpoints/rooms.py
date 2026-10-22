@@ -12,6 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.schemas.common import ApiResponse, success
 from app.schemas.room import (
+    RoomBindingsGetRequest,
+    RoomBindingsResponse,
+    RoomBindingsSaveRequest,
     RoomBindOwnerRequest,
     RoomExportResponse,
     RoomImportRequest,
@@ -43,6 +46,33 @@ async def list_rooms(req: RoomListRequest, db: AsyncSession = Depends(get_db)) -
 async def bind_owner(req: RoomBindOwnerRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[RoomPublic]:
     """绑定/更新/清除群负责人（owner_staff_id=None 清除）。"""
     room = await room_service.bind_owner(db, req)
+    return success(RoomPublic.model_validate(room))
+
+
+@router.post("/rooms/bindings/save")
+async def save_room_bindings(
+    req: RoomBindingsSaveRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[RoomPublic]:
+    """保存群绑定（按群全量替换绑定集合，员工/部门混合；两列表均空=清空绑定）。"""
+    room = await room_service.save_room_bindings(db, req.roomid, req.staff_ids, req.department_ids)
+    return success(RoomPublic.model_validate(room))
+
+
+@router.post("/rooms/bindings/get")
+async def get_room_bindings(
+    req: RoomBindingsGetRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[RoomBindingsResponse]:
+    """查询群绑定明细（含部门绑定的在职成员预览）。"""
+    data = await room_service.get_room_bindings(db, req.roomid)
+    return success(data=RoomBindingsResponse(**data))
+
+
+@router.post("/rooms/bindings/clear")
+async def clear_room_bindings(
+    req: RoomBindingsGetRequest, db: AsyncSession = Depends(get_db)
+) -> ApiResponse[RoomPublic]:
+    """清空群绑定（等价 bindings/save 传空集合）。"""
+    room = await room_service.save_room_bindings(db, req.roomid, [], [])
     return success(RoomPublic.model_validate(room))
 
 

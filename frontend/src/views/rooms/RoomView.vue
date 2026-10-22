@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue'
-import type { VNodeChild } from 'vue'
 import {
   NButton,
   NCard,
@@ -12,14 +11,18 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns, SelectOption } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
-import { bindRoomOwner, exportRooms, importRoomBindings, listRooms, syncRooms } from '@/api/modules/room'
+import { exportRooms, importRoomBindings, listRooms, syncRooms } from '@/api/modules/room'
 import type { RoomPublic } from '@/api/modules/room'
 import { listStaff } from '@/api/modules/staff'
 import type { StaffPublic } from '@/api/modules/staff'
+import { listDepartments } from '@/api/modules/department'
+import type { DepartmentPublic } from '@/api/modules/department'
+import RoomBindingsDrawer from '@/components/common/RoomBindingsDrawer.vue'
 
 // ── 状态 ──────────────────────────────────────────────
 const items = ref<RoomPublic[]>([])
 const staffList = ref<StaffPublic[]>([])
+const departmentList = ref<DepartmentPublic[]>([])
 const loading = ref(false)
 const syncing = ref(false)
 const keyword = ref('')
@@ -30,58 +33,63 @@ const hasOwnerOptions: SelectOption[] = [
   { label: '未绑定', value: 'unbound' },
 ]
 
-const staffOptions = computed<SelectOption[]>(
-  () => staffList.value.map((s) => ({ label: `${s.name} (${s.wx_user_id})`, value: s.id })) as SelectOption[]
+const departmentOptions = computed<SelectOption[]>(
+  () => departmentList.value.map((d) => ({ label: d.name, value: d.id })) as SelectOption[]
 )
-const staffIdMap = computed<Record<number, StaffPublic>>(() => {
-  const m: Record<number, StaffPublic> = {}
-  staffList.value.forEach((s) => { m[s.id] = s })
-  return m
-})
+
+// ── 绑定编辑抽屉（员工/部门混合多选，全量替换保存）───────
+const drawerShow = ref(false)
+const drawerRoom = ref<RoomPublic | null>(null)
+
+function openBindingsDrawer(row: RoomPublic): void {
+  drawerRoom.value = row
+  drawerShow.value = true
+}
+
+function onDrawerSaved(): void {
+  void load(false)
+}
 
 // ── 分页 ──────────────────────────────────────────────
 const pagination = reactive({
   page: 1, pageSize: 20, itemCount: 0, showSizePicker: true, pageSizes: [10, 20, 50],
 })
 
-// ── 表格内联绑定负责人 ────────────────────────────────
-async function onOwnerChange(row: RoomPublic, staffId: number | null): Promise<void> {
-  try {
-    const updated = await bindRoomOwner({ roomid: row.roomid, owner_staff_id: staffId })
-    Object.assign(row, updated)
-    const name = staffId != null ? (staffIdMap.value[staffId]?.name ?? '已绑定') : '已清除'
-    message.success(`${row.room_name || row.roomid}：${name}`)
-  } catch {
-    /* 错误已由拦截器弹窗 */
-  }
-}
-
-function renderOwnerSelect(row: RoomPublic): VNodeChild {
-  return h(NSelect, {
-    value: row.owner_staff_id,
-    options: staffOptions.value,
-    placeholder: '选择负责人',
-    filterable: true,
-    clearable: true,
-    size: 'small',
-    style: 'width: 220px',
-    onUpdateValue: (v: number | null) => { void onOwnerChange(row, v) },
-  })
-}
-
+// ── 表格列（绑定关系经抽屉管理）────────────────────────
 const columns = computed<DataTableColumns<RoomPublic>>(() => [
   { title: 'ID', key: 'id', width: 70 },
   { title: '群名', key: 'room_name', width: 180, ellipsis: { tooltip: true }, render: (r) => r.room_name ?? '-' },
   { title: '群 ID', key: 'roomid', width: 200, ellipsis: { tooltip: true } },
   {
-    title: '负责人', key: 'owner_staff_id', width: 240,
-    render: (r) => renderOwnerSelect(r),
+    title: '绑定关系',
+    key: 'bindings',
+    width: 260,
+    render: (r) =>
+      h('div', { class: 'binding-cell' }, [
+        r.owner_name
+          ? h(NTag, { type: 'info', size: 'small', round: true }, { default: () => r.owner_name })
+          : h('span', { class: 'binding-cell-placeholder' }, '点击右侧管理绑定'),
+      ]),
   },
   {
-    title: '状态', key: 'owner_status', width: 100,
-    render: (r) => r.owner_staff_id
-      ? h(NTag, { type: 'success', size: 'small', round: true }, { default: () => '已绑定' })
-      : h(NTag, { type: 'default', size: 'small', round: true }, { default: () => '未绑定' }),
+    title: '状态',
+    key: 'owner_status',
+    width: 100,
+    render: (r) =>
+      r.owner_staff_id
+        ? h(NTag, { type: 'success', size: 'small', round: true }, { default: () => '已绑定' })
+        : h(NTag, { type: 'default', size: 'small', round: true }, { default: () => '未绑定' }),
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 110,
+    render: (r) =>
+      h(
+        NButton,
+        { text: true, type: 'primary', size: 'small', onClick: () => openBindingsDrawer(r) },
+        { default: () => '管理绑定' },
+      ),
   },
 ])
 
@@ -89,6 +97,11 @@ const columns = computed<DataTableColumns<RoomPublic>>(() => [
 async function loadStaff(): Promise<void> {
   const res = await listStaff({ page: 1, page_size: 100, is_active: true })
   staffList.value = res.items
+}
+
+async function loadDepartments(): Promise<void> {
+  const res = await listDepartments({ page: 1, page_size: 200 })
+  departmentList.value = res.items
 }
 
 async function load(reset = false): Promise<void> {
@@ -190,6 +203,7 @@ async function onImportFile(event: Event): Promise<void> {
 
 onMounted(() => {
   void loadStaff()
+  void loadDepartments()
   void load(true)
 })
 </script>
@@ -215,11 +229,8 @@ onMounted(() => {
         </n-space>
       </n-space>
       <div class="hint">
-        说明：此处为「单人单群」绑定——每行选择唯一负责人，自动保存，该群的客户提问只考核负责人的回复时效。<br />
-        批量绑定：先「导出 Excel」，可修改 B 列「群名」与 E 列「负责人企微ID」（E 列留空=清除该群绑定）后「导入批量绑定」。A 列群ID 勿改。<br />
-        若是「多人多群」共享值班（几个人共同负责几个群），请到
-        <n-button text type="primary" size="small" @click="$router.push('/binding-groups')">组绑定管理</n-button>
-        创建绑定组。
+        说明：每群可绑定一个或多个负责人，也可直接绑定部门（部门全员生效）；该群的客户提问考核全部绑定负责人的回复时效。<br />
+        批量绑定：先「导出 Excel」，可修改 B 列「群名」与 E 列「负责人企微ID」（E 列留空=清除该群绑定）后「导入批量绑定」。A 列群ID 勿改。
       </div>
       <input ref="fileInput" type="file" accept=".xlsx" style="display: none" @change="onImportFile" />
     </n-card>
@@ -239,6 +250,15 @@ onMounted(() => {
         @update:page-size="onPageSizeChange"
       />
     </n-card>
+
+    <room-bindings-drawer
+      v-model:show="drawerShow"
+      :roomid="drawerRoom?.roomid ?? null"
+      :room-name="drawerRoom?.room_name ?? null"
+      :staff-list="staffList"
+      :department-options="departmentOptions"
+      @saved="onDrawerSaved"
+    />
   </div>
 </template>
 
@@ -247,4 +267,6 @@ onMounted(() => {
 .search-card { margin-bottom: 16px; }
 .table-card { padding: 0; }
 .hint { margin-top: 10px; font-size: 12px; color: #9ca3af; }
+.binding-cell { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.binding-cell-placeholder { font-size: 12px; color: #9ca3af; }
 </style>

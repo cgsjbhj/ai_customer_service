@@ -8,7 +8,7 @@
 #
 # 设计偏离说明 (相对 design.md Decision 5 的 sync_chat_image 单函数):
 #   原单函数 sync_chat_image 把"下载+COS上传(网络 IO)"与"find_by_md5 去重 + ref_count 增减(DB 事务)"
-#   耦合在一个函数里。但采集是批处理 (daily_chat_sync 每次处理一批 image 消息), 若在 DB 事务持锁期
+#   耦合在一个函数里。但采集是批处理 (incremental_chat_sync 每次处理一批 image 消息), 若在 DB 事务持锁期
 #   内逐条执行网络 IO, 会拉长事务、占满连接池。因此拆为两阶段两函数:
 #     1) download_and_upload  (事务外, 不接收 db): 下载 + 上传 COS, 返回 ChatImageMeta
 #     2) register_file_record (事务内, 接收调用方 session, 不在此 commit): 去重登记/复用, 由调用方

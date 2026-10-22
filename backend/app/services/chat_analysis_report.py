@@ -1345,12 +1345,20 @@ class ChatAnalysisReportService:
                 attribution_events, bound_message_count_by_wx, message_count_by_wx
             )
             group_reply_stats = await self._aggregate_group_reply_stats(groups_raw, message_count_by_wx)
+            # 绑定覆盖率治理：报告期有消息但无任何有效绑定的群（绑定口径外缺口，推动补绑；不阻断生成）
+            unbound_rooms = [
+                {"roomid": roomid, "room_name": room_name or "", "message_count": len(messages)}
+                for roomid, room_name, messages in groups_raw
+                if roomid not in bindings_map
+            ]
+            unbound_rooms.sort(key=lambda item: item["message_count"], reverse=True)
 
             # 5. 写回各 JSON 字段
             report.overview_json = overview
             report.staff_snapshot_json = staff_snapshot
             report.group_reply_stats_json = group_reply_stats
             report.customer_volume_json = {"items": customer_volume}
+            report.unbound_rooms_json = {"items": unbound_rooms}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
             report.requirement_analysis_json = self._build_requirement_payload(requirement_result)

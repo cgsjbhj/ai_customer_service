@@ -79,6 +79,11 @@ class ChatAnalysisReport(Base):
     customer_volume_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="客户咨询量 TOP N"
     )
+    unbound_rooms_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="绑定覆盖率治理：未绑定活跃群清单（报告期有消息但无绑定的群）",
+    )
     demand_analysis_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="诉求内容分析（2026-09 恢复，与需求清单并存；原始结构，分组查询时计算）"
     )

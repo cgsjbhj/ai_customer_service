@@ -13,7 +13,6 @@ from app.api.endpoints import (
     chat_analysis_report,
     chat_record,
     departments,
-    group_daily_chat_summary,
     knowledge,
     registration_codes,
     roles,
@@ -31,7 +30,6 @@ router.include_router(binding_groups.router)
 router.include_router(chat_analysis_report.router)
 router.include_router(chat_record.router)
 router.include_router(departments.router)
-router.include_router(group_daily_chat_summary.router)
 router.include_router(knowledge.router)
 router.include_router(registration_codes.router)
 router.include_router(roles.router)

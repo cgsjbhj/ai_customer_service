@@ -86,7 +86,6 @@ const menuOptions: MenuOption[] = [
       { label: '部门管理', key: 'departments', icon: renderIcon(ApartmentOutlined) },
       { label: '员工管理', key: 'staff', icon: renderIcon(UserOutlined) },
       { label: '群绑定管理', key: 'rooms', icon: renderIcon(WechatOutlined) },
-      { label: '组绑定管理', key: 'binding-groups', icon: renderIcon(TeamOutlined) },
       { label: '角色权限', key: 'roles', icon: renderIcon(SafetyCertificateOutlined) },
       { label: '授权码管理', key: 'registration-codes', icon: renderIcon(KeyOutlined) },
     ],
@@ -97,7 +96,6 @@ const menuOptions: MenuOption[] = [
     icon: renderIcon(MessageOutlined),
     children: [
       { label: '群聊记录', key: 'chat-records', icon: renderIcon(WechatOutlined) },
-      { label: '群聊摘要', key: 'chat-summaries', icon: renderIcon(UnorderedListOutlined) },
       { label: '聊天分析报告', key: 'chat-analysis', icon: renderIcon(BarChartOutlined) },
       { label: '对话浏览器', key: 'conversations', icon: renderIcon(SearchOutlined) },
       { label: '待提炼问答', key: 'pending-qa', icon: renderIcon(EditOutlined) },

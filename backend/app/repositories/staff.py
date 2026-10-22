@@ -88,3 +88,23 @@ class StaffRepository(BaseRepository[Staff]):
             )
         )
         return {staff.wx_user_id: staff for staff in result.scalars().all()}
+
+    async def list_active_by_department_ids(self, department_ids: List[int]) -> List[Staff]:
+        """
+        按部门 ID 列表查询在职且未删除员工（部门绑定展开/成员预览用）。
+
+        :param department_ids: 部门 ID 列表
+        :type department_ids: List[int]
+        :return: 在职员工列表（含 department_id 字段供分组）
+        :rtype: List[Staff]
+        """
+        if not department_ids:
+            return []
+        result = await self.db.execute(
+            select(Staff).where(
+                Staff.department_id.in_(department_ids),
+                Staff.is_deleted == 0,
+                Staff.is_active.is_(True),
+            )
+        )
+        return list(result.scalars().all())

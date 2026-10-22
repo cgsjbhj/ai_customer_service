@@ -296,18 +296,17 @@ async def test_backfill_source_names_uses_repo_lookups(
 
 
 @pytest.mark.asyncio
-async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
+async def test_map_roomid_to_bound_responders_delegates_to_room_bindings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """配对口径由绑定组仓储数据驱动；room_name 不再影响口径，特殊分组配置不再生效。"""
+    """默认（unified）口径由统一绑定仓储数据驱动，无时段维度。"""
     from app.repositories.binding_group import ResponderResolution
     from app.services import room_service as rs
 
     captured: dict = {}
 
-    async def fake_resolve(self: object, roomids: list, time_slot: str) -> dict:
+    async def fake_resolve(self: object, roomids: list) -> dict:
         captured["roomids"] = list(roomids)
-        captured["time_slot"] = time_slot
         return {
             "r_exclusive": ResponderResolution(
                 responder_wx_user_ids={"wx_a"},
@@ -321,7 +320,8 @@ async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
             ),
         }
 
-    monkeypatch.setattr(rs.BindingGroupRepository, "resolve_responders", fake_resolve)
+    monkeypatch.setattr(rs.RoomBindingRepository, "resolve_responders", fake_resolve)
+    monkeypatch.setattr(rs.settings, "BINDING_SOURCE", "unified")
 
     pairs = [
         ("r_exclusive", "普通群"),
@@ -330,14 +330,36 @@ async def test_map_roomid_to_bound_responders_delegates_to_binding_groups(
     ]
     result = await rs.map_roomid_to_bound_responders(AsyncMock(), pairs, "day")
 
-    # 透传 roomids（保序）与 time_slot；room_name 不再参与口径
+    # 透传 roomids（保序）；unified 源不区分 time_slot
     assert captured["roomids"] == ["r_exclusive", "r_shared", "r_unbound"]
-    assert captured["time_slot"] == "day"
     assert result["r_exclusive"].responder_wx_user_ids == {"wx_a"}
     assert result["r_exclusive"].mode == "exclusive"
     assert result["r_shared"].mode == "shared"
-    # 未命中的群不在结果中
     assert "r_unbound" not in result
+
+
+async def test_map_roomid_to_bound_responders_legacy_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BINDING_SOURCE=legacy 回退绑定组三表口径（回滚对账用），带时段过滤。"""
+    from app.repositories.binding_group import ResponderResolution
+    from app.services import room_service as rs
+
+    captured: dict = {}
+
+    async def fake_resolve(self: object, roomids: list, time_slot: str) -> dict:
+        captured["roomids"] = list(roomids)
+        captured["time_slot"] = time_slot
+        return {"r_exclusive": ResponderResolution({"wx_a"}, "exclusive", {1})}
+
+    monkeypatch.setattr(rs.BindingGroupRepository, "resolve_responders", fake_resolve)
+    monkeypatch.setattr(rs.settings, "BINDING_SOURCE", "legacy")
+
+    result = await rs.map_roomid_to_bound_responders(AsyncMock(), [("r_exclusive", "群")], "evening")
+
+    assert captured["roomids"] == ["r_exclusive"]
+    assert captured["time_slot"] == "evening"
+    assert result["r_exclusive"].responder_wx_user_ids == {"wx_a"}
 
 
 # ─ 超时会话 Excel 导出 ────────────────────────────────────────────
@@ -650,6 +672,78 @@ async def test_process_slot_passes_reply_msgids_to_message_counts(
     expected_ids = {"m-r1", "m-r2"}
     assert staff_counter.call_args.kwargs.get("extra_reply_msgids") == expected_ids
     assert bound_counter.call_args.kwargs.get("extra_reply_msgids") == expected_ids
+
+
+@pytest.mark.asyncio
+async def test_process_slot_writes_unbound_rooms_governance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    报告落库「未绑定活跃群清单」（绑定覆盖率治理）：
+    有消息但 bindings_map 未命中的群进入清单（按消息数降序），已绑定群不进；全绑定时清单为空。
+    """
+    from app.models.chat_analysis_report import ChatAnalysisReport as _ReportModel
+
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.get_llm",
+        lambda: SimpleNamespace(model_name="test-model"),
+    )
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.map_roomid_to_bound_responders",
+        AsyncMock(
+            return_value={
+                "room-bound": ResponderResolution(
+                    responder_wx_user_ids={"wx_a"},
+                    mode="exclusive",
+                    responder_staff_ids={1},
+                )
+            }
+        ),
+    )
+    db = AsyncMock()
+    db.add = MagicMock()
+    service = ChatAnalysisReportService(db)
+
+    def _record(roomid: str, room_name: str, count: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            roomid=roomid,
+            room_name=room_name,
+            messages_json=[
+                {
+                    "msgid": f"{roomid}-{i}",
+                    "sender_type": 3,
+                    "from_user": "wx_c",
+                    "msgtime": 100 + i,
+                    "content": f"问题{i}",  # 内容各异，避免触发连续重复爆发去重
+                }
+                for i in range(count)
+            ],
+        )
+
+    service._load_group_records = AsyncMock(
+        return_value=[
+            _record("room-bound", "已绑定群", 1),
+            _record("room-unbound", "未绑定群A", 2),
+            _record("room-unbound-2", "未绑定群B", 5),
+        ]
+    )
+    service.repository.get_by_date_and_slot = AsyncMock(return_value=None)
+    service.repository.replace_events = AsyncMock()
+    service.repository.aggregate_overview = AsyncMock(return_value={})
+    service.repository.list_slot_events = AsyncMock(return_value=[])
+    service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
+    service._build_events = AsyncMock(return_value=([], {"excluded_msgids": [], "excluded_count": 0}))
+    service._map_department_names = AsyncMock(return_value={})
+
+    result = await service.process_slot(date(2026, 8, 30), "day", skip_llm=True)
+
+    assert result == "succeeded"
+    added_reports = [c.args[0] for c in db.add.call_args_list if isinstance(c.args[0], _ReportModel)]
+    assert added_reports, "应创建并 add 报告行"
+    items = added_reports[0].unbound_rooms_json["items"]
+    assert [i["roomid"] for i in items] == ["room-unbound-2", "room-unbound"]  # 消息数降序
+    assert items[0]["message_count"] == 5
+    assert all(i["roomid"] != "room-bound" for i in items)
 
 
 def test_slot_window_ms_evening_to_midnight() -> None:
@@ -2270,8 +2364,6 @@ class TestRequirementPayload:
         item = self._item("A", "P1", "AI组")
         item.evidence_message_ids = ["m1", "m2", "m3", "m4"]
         # 仓储映射打桩：roomid/客户名回填
-        from app.repositories.room import RoomRepository
-        from app.repositories.wecom_user import WecomExternalUserRepository
 
         monkeypatch_room = {"roomid_map": {"room-1": "群一"}}
         monkeypatch_customer = {"c1": SimpleNamespace(name="客户一"), "c2": SimpleNamespace(name="客户二")}

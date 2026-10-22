@@ -20,6 +20,7 @@ from app.models.knowledge import Knowledge
 from app.models.registration_code import RegistrationCode, RegistrationCodeStatus
 from app.models.role import Role
 from app.models.room import Room
+from app.models.room_binding import RoomBinding
 from app.models.staff import Staff
 from app.models.user import User
 from app.models.wecom_user import WecomExternalUser
@@ -41,6 +42,7 @@ __all__ = [
     "RegistrationCode",
     "RegistrationCodeStatus",
     "Room",
+    "RoomBinding",
     "Role",
     "Staff",
     "User",

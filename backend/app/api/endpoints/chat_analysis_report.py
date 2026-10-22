@@ -207,6 +207,18 @@ async def get_behavior(req: ReportDateRequest, db: AsyncSession = Depends(get_db
     return success(data=report.behavior_analysis_json or {})
 
 
+@router.post("/chat-analysis/unbound-rooms")
+async def get_unbound_rooms(req: ReportDateRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[Dict[str, Any]]:
+    """绑定覆盖率治理：报告期有消息但无任何有效绑定的群清单（推动补绑）。"""
+    target = date.fromisoformat(req.report_date)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
+        target,
+        req.time_slot,
+    )
+    return success(data=report.unbound_rooms_json or {"items": []})
+
+
 @router.post("/chat-analysis/staff-timeliness")
 async def get_staff_timeliness(
     req: StaffTimelinessRequest, db: AsyncSession = Depends(get_db)

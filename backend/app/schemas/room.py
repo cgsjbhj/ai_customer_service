@@ -31,6 +31,44 @@ class RoomBindOwnerRequest(CSTBaseModel):
     owner_staff_id: Optional[int] = Field(default=None, description="负责人员工 ID（None=清除绑定）")
 
 
+class RoomBindingsSaveRequest(CSTBaseModel):
+    """保存群绑定请求（按群全量替换绑定集合，员工/部门混合；两列表均空=清空绑定）。"""
+
+    roomid: str = Field(..., description="企微群 ID")
+    staff_ids: List[int] = Field(default=[], description="绑定员工 ID 列表")
+    department_ids: List[int] = Field(default=[], description="绑定部门 ID 列表")
+
+
+class RoomBindingsGetRequest(CSTBaseModel):
+    """查询群绑定明细请求。"""
+
+    roomid: str = Field(..., description="企微群 ID")
+
+
+class RoomBindingMemberPreview(CSTBaseModel):
+    """部门绑定的在职成员预览项。"""
+
+    staff_id: int
+    staff_name: str
+    wx_user_id: str
+
+
+class RoomBindingItem(CSTBaseModel):
+    """群绑定明细项（员工绑定 members 为空，部门绑定附带在职成员预览）。"""
+
+    target_type: str = Field(..., description="绑定目标类型 staff/department")
+    target_id: int = Field(..., description="员工 ID 或部门 ID")
+    target_name: str = Field(..., description="员工姓名或部门名称")
+    members: List[RoomBindingMemberPreview] = Field(default=[], description="部门绑定的在职成员预览")
+
+
+class RoomBindingsResponse(CSTBaseModel):
+    """群绑定明细响应。"""
+
+    roomid: str
+    items: List[RoomBindingItem]
+
+
 class RoomPublic(CSTBaseModel):
     """群响应。"""
 

@@ -19,11 +19,15 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.models.room import Room
+from app.models.room_binding import RoomBinding
 from app.repositories.binding_group import BindingGroupRepository, ResponderResolution
+from app.repositories.department import DepartmentRepository
 from app.repositories.room import RoomRepository
+from app.repositories.room_binding import RoomBindingRepository
 from app.repositories.staff import StaffRepository
 from app.schemas.room import RoomBindOwnerRequest
 
@@ -62,8 +66,17 @@ async def list_rooms(
 
 async def bind_owner(db: AsyncSession, req: RoomBindOwnerRequest) -> Room:
     """
-    绑定/更新/清除群负责人。
+    绑定/更新/清除群负责人（旧单人入口，语义等价统一绑定的单人/清空）。
+
+    绑定关系写 room_bindings（统一模型单源）：非空 → 该群绑定集合替换为该单人；
+    None → 清空该群全部绑定。Room.owner_* 仅作展示快照同步维护。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
     :param req: roomid + owner_staff_id（None 清除）
+    :type req: RoomBindOwnerRequest
+    :return: 更新后的群
+    :rtype: Room
     :raises AppException: 群不存在 / 员工不存在
     """
     repo = RoomRepository(db)
@@ -82,10 +95,118 @@ async def bind_owner(db: AsyncSession, req: RoomBindOwnerRequest) -> Room:
     room = await repo.set_owner(req.roomid, req.owner_staff_id, owner_wx_user_id, owner_name)
     if room is None:
         raise _room_not_found()
-    # 同步维护 owner 隐式绑定组（报告口径的权威来源；设置→upsert，清除→逻辑删除）
-    await BindingGroupRepository(db).ensure_owner_binding(req.roomid, req.owner_staff_id)
+    # 统一绑定单源：owner 入口 = 该群绑定集合整体替换为单人（None = 清空）
+    binding_repo = RoomBindingRepository(db)
+    await binding_repo.replace_room_bindings(req.roomid, [req.owner_staff_id] if req.owner_staff_id is not None else [])
     await db.commit()
     return room
+
+
+async def save_room_bindings(
+    db: AsyncSession,
+    roomid: str,
+    staff_ids: List[int],
+    department_ids: List[int],
+) -> Room:
+    """
+    保存群绑定（按群全量替换绑定集合，员工/部门混合）。
+
+    绑定恰好为单人（1 员工 + 0 部门）时回填 Room.owner 展示快照，否则清空快照。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
+    :param roomid: 企微群 ID
+    :type roomid: str
+    :param staff_ids: 员工 ID 列表
+    :type staff_ids: List[int]
+    :param department_ids: 部门 ID 列表
+    :type department_ids: List[int]
+    :return: 更新后的群
+    :rtype: Room
+    :raises AppException: 群不存在 / 员工或部门不存在
+    """
+    room_repo = RoomRepository(db)
+    room = await room_repo.get_by_roomid(roomid)
+    if room is None:
+        raise _room_not_found()
+
+    staff_repo = StaffRepository(db)
+    for staff_id in staff_ids:
+        if await staff_repo.get_by_id(staff_id) is None:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message=f"员工不存在: {staff_id}",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+    dept_repo = DepartmentRepository(db)
+    for department_id in department_ids:
+        if await dept_repo.get_by_id(department_id) is None:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message=f"部门不存在: {department_id}",
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+    await RoomBindingRepository(db).replace_room_bindings(roomid, staff_ids, department_ids)
+
+    # owner 展示快照：单人绑定回填，多人/部门清空
+    if len(staff_ids) == 1 and not department_ids:
+        staff = await staff_repo.get_by_id(staff_ids[0])
+        await room_repo.set_owner(roomid, staff.id, staff.wx_user_id, staff.name)
+    else:
+        await room_repo.set_owner(roomid, None, None, None)
+    await db.commit()
+    return await room_repo.get_by_roomid(roomid)  # type: ignore[return-value]
+
+
+async def get_room_bindings(db: AsyncSession, roomid: str) -> Dict[str, Any]:
+    """
+    查询群绑定明细（含部门绑定的在职成员预览）。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
+    :param roomid: 企微群 ID
+    :type roomid: str
+    :return: {roomid, items: [{target_type, target_id, target_name, members}]}
+    :rtype: Dict[str, Any]
+    """
+    binding_rows = await RoomBindingRepository(db).list_room_bindings(roomid)
+    staff_ids = [b.target_id for b in binding_rows if b.target_type == RoomBinding.TARGET_STAFF]
+    dept_ids = [b.target_id for b in binding_rows if b.target_type == RoomBinding.TARGET_DEPARTMENT]
+
+    staff_names: Dict[int, str] = {}
+    for staff_id in staff_ids:
+        staff = await StaffRepository(db).get_by_id(staff_id)
+        if staff is not None:
+            staff_names[staff_id] = staff.name
+    dept_names = await DepartmentRepository(db).map_names_by_ids(dept_ids) if dept_ids else {}
+    dept_members: Dict[int, List[Dict[str, Any]]] = {}
+    for staff in await StaffRepository(db).list_active_by_department_ids(dept_ids):
+        dept_members.setdefault(staff.department_id, []).append(
+            {"staff_id": staff.id, "staff_name": staff.name, "wx_user_id": staff.wx_user_id}
+        )
+
+    items: List[Dict[str, Any]] = []
+    for b in binding_rows:
+        if b.target_type == RoomBinding.TARGET_STAFF:
+            items.append(
+                {
+                    "target_type": b.target_type,
+                    "target_id": b.target_id,
+                    "target_name": staff_names.get(b.target_id, str(b.target_id)),
+                    "members": [],
+                }
+            )
+        else:
+            items.append(
+                {
+                    "target_type": b.target_type,
+                    "target_id": b.target_id,
+                    "target_name": dept_names.get(b.target_id, str(b.target_id)),
+                    "members": dept_members.get(b.target_id, []),
+                }
+            )
+    return {"roomid": roomid, "items": items}
 
 
 async def sync_from_chat_records(db: AsyncSession) -> int:
@@ -108,19 +229,24 @@ async def map_roomid_to_bound_responders(
     """
     构建报告配对口径：roomid → ResponderResolution(有效回复人集合, 负责模式)。
 
-    数据驱动：委托 ``BindingGroupRepository.resolve_responders``，命中
-    ``time_slot ∈ {time_slot, 'all'}`` 的绑定组成员并集，并按并集人数派生负责模式。
+    按 ``settings.BINDING_SOURCE`` 分派：
+    - unified（默认）：``RoomBindingRepository.resolve_responders``，统一绑定并集
+      （员工绑定 + 部门实时展开），无时段维度；
+    - legacy：``BindingGroupRepository.resolve_responders``，绑定组三表并集（回滚对账用）。
+
     room_name 仅保留兼容，不再使用。
 
     :param roomid_name_pairs: 报告涉及的 (roomid, room_name) 列表
     :type roomid_name_pairs: List[Tuple[str, Optional[str]]]
-    :param time_slot: 报告时段 day / evening / night
+    :param time_slot: 报告时段 day / evening / night（仅 legacy 源生效）
     :type time_slot: str
     :return: roomid → 解析结果（仅含非空回复人集合的群）
     :rtype: Dict[str, ResponderResolution]
     """
     roomids = [pair[0] for pair in roomid_name_pairs]
-    return await BindingGroupRepository(db).resolve_responders(roomids, time_slot)
+    if settings.BINDING_SOURCE == "legacy":
+        return await BindingGroupRepository(db).resolve_responders(roomids, time_slot)
+    return await RoomBindingRepository(db).resolve_responders(roomids)
 
 
 async def export_rooms(db: AsyncSession) -> Tuple[str, str]:
@@ -162,9 +288,10 @@ async def export_rooms(db: AsyncSession) -> Tuple[str, str]:
 
 async def import_room_bindings(db: AsyncSession, content_base64: str) -> Dict[str, Any]:
     """
-    解析导入 xlsx 批量更新群名与负责人：A 列=群ID，B 列=群名（非空且不同则更新），E 列=负责人企微ID（留空=清除该群绑定）。
+    解析导入 xlsx 批量更新群名与负责人：
+    A 列=群ID，B 列=群名（非空且不同则更新），E 列=负责人企微ID（留空=清除该群绑定）。
 
-    与页面单群绑定同一口径：同步写 rooms 快照与 owner 隐式绑定组。
+    与页面单群绑定同一口径：同步写 rooms 快照与统一绑定（room_bindings）。
 
     :param db: 数据库会话
     :type db: AsyncSession
@@ -182,7 +309,7 @@ async def import_room_bindings(db: AsyncSession, content_base64: str) -> Dict[st
     try:
         workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
         sheet = workbook.active
-        rows = [row for row in sheet.iter_rows(min_row=2, values_only=True)]
+        rows = list(sheet.iter_rows(min_row=2, values_only=True))
     except (BadZipFile, InvalidFileException, OSError, ValueError) as exc:
         raise _invalid_import("不是有效的 xlsx 文件") from exc
     finally:
@@ -206,9 +333,8 @@ async def import_room_bindings(db: AsyncSession, content_base64: str) -> Dict[st
         "unknown_roomids": [],
         "unknown_staff_ids": [],
     }
-    binding_repo = BindingGroupRepository(db)
     # 按 roomid 归并最终操作 (后写覆盖前写); rooms 快照直接改内存对象 (已由 list_all 加载并受 session 跟踪),
-    # 省去逐行 set_owner 的查+flush 两轮往返; 绑定组维护收尾一次批量执行。
+    # 省去逐行 set_owner 的查+flush 两轮往返; 统一绑定维护收尾批量执行。
     bind_map: Dict[str, int] = {}  # roomid -> staff_id
     clear_roomids: Set[str] = set()
     for row in rows:
@@ -243,8 +369,9 @@ async def import_room_bindings(db: AsyncSession, content_base64: str) -> Dict[st
         bind_map[roomid] = staff.id
         clear_roomids.discard(roomid)
         result["bound"] += 1
-    # 批量维护 owner 隐式绑定组 (全量仅 3~8 次往返), 避免逐行 DB 往返把导入拖过前端 15s 超时
-    await binding_repo.apply_owner_bindings_bulk(
+    # 批量维护统一绑定（room_bindings 单源）：绑定/清除与页面单人入口同语义
+    binding_repo = RoomBindingRepository(db)
+    await binding_repo.bulk_replace_owner_bindings(
         binds=list(bind_map.items()),
         clears=list(clear_roomids),
     )

@@ -63,3 +63,41 @@ export interface RoomImportResult {
 export function importRoomBindings(content_base64: string): Promise<RoomImportResult> {
   return request.post('/rooms/import', { content_base64 }) as unknown as Promise<RoomImportResult>
 }
+
+// ── 统一群绑定（群 ↔ 员工/部门，全量替换语义）──────────────────
+
+export interface RoomBindingsSaveRequest {
+  roomid: string
+  staff_ids: number[]
+  department_ids: number[]
+}
+
+export interface RoomBindingMemberPreview {
+  staff_id: number
+  staff_name: string
+  wx_user_id: string
+}
+
+export interface RoomBindingItem {
+  target_type: 'staff' | 'department'
+  target_id: number
+  target_name: string
+  members: RoomBindingMemberPreview[]
+}
+
+export interface RoomBindingsData {
+  roomid: string
+  items: RoomBindingItem[]
+}
+
+export function getRoomBindings(roomid: string): Promise<RoomBindingsData> {
+  return request.post('/rooms/bindings/get', { roomid }) as unknown as Promise<RoomBindingsData>
+}
+
+export function saveRoomBindings(data: RoomBindingsSaveRequest): Promise<RoomPublic> {
+  return request.post('/rooms/bindings/save', data) as unknown as Promise<RoomPublic>
+}
+
+export function clearRoomBindings(roomid: string): Promise<RoomPublic> {
+  return request.post('/rooms/bindings/clear', { roomid }) as unknown as Promise<RoomPublic>
+}

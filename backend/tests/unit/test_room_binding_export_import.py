@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.room import Room
 from app.models.staff import Staff
-from app.repositories.binding_group import BindingGroupRepository
 from app.repositories.room import RoomRepository
+from app.repositories.room_binding import RoomBindingRepository
 from app.services import room_service
 
 
@@ -76,8 +76,8 @@ async def test_export_and_import_roundtrip(db_session: AsyncSession) -> None:
     assert r2.room_name == "群二-新名"
     assert r2.owner_staff_id == s2.id and r2.owner_wx_user_id == "wx_b"
 
-    # 隐式绑定组口径一致：r1 清除后不再命中，r2 独占命中 wx_b
-    res = await BindingGroupRepository(db_session).resolve_responders(["r1", "r2"], "day")
+    # 统一绑定口径一致：r1 清除后不再命中，r2 独占命中 wx_b
+    res = await RoomBindingRepository(db_session).resolve_responders(["r1", "r2"])
     assert "r1" not in res
     assert res["r2"].mode == "exclusive"
     assert res["r2"].responder_wx_user_ids == {"wx_b"}

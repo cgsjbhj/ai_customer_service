@@ -32,6 +32,8 @@ const themeOverrides = computed(() => ({
       <n-dialog-provider>
         <n-notification-provider>
           <n-message-provider>
+            <!-- 不在此处包路由过渡：App 级出口渲染的是整个 DefaultLayout，key 变化会整体重建布局
+                 （侧栏/菜单展开状态丢失）。页面过渡在 DefaultLayout 内容区（只包叶子页面）。 -->
             <router-view />
           </n-message-provider>
         </n-notification-provider>

@@ -10,6 +10,7 @@ import {
   NImage,
   NImageGroup,
   NModal,
+  NSkeleton,
   NSpace,
   NText,
   useMessage,
@@ -34,6 +35,7 @@ const availableDates = ref<string[]>([])
 const selectedDate = ref<number | null>(null)
 const groups = ref<ChatRecordGroupItem[]>([])
 const groupsLoading = ref(false)
+const groupsFirstLoaded = ref(false)
 const exporting = ref(false)
 
 // ── 模态框状态 ─────────────────────────────────────────
@@ -90,6 +92,7 @@ async function loadGroups() {
     message.error('加载群聊列表失败: ' + (e.message ?? e))
   } finally {
     groupsLoading.value = false
+    groupsFirstLoaded.value = true
   }
 }
 
@@ -344,17 +347,25 @@ onMounted(async () => {
         <NText depth="3">共 {{ groupsTotal }} 条记录</NText>
       </template>
 
-      <NDataTable
-        v-if="groups.length > 0"
-        :columns="groupColumns"
-        :data="groups"
-        :bordered="false"
-        :single-line="false"
-        :flex-height="true"
-        style="flex: 1; min-height: 0"
-        size="small"
-      />
-      <NEmpty v-else description="暂无群聊记录" />
+      <!-- 首载微光骨架；数据/空态切换走过渡，翻页/换日保留卡片 loading -->
+      <transition name="motion-fade" mode="out-in">
+        <div v-if="!groupsFirstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+          <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+          <n-skeleton v-for="i in 6" :key="i" :width="'100%'" :height="42" :sharp="false" />
+        </div>
+        <NDataTable
+          v-else-if="groups.length > 0"
+          key="table"
+          :columns="groupColumns"
+          :data="groups"
+          :bordered="false"
+          :single-line="false"
+          :flex-height="true"
+          style="flex: 1; min-height: 0"
+          size="small"
+        />
+        <NEmpty v-else key="empty" description="暂无群聊记录" />
+      </transition>
     </NCard>
 
     <template #footer>

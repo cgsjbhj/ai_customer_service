@@ -183,7 +183,7 @@ async function handleSubmit(e: Event) {
   z-index: 1;
   backdrop-filter: blur(10px);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  transition: all 0.3s ease;
+  transition: all var(--motion-duration-slow) var(--motion-ease);
 }
 
 .view-account-container:hover {
@@ -254,7 +254,7 @@ async function handleSubmit(e: Event) {
 }
 
 .login-form :deep(.n-input-wrapper) {
-  transition: all 0.3s ease;
+  transition: all var(--motion-duration-slow) var(--motion-ease);
 }
 
 .login-form :deep(.n-input:hover .n-input-wrapper) {
@@ -277,7 +277,7 @@ async function handleSubmit(e: Event) {
   color: #606266;
   font-size: 13px;
   text-decoration: none;
-  transition: color 0.2s;
+  transition: color var(--motion-duration-base) var(--motion-ease);
 }
 
 .forgot-link:hover {
@@ -290,7 +290,7 @@ async function handleSubmit(e: Event) {
   height: 42px;
   font-size: 16px;
   border-radius: 4px;
-  transition: all 0.3s;
+  transition: all var(--motion-duration-slow) var(--motion-ease);
 }
 
 .login-button:hover {
@@ -324,7 +324,7 @@ async function handleSubmit(e: Event) {
   color: #2d8cf0;
   font-size: 13px;
   text-decoration: none;
-  transition: color 0.3s;
+  transition: color var(--motion-duration-slow) var(--motion-ease);
 }
 
 .register-link:hover {

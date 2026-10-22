@@ -283,7 +283,13 @@ async function submitProfile() {
 
       <!-- 内容区域 -->
       <n-layout-content class="layout-content" content-style="padding: 20px;">
-        <router-view />
+        <div class="page-stage">
+          <router-view v-slot="{ Component }">
+            <transition name="page-fade">
+              <component :is="Component" :key="route.path" />
+            </transition>
+          </router-view>
+        </div>
       </n-layout-content>
     </n-layout>
 
@@ -473,7 +479,7 @@ async function submitProfile() {
   cursor: pointer;
   padding: 4px 8px;
   border-radius: 6px;
-  transition: background 0.15s;
+  transition: background var(--motion-duration-fast) var(--motion-ease);
 }
 
 .user-trigger:hover {
@@ -489,6 +495,11 @@ async function submitProfile() {
 .layout-content {
   background: #f5f7f9;
   min-height: 0;
+}
+
+/* 路由无缝交叉过渡的定位上下文（leave 态 absolute 叠加锚点） */
+.page-stage {
+  position: relative;
 }
 
 /* ---- 个人设置弹窗 (DESIGN.md: card rounded.lg) ---- */

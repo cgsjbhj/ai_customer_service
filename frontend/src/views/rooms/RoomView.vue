@@ -6,6 +6,7 @@ import {
   NDataTable,
   NInput,
   NSelect,
+  NSkeleton,
   NSpace,
   NTag,
 } from 'naive-ui'
@@ -24,6 +25,7 @@ const items = ref<RoomPublic[]>([])
 const staffList = ref<StaffPublic[]>([])
 const departmentList = ref<DepartmentPublic[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 const syncing = ref(false)
 const keyword = ref('')
 const hasOwnerFilter = ref<'all' | 'bound' | 'unbound'>('all')
@@ -100,7 +102,8 @@ async function loadStaff(): Promise<void> {
 }
 
 async function loadDepartments(): Promise<void> {
-  const res = await listDepartments({ page: 1, page_size: 200 })
+  // page_size 上限 100（后端 DepartmentListRequest le=100）；此前传 200 触发 422，部门下拉一直为空
+  const res = await listDepartments({ page: 1, page_size: 100 })
   departmentList.value = res.items
 }
 
@@ -118,6 +121,7 @@ async function load(reset = false): Promise<void> {
     pagination.itemCount = res.total
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -209,7 +213,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="room-view">
+  <div class="room-view motion-stagger">
     <n-card title="群绑定管理" :bordered="false" class="search-card">
       <n-space align="center" justify="space-between" wrap>
         <n-space align="center" :size="12" wrap>
@@ -236,19 +240,27 @@ onMounted(() => {
     </n-card>
 
     <n-card :bordered="false" class="table-card">
-      <n-data-table
-        remote
-        :columns="columns"
-        :data="items"
-        :loading="loading"
-        :pagination="pagination"
-        :bordered="false"
-        :single-line="false"
-        :max-height="600"
-        size="small"
-        @update:page="onPageChange"
-        @update:page-size="onPageSizeChange"
-      />
+      <transition name="motion-fade" mode="out-in">
+        <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+          <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+          <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+        </div>
+        <n-data-table
+          v-else
+          key="table"
+          remote
+          :columns="columns"
+          :data="items"
+          :loading="loading"
+          :pagination="pagination"
+          :bordered="false"
+          :single-line="false"
+          :max-height="600"
+          size="small"
+          @update:page="onPageChange"
+          @update:page-size="onPageSizeChange"
+        />
+      </transition>
     </n-card>
 
     <room-bindings-drawer

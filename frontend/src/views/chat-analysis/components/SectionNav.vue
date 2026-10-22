@@ -61,7 +61,7 @@ const emit = defineEmits<{ select: [key: SectionKey] }>()
   font-size: 13.5px;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+  transition: background-color var(--motion-duration-base) var(--motion-ease), border-color var(--motion-duration-base) var(--motion-ease), color var(--motion-duration-base) var(--motion-ease);
 }
 .nav-item:hover {
   background: #e8f2fe;

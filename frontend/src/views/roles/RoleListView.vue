@@ -9,6 +9,7 @@ import {
   NInput,
   NModal,
   NPopconfirm,
+  NSkeleton,
   NSpace,
 } from 'naive-ui'
 import type { DataTableColumns, FormInst, FormRules } from 'naive-ui'
@@ -18,6 +19,7 @@ import type { RolePublic } from '@/api/modules/role'
 
 const items = ref<RolePublic[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 const keyword = ref('')
 
 const pagination = reactive({
@@ -87,6 +89,7 @@ async function load(): Promise<void> {
       (res.length === pagination.pageSize ? pagination.pageSize : 0)
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -166,17 +169,25 @@ onMounted(() => {
       <n-button type="primary" @click="openCreate">新增角色</n-button>
     </n-space>
 
-    <!-- 数据表格 -->
-    <n-data-table
-      remote
-      :columns="columns"
-      :data="items"
-      :loading="loading"
-      :pagination="pagination"
-      :bordered="false"
-      @update:page="onPageChange"
-      @update:page-size="onPageSizeChange"
-    />
+    <!-- 数据表格（首载微光骨架，翻页保留 loading） -->
+    <transition name="motion-fade" mode="out-in">
+      <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+        <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+        <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+      </div>
+      <n-data-table
+        v-else
+        key="table"
+        remote
+        :columns="columns"
+        :data="items"
+        :loading="loading"
+        :pagination="pagination"
+        :bordered="false"
+        @update:page="onPageChange"
+        @update:page-size="onPageSizeChange"
+      />
+    </transition>
   </n-space>
 
   <n-modal

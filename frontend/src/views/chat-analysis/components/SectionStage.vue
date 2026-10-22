@@ -41,10 +41,10 @@ defineProps<{
 }
 
 .section-fade-enter-active {
-  transition: opacity 0.25s ease-out, transform 0.25s ease-out;
+  transition: opacity var(--motion-duration-slow) ease-out, transform var(--motion-duration-slow) ease-out;
 }
 .section-fade-leave-active {
-  transition: opacity 0.18s ease-in;
+  transition: opacity var(--motion-duration-fast) ease-in;
 }
 .section-fade-enter-from {
   opacity: 0;

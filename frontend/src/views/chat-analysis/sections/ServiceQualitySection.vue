@@ -104,7 +104,7 @@ function onExport(): void {
 .chip {
   padding: 3px 11px; border: 1px solid #e5e7eb; background: #fff; border-radius: 999px;
   font: inherit; font-size: 12px; color: #4b5563; cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-duration-fast) var(--motion-ease);
 }
 .chip:hover { border-color: #2d8cf0; color: #2d8cf0; }
 .chip--active { background: #2d8cf0; border-color: #2d8cf0; color: #fff; }

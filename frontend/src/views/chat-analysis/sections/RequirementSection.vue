@@ -215,7 +215,7 @@ function chipList(key: string): Array<{ label: string; value: string }> {
 .chip {
   padding: 3px 11px; border: 1px solid #e5e7eb; background: #fff; border-radius: 999px;
   font: inherit; font-size: 12px; color: #4b5563; cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-duration-fast) var(--motion-ease);
 }
 .chip:hover { border-color: #2d8cf0; color: #2d8cf0; }
 .chip--active { background: #2d8cf0; border-color: #2d8cf0; color: #fff; }
@@ -235,7 +235,7 @@ function chipList(key: string): Array<{ label: string; value: string }> {
   padding: 1px 8px; border-radius: 3px; border: 1px solid #d6e6fb;
   background: #eef5ff; color: #1a6fd4;
   font: inherit; font-size: 12px; cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all var(--motion-duration-fast) var(--motion-ease);
 }
 :deep(.cust-tag:hover) { background: #2d8cf0; border-color: #2d8cf0; color: #fff; }
 </style>

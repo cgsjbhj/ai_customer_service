@@ -93,7 +93,7 @@ const router = createRouter({
         {
           path: 'conversations',
           name: 'conversations',
-          meta: { title: '对话浏览器', keepAlive: true },
+          meta: { title: '对话浏览器' },
           component: () => import('@/views/conversations/ConversationTestView.vue'),
         },
         {

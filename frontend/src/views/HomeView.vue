@@ -2,7 +2,7 @@
 
 <template>
   <div class="home-view">
-    <div class="welcome-card">
+    <div class="welcome-card motion-stagger">
       <div class="welcome-icon">🚀</div>
       <h1 class="welcome-title">欢迎使用智能客服后台管理系统</h1>
       <p class="welcome-desc">选择左侧菜单开始管理</p>

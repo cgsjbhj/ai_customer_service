@@ -219,36 +219,7 @@ async function onClear(): Promise<void> {
 </template>
 
 <style scoped>
-/* 统一动效 token：200ms / ease（150–250ms 标准区间内） */
-.binding-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.binding-chip {
-  transition: all 0.2s ease;
-}
-
-.binding-chip-enter-active,
-.binding-chip-leave-active {
-  transition: all 0.2s ease;
-}
-
-.binding-chip-enter-from,
-.binding-chip-leave-to {
-  opacity: 0;
-  transform: translateY(6px) scale(0.92);
-}
-
-.binding-chip-leave-active {
-  position: absolute;
-}
-
-.binding-chip-move {
-  transition: transform 0.2s ease;
-}
-
+/* chips 过渡类（.binding-chip-*）已提升为全局样式（styles/motion.css），此处仅保留抽屉私有样式 */
 .binding-skeleton {
   display: flex;
   flex-direction: column;
@@ -279,7 +250,7 @@ html:not([data-theme='dark']) .binding-editor-label {
 .binding-dept-member-line {
   font-size: 12px;
   color: rgba(255, 255, 255, 0.45);
-  transition: all 0.2s ease;
+  transition: all var(--motion-duration-base) var(--motion-ease);
 }
 
 html:not([data-theme='dark']) .binding-dept-member-line {

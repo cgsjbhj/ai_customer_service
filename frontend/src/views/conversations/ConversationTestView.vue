@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
   NAvatar,
   NButton,
@@ -7,8 +7,6 @@ import {
   NEmpty,
   NIcon,
   NInput,
-  NList,
-  NListItem,
   NScrollbar,
   NSpin,
   NTag,
@@ -333,6 +331,49 @@ function formatDate(iso: string): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+// 消息流扁平行（通知 + 问答对）: 供 TransitionGroup 直接 v-for（子级带 key 需单层列表）
+interface MotionRow {
+  key: string
+  side: 'user' | 'ai'
+  isThinking: boolean
+  text: string
+  timeLabel: string | null
+}
+
+const messageRows = computed<MotionRow[]>(() => {
+  const rows: MotionRow[] = []
+  notices.value.forEach((n) => {
+    rows.push({
+      key: `n-${n.at}`,
+      side: 'ai',
+      isThinking: false,
+      text: n.content,
+      timeLabel: formatTime(n.at),
+    })
+  })
+  messages.value.forEach((p) => {
+    rows.push({
+      key: `q-${p.question_at}`,
+      side: 'user',
+      isThinking: false,
+      text: p.question,
+      timeLabel: `#${p.question_seq_id} ${formatTime(p.question_at)}`,
+    })
+    if (p.answer) {
+      rows.push({
+        key: `a-${p.question_at}`,
+        side: 'ai',
+        isThinking: false,
+        text: p.answer,
+        timeLabel: `#${p.answer_seq_id} ${formatTime(p.answer_at)} · ${p.duration_ms}ms`,
+      })
+    } else {
+      rows.push({ key: `t-${p.question_at}`, side: 'ai', isThinking: true, text: '', timeLabel: null })
+    }
+  })
+  return rows
+})
+
 // ── 星空 Canvas 动画 ──
 const skyCanvas = ref<HTMLCanvasElement | null>(null)
 let skyAnimId: number | null = null
@@ -512,11 +553,16 @@ onUnmounted(() => {
         <n-divider style="margin: 12px 0" />
         <div class="conv-list-wrapper">
           <n-scrollbar style="height: 100%">
-            <n-list v-if="conversations.length" hoverable clickable>
-              <n-list-item
+            <transition-group
+              v-if="conversations.length"
+              name="motion-list"
+              tag="div"
+              class="conv-list"
+            >
+              <div
                 v-for="conv in conversations"
                 :key="conv.session_id"
-                :class="{ 'conv-item--active': currentSessionId === conv.session_id }"
+                :class="['conv-item', { 'conv-item--active': currentSessionId === conv.session_id }]"
                 @click="handleSelectConversation(conv.session_id)"
               >
                 <div class="conv-row">
@@ -538,8 +584,8 @@ onUnmounted(() => {
                   </div>
                   <span class="conv-preview">{{ conv.preview || '暂无消息' }}</span>
                 </div>
-              </n-list-item>
-            </n-list>
+              </div>
+            </transition-group>
             <n-empty v-else-if="!loadingConversations" description="暂无会话" />
           </n-scrollbar>
         </div>
@@ -548,64 +594,51 @@ onUnmounted(() => {
       <!-- 右侧聊天区 -->
       <div class="chat-area">
         <canvas ref="skyCanvas" class="sky-canvas"></canvas>
-        <div v-if="!authenticated && !reconnecting" class="welcome">
-          <div class="welcome-inner">
-            <n-icon size="72" color="#2d8cf0"><MessageOutlined /></n-icon>
-            <n-text tag="h2" class="welcome-title">欢迎使用智能客服</n-text>
-            <n-text class="welcome-desc">选择一个会话或开启新对话</n-text>
+        <transition name="motion-reveal" mode="out-in">
+          <div v-if="!authenticated && !reconnecting" key="welcome" class="welcome">
+            <div class="welcome-inner">
+              <n-icon size="72" color="#2d8cf0"><MessageOutlined /></n-icon>
+              <n-text tag="h2" class="welcome-title">欢迎使用智能客服</n-text>
+              <n-text class="welcome-desc">选择一个会话或开启新对话</n-text>
+            </div>
           </div>
-        </div>
-        <div v-else class="chat-panel">
+          <div v-else key="panel" class="chat-panel">
           <div class="msg-area">
             <n-spin v-if="loadingMessages" style="margin: 48px auto" />
             <n-scrollbar v-else ref="scrollbarRef" style="height: 100%">
-              <div class="msg-list">
-                <template v-for="notice in notices" :key="`notice-${notice.at}`">
-                  <div class="msg-row msg-row--ai">
-                    <div class="msg-bubble msg-bubble--ai">
-                      <div class="msg-text">{{ notice.content }}</div>
-                      <div class="msg-time">{{ formatTime(notice.at) }}</div>
+              <transition-group name="motion-fade-up" tag="div" class="msg-list">
+                <div
+                  v-for="row in messageRows"
+                  :key="row.key"
+                  :class="['msg-row', `msg-row--${row.side}`]"
+                >
+                  <div :class="['msg-bubble', `msg-bubble--${row.side}`]">
+                    <div class="msg-text">
+                      <template v-if="row.isThinking"><n-spin size="small" /> 思考中...</template>
+                      <template v-else>{{ row.text }}</template>
                     </div>
+                    <div v-if="row.timeLabel" class="msg-time">{{ row.timeLabel }}</div>
                   </div>
-                </template>
-                <template v-for="pair in messages" :key="pair.question_at">
-                  <div class="msg-row msg-row--user">
-                    <div class="msg-bubble msg-bubble--user">
-                      <div class="msg-text">{{ pair.question }}</div>
-                      <div class="msg-time">
-                        #{{ pair.question_seq_id }} {{ formatTime(pair.question_at) }}
-                      </div>
-                    </div>
-                  </div>
-                  <div v-if="pair.answer" class="msg-row msg-row--ai">
-                    <div class="msg-bubble msg-bubble--ai">
-                      <div class="msg-text">{{ pair.answer }}</div>
-                      <div class="msg-time">
-                        #{{ pair.answer_seq_id }} {{ formatTime(pair.answer_at) }} ·
-                        {{ pair.duration_ms }}ms
-                      </div>
-                    </div>
-                  </div>
-                  <div v-else class="msg-row msg-row--ai">
-                    <div class="msg-bubble msg-bubble--ai">
-                      <div class="msg-text"><n-spin size="small" /> 思考中...</div>
-                    </div>
-                  </div>
-                </template>
-              </div>
+                </div>
+              </transition-group>
             </n-scrollbar>
           </div>
           <div class="input-bar">
-            <div v-if="selectedFiles && selectedFiles.length > 0" class="files-bar">
+            <transition-group
+              v-if="selectedFiles && selectedFiles.length > 0"
+              name="motion-list"
+              tag="div"
+              class="files-bar"
+            >
               <n-tag
                 v-for="(f, i) in selectedFiles"
-                :key="i"
+                :key="`${f.name}-${f.size}-${f.lastModified}`"
                 closable
                 @close="removeFile(i)"
                 style="margin-right: 8px"
                 >{{ f.name }}</n-tag
               >
-            </div>
+            </transition-group>
             <input
               ref="fileInputRef"
               type="file"
@@ -643,6 +676,7 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+        </transition>
       </div>
     </div>
   </div>
@@ -690,6 +724,9 @@ onUnmounted(() => {
   cursor: pointer;
   flex-shrink: 0;
   min-width: 80px;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease),
+    border-color var(--motion-duration-fast) var(--motion-ease);
 }
 .agent-card:hover {
   background: #f0f5ff;
@@ -727,6 +764,22 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+.conv-list {
+  position: relative; /* motion-list leave 态绝对定位锚点 */
+}
+.conv-item {
+  padding: 12px 16px;
+  cursor: pointer;
+  border-bottom: 1px solid #efeff5;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease);
+}
+.conv-item:hover {
+  background: #f5f7f9;
+}
+.conv-item--active,
+.conv-item--active:hover {
+  background: #f0f5ff;
 }
 .conv-row {
   display: flex;
@@ -891,6 +944,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   padding-bottom: 4px;
+  position: relative; /* motion-list leave 态绝对定位锚点 */
 }
 .input-actions {
   display: flex;

@@ -9,6 +9,7 @@ import {
   NModal,
   NPopconfirm,
   NSelect,
+  NSkeleton,
   NSpace,
   NTag,
 } from 'naive-ui'
@@ -28,6 +29,7 @@ import { useAuth } from '@/composables/useAuth'
 
 const items = ref<UserPublic[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 const keyword = ref('')
 const roles = ref<RolePublic[]>([])
 
@@ -120,6 +122,7 @@ async function load(): Promise<void> {
       (res.length === pagination.pageSize ? pagination.pageSize : 0)
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -243,17 +246,25 @@ onMounted(() => {
       <n-button type="primary" @click="onSearch">搜索</n-button>
     </n-space>
 
-    <!-- 数据表格 -->
-    <n-data-table
-      remote
-      :columns="columns"
-      :data="items"
-      :loading="loading"
-      :pagination="pagination"
-      :bordered="false"
-      @update:page="onPageChange"
-      @update:page-size="onPageSizeChange"
-    />
+    <!-- 数据表格（首载微光骨架，翻页保留 loading） -->
+    <transition name="motion-fade" mode="out-in">
+      <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+        <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+        <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+      </div>
+      <n-data-table
+        v-else
+        key="table"
+        remote
+        :columns="columns"
+        :data="items"
+        :loading="loading"
+        :pagination="pagination"
+        :bordered="false"
+        @update:page="onPageChange"
+        @update:page-size="onPageSizeChange"
+      />
+    </transition>
   </n-space>
 
   <!-- 编辑弹窗 -->

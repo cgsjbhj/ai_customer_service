@@ -9,6 +9,7 @@ import {
   NModal,
   NPopconfirm,
   NSelect,
+  NSkeleton,
   NSpace,
   NTag,
 } from 'naive-ui'
@@ -25,6 +26,7 @@ import type { RegistrationCodePublic } from '@/api/modules/registration-code'
 
 const items = ref<RegistrationCodePublic[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 const statusFilter = ref<RegistrationCodeStatus | null>(null)
 
 const statusOptions = [
@@ -92,6 +94,7 @@ async function load(): Promise<void> {
       (res.length === pagination.pageSize ? pagination.pageSize : 0)
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -151,16 +154,24 @@ onMounted(() => {
       <n-button type="primary" @click="openCreate">新增注册码</n-button>
     </n-space>
 
-    <n-data-table
-      remote
-      :columns="columns"
-      :data="items"
-      :loading="loading"
-      :pagination="pagination"
-      :bordered="false"
-      @update:page="onPageChange"
-      @update:page-size="onPageSizeChange"
-    />
+    <transition name="motion-fade" mode="out-in">
+      <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+        <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+        <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+      </div>
+      <n-data-table
+        v-else
+        key="table"
+        remote
+        :columns="columns"
+        :data="items"
+        :loading="loading"
+        :pagination="pagination"
+        :bordered="false"
+        @update:page="onPageChange"
+        @update:page-size="onPageSizeChange"
+      />
+    </transition>
   </n-space>
 
   <n-modal v-model:show="dialogVisible" preset="card" title="新增注册码" style="width: 480px">

@@ -11,6 +11,7 @@ import {
   NModal,
   NPopconfirm,
   NSelect,
+  NSkeleton,
   NSpace,
   NTag,
 } from 'naive-ui'
@@ -23,6 +24,7 @@ import PageLayout from '@/components/common/PageLayout.vue'
 // ── 状态 ──────────────────────────────────────────────
 const items = ref<WecomUserItem[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 
 // ── 搜索条件 ──────────────────────────────────────────
 const searchForm = reactive({
@@ -146,6 +148,7 @@ async function load(reset = false): Promise<void> {
     pagination.itemCount = resp.total
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -239,20 +242,28 @@ onMounted(() => {
         class="table-card"
         content-style="flex: 1; min-height: 0; display: flex; flex-direction: column;"
       >
-        <n-data-table
-          remote
-          :columns="columns"
-          :data="items"
-          :loading="loading"
-          :pagination="pagination"
-          :bordered="false"
-          :single-line="false"
-          :flex-height="true"
-          style="flex: 1; min-height: 0"
-          size="small"
-          @update:page="onPageChange"
-          @update:page-size="onPageSizeChange"
-        />
+        <transition name="motion-fade" mode="out-in">
+          <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+            <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+            <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+          </div>
+          <n-data-table
+            v-else
+            key="table"
+            remote
+            :columns="columns"
+            :data="items"
+            :loading="loading"
+            :pagination="pagination"
+            :bordered="false"
+            :single-line="false"
+            :flex-height="true"
+            style="flex: 1; min-height: 0"
+            size="small"
+            @update:page="onPageChange"
+            @update:page-size="onPageSizeChange"
+          />
+        </transition>
       </n-card>
     </PageLayout>
 

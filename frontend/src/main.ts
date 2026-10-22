@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 
 import '@/styles/main.css'
+import '@/styles/motion.css'
 
 import App from './App.vue'
 import router from './router'

@@ -12,6 +12,7 @@ import {
   NModal,
   NPopconfirm,
   NSelect,
+  NSkeleton,
   NSpace,
   NSwitch,
   NTag,
@@ -27,6 +28,7 @@ import type { StaffPublic } from '@/api/modules/staff'
 const items = ref<StaffPublic[]>([])
 const departments = ref<DepartmentPublic[]>([])
 const loading = ref(false)
+const firstLoaded = ref(false)
 const keyword = ref('')
 const departmentFilter = ref<number | null>(null)
 
@@ -124,6 +126,7 @@ async function load(reset = false): Promise<void> {
     pagination.itemCount = res.total
   } finally {
     loading.value = false
+    firstLoaded.value = true
   }
 }
 
@@ -218,7 +221,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="staff-view">
+  <div class="staff-view motion-stagger">
     <!-- 搜索区域 -->
     <n-card title="员工管理" :bordered="false" class="search-card">
       <n-space align="center" justify="space-between" wrap>
@@ -244,21 +247,29 @@ onMounted(() => {
       </n-space>
     </n-card>
 
-    <!-- 表格 -->
+    <!-- 表格（首载微光骨架，翻页保留 loading） -->
     <n-card :bordered="false" class="table-card">
-      <n-data-table
-        remote
-        :columns="columns"
-        :data="items"
-        :loading="loading"
-        :pagination="pagination"
-        :bordered="false"
-        :single-line="false"
-        :max-height="600"
-        size="small"
-        @update:page="onPageChange"
-        @update:page-size="onPageSizeChange"
-      />
+      <transition name="motion-fade" mode="out-in">
+        <div v-if="!firstLoaded" key="skeleton" class="skeleton-shimmer table-skeleton">
+          <n-skeleton :width="'100%'" :height="34" :sharp="false" />
+          <n-skeleton v-for="i in 5" :key="i" :width="'100%'" :height="42" :sharp="false" />
+        </div>
+        <n-data-table
+          v-else
+          key="table"
+          remote
+          :columns="columns"
+          :data="items"
+          :loading="loading"
+          :pagination="pagination"
+          :bordered="false"
+          :single-line="false"
+          :max-height="600"
+          size="small"
+          @update:page="onPageChange"
+          @update:page-size="onPageSizeChange"
+        />
+      </transition>
     </n-card>
 
     <!-- 新增 / 编辑对话框 -->

@@ -1,0 +1,200 @@
+/* ── 全站动效 token（spec: frontend-motion，两档体系）───────────────────
+   微交互档（hover/开关/chips/小型开合）：150–250ms + 标准缓动；
+   舞台档（路由/大区块切换、遮罩揭示）：320ms + expo-out 长缓动
+   （参考 bienvillecapital.com / toolofna.com 的"丝滑"签名曲线）；
+   级联入场交错步长 45ms。
+   约束：组件样式引用变量，禁止新增硬编码时长/缓动；
+   装饰性长周期动画（@keyframes 背景循环/微光扫过）不受档位约束。
+   注意：使用 leave 绝对定位的容器（.motion-list / .page-fade）需自带 position:relative。 */
+
+:root {
+  /* 微交互档 */
+  --motion-duration-fast: 150ms;
+  --motion-duration-base: 200ms;
+  --motion-duration-slow: 250ms;
+  --motion-ease: cubic-bezier(0.25, 0.8, 0.5, 1);
+  /* 舞台档（大幅面运动） */
+  --motion-duration-stage: 320ms;
+  --motion-ease-stage: cubic-bezier(0.16, 1, 0.3, 1);
+  /* 级联编排 */
+  --motion-stagger: 45ms;
+}
+
+/* ── 微交互档：淡入淡出（区块显隐、骨架 ↔ 内容切换） ── */
+.motion-fade-enter-active,
+.motion-fade-leave-active {
+  transition: opacity var(--motion-duration-base) var(--motion-ease);
+}
+
+.motion-fade-enter-from,
+.motion-fade-leave-to {
+  opacity: 0;
+}
+
+/* ── 微交互档：淡入 + 上移（内容进场） ── */
+.motion-fade-up-enter-active,
+.motion-fade-up-leave-active {
+  transition:
+    opacity var(--motion-duration-base) var(--motion-ease),
+    transform var(--motion-duration-base) var(--motion-ease);
+}
+
+.motion-fade-up-enter-from,
+.motion-fade-up-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* ── 微交互档：TransitionGroup 三件套（列表项增删 + FLIP 补位） ── */
+.motion-list-enter-active,
+.motion-list-leave-active {
+  transition:
+    opacity var(--motion-duration-base) var(--motion-ease),
+    transform var(--motion-duration-base) var(--motion-ease);
+}
+
+.motion-list-enter-from,
+.motion-list-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.96);
+}
+
+.motion-list-leave-active {
+  position: absolute;
+}
+
+.motion-list-move {
+  transition: transform var(--motion-duration-base) var(--motion-ease);
+}
+
+/* ── 舞台档：遮罩揭示（大区块自下而上展开，expo 长缓动） ── */
+.motion-reveal-enter-active {
+  transition:
+    clip-path var(--motion-duration-stage) var(--motion-ease-stage),
+    opacity var(--motion-duration-stage) var(--motion-ease-stage);
+}
+
+.motion-reveal-leave-active {
+  transition: opacity var(--motion-duration-fast) var(--motion-ease);
+}
+
+.motion-reveal-enter-from {
+  clip-path: inset(100% 0 0 0);
+  opacity: 0;
+}
+
+.motion-reveal-leave-to {
+  opacity: 0;
+}
+
+/* ── 舞台档：级联入场（并列内容块按步长依次进入，仅首载一次） ── */
+@keyframes motion-stagger-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.motion-stagger > * {
+  animation: motion-stagger-in var(--motion-duration-slow) var(--motion-ease-stage) backwards;
+}
+
+.motion-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.motion-stagger > *:nth-child(2) { animation-delay: calc(var(--motion-stagger) * 1); }
+.motion-stagger > *:nth-child(3) { animation-delay: calc(var(--motion-stagger) * 2); }
+.motion-stagger > *:nth-child(4) { animation-delay: calc(var(--motion-stagger) * 3); }
+.motion-stagger > *:nth-child(5) { animation-delay: calc(var(--motion-stagger) * 4); }
+.motion-stagger > *:nth-child(6) { animation-delay: calc(var(--motion-stagger) * 5); }
+.motion-stagger > *:nth-child(7) { animation-delay: calc(var(--motion-stagger) * 6); }
+.motion-stagger > *:nth-child(8) { animation-delay: calc(var(--motion-stagger) * 7); }
+.motion-stagger > *:nth-child(9) { animation-delay: calc(var(--motion-stagger) * 8); }
+.motion-stagger > *:nth-child(10) { animation-delay: calc(var(--motion-stagger) * 9); }
+.motion-stagger > *:nth-child(11) { animation-delay: calc(var(--motion-stagger) * 10); }
+.motion-stagger > *:nth-child(12) { animation-delay: calc(var(--motion-stagger) * 11); }
+
+/* ── 路由无缝交叉过渡：离场短淡出 ∥ 入场 expo 上滑（无 out-in 空拍） ── */
+.page-fade-leave-active {
+  position: absolute;
+  inset: 0;
+  transition: opacity var(--motion-duration-fast) var(--motion-ease);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+.page-fade-enter-active {
+  transition:
+    opacity var(--motion-duration-stage) var(--motion-ease-stage),
+    transform var(--motion-duration-stage) var(--motion-ease-stage);
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(12px);
+}
+
+/* ── 绑定 chips（全局共享：RoomBindingsDrawer 及后续绑定展示位复用） ── */
+.binding-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  position: relative; /* leave 态绝对定位锚点 */
+}
+
+.binding-chip {
+  transition: all var(--motion-duration-base) var(--motion-ease);
+}
+
+.binding-chip-enter-active,
+.binding-chip-leave-active {
+  transition: all var(--motion-duration-base) var(--motion-ease);
+}
+
+.binding-chip-enter-from,
+.binding-chip-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.92);
+}
+
+.binding-chip-leave-active {
+  position: absolute;
+}
+
+.binding-chip-move {
+  transition: transform var(--motion-duration-base) var(--motion-ease);
+}
+
+/* ── 微光骨架：加载态自左向右扫光（包在 NSkeleton 行组外层） ── */
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+/* 表格首载骨架形态：表头行 + 数据行（配 .skeleton-shimmer 使用） */
+.table-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.skeleton-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  animation: skeleton-sweep 1.8s var(--motion-ease) infinite;
+  pointer-events: none;
+}
+
+@keyframes skeleton-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}

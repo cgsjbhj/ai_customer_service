@@ -18,6 +18,7 @@ from app.api.endpoints import (
     roles,
     rooms,
     staff,
+    system_configs,
     users,
     wecom_user,
 )
@@ -35,5 +36,6 @@ router.include_router(registration_codes.router)
 router.include_router(roles.router)
 router.include_router(rooms.router)
 router.include_router(staff.router)
+router.include_router(system_configs.router)
 router.include_router(users.router)
 router.include_router(wecom_user.router)

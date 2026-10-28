@@ -41,6 +41,7 @@ import {
   WechatOutlined,
   UnorderedListOutlined,
   UserOutlined,
+  ControlOutlined,
 } from '@vicons/antd'
 import { message } from '@/plugins/naive-ui'
 import { useAuth } from '@/composables/useAuth'
@@ -86,6 +87,7 @@ const menuOptions: MenuOption[] = [
       { label: '部门管理', key: 'departments', icon: renderIcon(ApartmentOutlined) },
       { label: '员工管理', key: 'staff', icon: renderIcon(UserOutlined) },
       { label: '群绑定管理', key: 'rooms', icon: renderIcon(WechatOutlined) },
+      { label: '控制中心', key: 'console', icon: renderIcon(ControlOutlined) },
       { label: '角色权限', key: 'roles', icon: renderIcon(SafetyCertificateOutlined) },
       { label: '授权码管理', key: 'registration-codes', icon: renderIcon(KeyOutlined) },
     ],

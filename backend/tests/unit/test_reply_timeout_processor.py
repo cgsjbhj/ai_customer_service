@@ -1,0 +1,173 @@
+#!/usr/bin/env python
+# -*- coding: UTF-8 -*-
+# @Project: GMCustomerService
+# @File: test_reply_timeout_processor.py
+# @Author: 万思磊
+# @Date: 2026/10/27
+# @Desc: 超时提醒消息处理器单测 — 四分类驱动回合状态机 / 有效回复口径 / 时序处理
+#        （spec: reply-timeout-reminder「有效回复判定」「消费幂等」）
+
+from typing import Any, Dict, List, Tuple
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from app.repositories.room_binding import ResponderResolution
+from app.services.reply_timeout_processor import ReplyTimeoutProcessor
+
+
+class FakeState:
+    """记录调用的状态机替身。"""
+
+    def __init__(self) -> None:
+        self.customer_calls: List[Tuple[str, str, int, str]] = []
+        self.close_calls: List[str] = []
+
+    async def on_customer_message(self, roomid: str, turn_id: str, first_at: int, excerpt: str, room_name: str) -> bool:
+        self.customer_calls.append((roomid, turn_id, first_at, excerpt))
+        return True
+
+    async def on_valid_reply(self, roomid: str) -> bool:
+        self.close_calls.append(roomid)
+        return True
+
+
+def _event(messages: List[Dict[str, Any]], roomid: str = "wr_1") -> Dict[str, Any]:
+    return {
+        "collect_date": "2026-10-27",
+        "roomid": roomid,
+        "room_name": "客户群A",
+        "messages": messages,
+        "last_seq": 100,
+    }
+
+
+def _msg(msgid: str, sender_type: int, from_user: str, msgtime: int, content: str = "内容") -> Dict[str, Any]:
+    return {
+        "msgid": msgid,
+        "sender_type": sender_type,
+        "from_user": from_user,
+        "msgtime": msgtime,
+        "msgtype": "text",
+        "content": content,
+    }
+
+
+async def _run(
+    messages: List[Dict[str, Any]], responders: Dict[str, ResponderResolution]
+) -> Tuple[FakeState, Dict[str, int]]:
+    state = FakeState()
+    repo_cls = MagicMock()
+    repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+    with patch("app.services.reply_timeout_processor.RoomBindingRepository", repo_cls):
+        summary = await ReplyTimeoutProcessor(state=state, db=MagicMock()).process_event(_event(messages))
+    return state, summary
+
+
+class TestClassification:
+    """四分类：客户侧 / 机器人 / 绑定员工 / 非绑定员工。"""
+
+    async def test_customer_message_opens_turn(self) -> None:
+        """客户消息（类型3）：开回合（msgid 作幂等键, content 作摘要）。"""
+        state, summary = await _run([_msg("m1", 3, "ext_a", 1760000000000, "何时发货？")], {})
+
+        assert state.customer_calls == [("wr_1", "m1", 1760000000000, "何时发货？")]
+        assert state.close_calls == []
+        assert summary["customer"] == 1
+
+    async def test_unknown_sender_treated_as_customer(self) -> None:
+        """未知类型（4）：视同客户侧开回合。"""
+        state, _ = await _run([_msg("m1", 4, "someone", 1760000000000)], {})
+
+        assert len(state.customer_calls) == 1
+
+    async def test_robot_reply_closes_turn(self) -> None:
+        """机器人回复（类型1）：无条件闭合回合（不依赖绑定）。"""
+        state, summary = await _run(
+            [
+                _msg("m1", 3, "ext_a", 1760000000000),
+                _msg("m2", 1, "robot_wx", 1760000030000),
+            ],
+            {},
+        )
+
+        assert state.close_calls == ["wr_1"]
+        assert summary["valid_reply"] == 1
+
+    async def test_bound_staff_reply_closes_turn(self) -> None:
+        """绑定并集内员工回复（类型2）：闭合回合。"""
+        responders = {
+            "wr_1": ResponderResolution(responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1})
+        }
+        state, summary = await _run(
+            [
+                _msg("m1", 3, "ext_a", 1760000000000),
+                _msg("m2", 2, "staff_a", 1760000030000),
+            ],
+            responders,
+        )
+
+        assert state.close_calls == ["wr_1"]
+        assert summary["valid_reply"] == 1
+
+    async def test_unbound_staff_reply_ignored(self) -> None:
+        """非并集内员工回复：不闭合回合（口径：只认绑定负责人与机器人）。"""
+        responders = {
+            "wr_1": ResponderResolution(responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1})
+        }
+        state, summary = await _run(
+            [
+                _msg("m1", 3, "ext_a", 1760000000000),
+                _msg("m2", 2, "staff_other", 1760000030000),
+            ],
+            responders,
+        )
+
+        assert state.close_calls == []
+        assert summary["ignored_staff"] == 1
+
+
+class TestOrderingAndIdempotency:
+    """时序与幂等语义（状态机层面吸收重复）。"""
+
+    async def test_reply_without_open_turn_is_noop_close(self) -> None:
+        """回复先于客户消息（无开放回合）：闭合调用幂等 no-op，后续客户消息照常开回合。"""
+        state, _ = await _run(
+            [
+                _msg("m1", 1, "robot_wx", 1760000000000),
+                _msg("m2", 3, "ext_a", 1760000030000),
+            ],
+            {},
+        )
+
+        assert state.close_calls == ["wr_1"]  # 幂等闭合（状态机 no-op）
+        assert len(state.customer_calls) == 1
+
+    async def test_messages_sorted_by_msgtime(self) -> None:
+        """乱序到达的消息按 msgtime 时间序处理。"""
+        state, _ = await _run(
+            [
+                _msg("m2", 3, "ext_a", 1760000030000, "第二条"),
+                _msg("m1", 3, "ext_a", 1760000000000, "第一条"),
+            ],
+            {},
+        )
+
+        assert [c[1] for c in state.customer_calls] == ["m1", "m2"]
+
+    async def test_duplicate_event_replays_same_calls(self) -> None:
+        """同一事件重投：处理器层面重复调用由状态机幂等吸收（同 msgid 开回合/无回合闭合均为 no-op）。"""
+        messages = [
+            _msg("m1", 3, "ext_a", 1760000000000),
+            _msg("m2", 1, "robot_wx", 1760000030000),
+        ]
+        responders: Dict[str, ResponderResolution] = {}
+        state1, _ = await _run(messages, responders)
+        state2, _ = await _run(messages, responders)
+
+        assert state1.customer_calls == state2.customer_calls
+        assert state1.close_calls == state2.close_calls
+
+    async def test_non_text_content_falls_back_to_msgtype(self) -> None:
+        """非文本消息（content 空）：摘要回退为 [msgtype]。"""
+        state, _ = await _run([_msg("m1", 3, "ext_a", 1760000000000, content="")], {})
+
+        assert state.customer_calls[0][3] == "[text]"

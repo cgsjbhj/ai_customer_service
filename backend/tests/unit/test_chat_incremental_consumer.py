@@ -7,7 +7,7 @@
 # @Desc: 单测 — 聊天增量事件占位消费者（合法载荷 SUCCESS / 损坏载荷 DROP / 重复投递幂等）
 
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 from consumer.base_consumer import ConsumerResult
 from consumer.chat_incremental_consumer import ChatIncrementalConsumer
@@ -81,22 +81,57 @@ class TestUnpack:
                 pass
 
 
+class _FakeProcessor:
+    """处理器替身：计数调用, 隔离真实 Redis/DB（真链路由 lua 行为测试与处理器测试覆盖）。"""
+
+    def __init__(self) -> None:
+        self.calls: int = 0
+        self.events: List[Dict[str, Any]] = []
+
+    async def process_event(self, event: Dict[str, Any]) -> Dict[str, int]:
+        self.calls += 1
+        self.events.append(event)
+        return {"total": len(event["messages"]), "customer": 0, "valid_reply": 0, "ignored_staff": 0, "skipped": 0}
+
+
+def _consumer_with_fake() -> Tuple[ChatIncrementalConsumer, _FakeProcessor]:
+    """
+    构造注入假处理器的消费者。
+
+    :return: (消费者, 假处理器)
+    :rtype: Tuple[ChatIncrementalConsumer, _FakeProcessor]
+    """
+    consumer = ChatIncrementalConsumer()
+    fake = _FakeProcessor()
+    consumer._build_processor = lambda db: fake  # noqa: E731  测试注入点
+    return consumer, fake
+
+
 class TestConsume:
-    """consume — 占位消费行为"""
+    """consume — 实装消费行为（处理器注入替身）"""
 
     async def test_valid_event_consumes_success(self) -> None:
-        """合法事件消费结果 SUCCESS（占位仅记日志，无业务写入）"""
-        result = await ChatIncrementalConsumer().consume(_event_bytes(_valid_event()))
+        """合法事件消费结果 SUCCESS 且驱动处理器一次"""
+        consumer, fake = _consumer_with_fake()
+        result = await consumer.consume(_event_bytes(_valid_event()))
+
         assert result is ConsumerResult.SUCCESS
+        assert fake.calls == 1
+        assert fake.events[0]["roomid"] == "wr_1"
 
     async def test_corrupt_payload_drops(self) -> None:
-        """载荷 JSON 损坏按永久失败丢弃（DROP）"""
-        result = await ChatIncrementalConsumer().consume(b"\xff\xfe not json")
+        """载荷 JSON 损坏按永久失败丢弃（DROP, 不触处理器）"""
+        consumer, fake = _consumer_with_fake()
+        result = await consumer.consume(b"\xff\xfe not json")
+
         assert result is ConsumerResult.DROP
+        assert fake.calls == 0
 
     async def test_duplicate_delivery_is_idempotent(self) -> None:
-        """同一事件重复投递两次均 SUCCESS（at-least-once 重投无重复副作用）"""
+        """同一事件重复投递两次均 SUCCESS 且各驱动处理器一次（幂等由状态机 Lua 吸收）"""
+        consumer, fake = _consumer_with_fake()
         raw = _event_bytes(_valid_event())
-        consumer = ChatIncrementalConsumer()
+
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
+        assert fake.calls == 2

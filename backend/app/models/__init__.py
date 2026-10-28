@@ -22,6 +22,7 @@ from app.models.role import Role
 from app.models.room import Room
 from app.models.room_binding import RoomBinding
 from app.models.staff import Staff
+from app.models.system_config import SystemConfig
 from app.models.user import User
 from app.models.wecom_user import WecomExternalUser
 
@@ -45,6 +46,7 @@ __all__ = [
     "RoomBinding",
     "Role",
     "Staff",
+    "SystemConfig",
     "User",
     "WecomExternalUser",
 ]

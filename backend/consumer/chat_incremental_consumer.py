@@ -4,19 +4,25 @@
 # @File: chat_incremental_consumer.py
 # @Author: 万思磊
 # @Date: 2026/10/15
-# @Desc: 聊天增量消息占位消费者 — 校验事件契约并输出结构化日志, 打通「采集 → 事件流 → 消费」链路。
-#        不写任何业务数据; 后续超时提醒等处理器在本消费者内扩展, 采集侧零改动。
+# @Desc: 聊天增量消息消费者 — 校验事件契约并将消息分类驱动超时提醒回合状态机
+#        （spec: chat-incremental-stream「占位消费者行为」已升级为实装, 契约与幂等保留;
+#        采集侧零改动, 状态机幂等由 reply_timeout_turn.lua 保证）。
 
 import json
 from typing import Any, ClassVar, Dict
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import AsyncSessionLocal
+from app.services.reply_timeout_processor import ReplyTimeoutProcessor
+from app.services.reply_timeout_state import ReplyTimeoutState
 from consumer.base_consumer import BaseConsumer
 from consumer.queue_names import CHAT_INCREMENTAL_QUEUE
 from utils.logger_setup import logger
 
 
 class ChatIncrementalConsumer(BaseConsumer):
-    """聊天增量消息占位消费者: 校验载荷 + 结构化日志摘要, 无业务写入。"""
+    """聊天增量消息消费者：契约校验 → 消息分类 → 回合状态机开/闭。"""
 
     queue_name: ClassVar[str] = CHAT_INCREMENTAL_QUEUE
     max_workers: ClassVar[int] = 2
@@ -53,11 +59,21 @@ class ChatIncrementalConsumer(BaseConsumer):
         payload["last_seq"] = last_seq
         return payload
 
+    def _build_processor(self, db: AsyncSession) -> ReplyTimeoutProcessor:
+        """
+        构造回合处理器（测试注入点）。
+
+        :param db: 数据库会话
+        :type db: AsyncSession
+        :return: 处理器实例
+        :rtype: ReplyTimeoutProcessor
+        """
+        return ReplyTimeoutProcessor(state=ReplyTimeoutState(), db=db)
+
     async def process_message(self, payload: Any) -> None:
         """
-        占位处理: 输出结构化日志摘要(群/日期/条数/游标), 不修改任何业务数据。
-
-        同一事件重复投递仅重复输出日志（幂等），满足 at-least-once 语义。
+        处理增量事件: 消息按发送人分类驱动回合状态机（客户侧开回合, 机器人/绑定员工闭合）。
+        绑定解析只读不写, 无需提交; 同一事件重复投递由状态机 Lua 幂等吸收（at-least-once）。
 
         :param payload: 聊天增量事件字典
         :type payload: Any
@@ -65,10 +81,13 @@ class ChatIncrementalConsumer(BaseConsumer):
         :rtype: None
         """
         event: Dict[str, Any] = payload
+        async with AsyncSessionLocal() as db:
+            summary = await self._build_processor(db).process_event(event)
         logger.bind(
             roomid=event["roomid"],
             room_name=event.get("room_name") or "",
             collect_date=event["collect_date"],
             message_count=len(event["messages"]),
             last_seq=event["last_seq"],
-        ).info("聊天增量事件已消费(占位)")
+            **summary,
+        ).info("聊天增量事件已消费(超时回合)")

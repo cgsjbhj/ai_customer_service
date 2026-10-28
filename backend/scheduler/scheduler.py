@@ -163,6 +163,8 @@ _TASK_MODULES: Tuple[str, ...] = (
     "scheduler.chat_sync.sync_task",
     # 每日企微群成员全量同步（daily_member_sync, 01:05；从采集任务拆出）
     "scheduler.chat_sync.member_sync",
+    # 超时回复提醒扫描（reply_timeout_scan, interval 每分钟；开关/阈值走控制中心动态配置, 默认关闭）
+    "scheduler.reply_timeout.scan_task",
     # 文件兜底定时清理
     # "scheduler.file_cleanup.cleanup_task",
 )

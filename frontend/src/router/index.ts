@@ -72,6 +72,13 @@ const router = createRouter({
           meta: { title: '群绑定管理' },
           component: () => import('@/views/rooms/RoomView.vue'),
         },
+        // 控制中心（动态配置：超时提醒开关/阈值 + 绑定/员工入口聚合）
+        {
+          path: 'console',
+          name: 'console',
+          meta: { title: '控制中心' },
+          component: () => import('@/views/console/ConsoleView.vue'),
+        },
         // 组绑定管理已由统一群绑定取代（直访重定向到群绑定管理）
         {
           path: 'binding-groups',

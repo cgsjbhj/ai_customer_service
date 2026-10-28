@@ -29,4 +29,4 @@
 
 - [x] 5.1 后端全量测试 + 覆盖率 ≥70%：`cd backend && .venv/Scripts/python.exe -m pytest --cov=app --cov-fail-under=70`（1176 passed / 84.87%）；前端 `npx vitest run` 全绿（125 passed，vue-tsc/build 通过）
 - [x] 5.2 迁移演练（本地测试库）：单测跑迁移脚本两次断言幂等（重放新增 0 行 + 软删行复活，`tests/unit/test_migrate_room_bindings.py`）；legacy/unified 双源分派行为一致性已由单测覆盖；真实数据双源对账归并至 5.3 部署窗口执行（本地 .env 指向生产库，脚本禁止本地直跑）
-- [ ] 5.3 部署后验证：legacy/unified 双源对账同日报告 diff 无解析异常；次日报告含未绑定活跃群清单；抽样群绑定口径回复群数回升（对账基线：AI 组承认率 4.8%）；发布说明标注口径跳变（git 提交/MR 由用户操作）
+- [ ] 5.3 部署后验证（2026-10-22 已部署 + 部署窗口幂等重放 inserted=0，窗口期零漂移）：次日报告含未绑定活跃群清单；抽样群绑定口径回复群数回升（对账基线：AI 组承认率 4.8%）；legacy/unified 同日报告 diff 无解析异常；发布说明标注口径跳变（git 提交/MR 由用户操作）

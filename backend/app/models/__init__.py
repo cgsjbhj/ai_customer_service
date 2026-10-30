@@ -20,6 +20,7 @@ from app.models.knowledge import Knowledge
 from app.models.registration_code import RegistrationCode, RegistrationCodeStatus
 from app.models.role import Role
 from app.models.room import Room
+from app.models.reply_timeout_event import ReplyTimeoutEvent
 from app.models.room_binding import RoomBinding
 from app.models.staff import Staff
 from app.models.system_config import SystemConfig
@@ -28,6 +29,7 @@ from app.models.wecom_user import WecomExternalUser
 
 __all__ = [
     "Base",
+    "BindingChangeProposal",
     "BindingGroup",
     "BindingGroupMember",
     "BindingGroupRoom",
@@ -42,6 +44,7 @@ __all__ = [
     "Knowledge",
     "RegistrationCode",
     "RegistrationCodeStatus",
+    "ReplyTimeoutEvent",
     "Room",
     "RoomBinding",
     "Role",

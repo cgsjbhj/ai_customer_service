@@ -25,28 +25,34 @@ def _ctx():
 
 
 class TestSharePushTask:
-    """每日 08:30 报告分享链接推送任务分支覆盖。"""
+    """每日 08:30 报告分享链接推送任务分支覆盖（推送出口 = push_report_markdown, 开关 = 动态配置）。"""
+
+    @staticmethod
+    def _config_cls(enabled: bool) -> MagicMock:
+        svc = MagicMock()
+        svc.get_report_push_config = AsyncMock(return_value=SimpleNamespace(enabled=enabled, receivers=[]))
+        return MagicMock(return_value=svc)
 
     async def test_flag_off_skips(self) -> None:
-        """开关关闭：不查报告、不签发、不推送。"""
+        """推送开关关闭：不查报告、不签发、不推送。"""
         ctx, _ = _ctx()
-        with patch.multiple(_PUSH_MOD, settings=SimpleNamespace(REPORT_SHARE_AUTO_PUSH=False)):
-            await daily_chat_report_share_push(ctx)  # settings 之外的路径不触发即通过
+        with patch.multiple(_PUSH_MOD, SystemConfigService=self._config_cls(False)):
+            await daily_chat_report_share_push(ctx)  # 其余路径不触发即通过
 
     async def test_no_reports_skips(self) -> None:
         """前一日无成功报告：跳过推送。"""
         ctx, _ = _ctx()
         repo = MagicMock()
         repo.list_succeeded_by_date = AsyncMock(return_value=[])
-        send = AsyncMock()
+        push = AsyncMock()
         with patch.multiple(
             _PUSH_MOD,
-            settings=SimpleNamespace(REPORT_SHARE_AUTO_PUSH=True),
+            SystemConfigService=self._config_cls(True),
             ChatAnalysisReportRepository=MagicMock(return_value=repo),
-            send_markdown_to_configured=send,
+            push_report_markdown=push,
         ):
             await daily_chat_report_share_push(ctx)
-        send.assert_not_awaited()
+        push.assert_not_awaited()
 
     async def test_multi_slots_aggregated_into_one_message(self) -> None:
         """多时段报告：逐时段签发，汇总为一条企微消息。"""
@@ -64,19 +70,19 @@ class TestSharePushTask:
                 ("https://cos/eve.html", True),
             ]
         )
-        send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
+        push = AsyncMock(return_value=True)
         with patch.multiple(
             _PUSH_MOD,
-            settings=SimpleNamespace(REPORT_SHARE_AUTO_PUSH=True),
+            SystemConfigService=self._config_cls(True),
             ChatAnalysisReportRepository=MagicMock(return_value=repo),
             ChatReportShareService=MagicMock(return_value=service),
-            send_markdown_to_configured=send,
+            push_report_markdown=push,
         ):
             await daily_chat_report_share_push(ctx)
 
         assert service.create_or_reuse.await_count == 2
-        send.assert_awaited_once()
-        content = send.await_args.args[0]
+        push.assert_awaited_once()
+        content = push.await_args.args[1]
         assert "https://cos/day.html" in content
         assert "https://cos/eve.html" in content
 
@@ -91,19 +97,19 @@ class TestSharePushTask:
         repo.list_succeeded_by_date = AsyncMock(return_value=reports)
         service = MagicMock()
         service.create_or_reuse = AsyncMock(side_effect=[RuntimeError("cos down"), ("https://cos/eve.html", False)])
-        send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
+        push = AsyncMock(return_value=True)
         with patch.multiple(
             _PUSH_MOD,
-            settings=SimpleNamespace(REPORT_SHARE_AUTO_PUSH=True),
+            SystemConfigService=self._config_cls(True),
             ChatAnalysisReportRepository=MagicMock(return_value=repo),
             ChatReportShareService=MagicMock(return_value=service),
-            send_markdown_to_configured=send,
+            push_report_markdown=push,
         ):
             await daily_chat_report_share_push(ctx)
 
         db.rollback.assert_awaited_once()
-        send.assert_awaited_once()
-        content = send.await_args.args[0]
+        push.assert_awaited_once()
+        content = push.await_args.args[1]
         assert "https://cos/eve.html" in content
         assert "https://cos/day.html" not in content
 
@@ -114,16 +120,16 @@ class TestSharePushTask:
         repo.list_succeeded_by_date = AsyncMock(return_value=[SimpleNamespace(time_slot="day")])
         service = MagicMock()
         service.create_or_reuse = AsyncMock(side_effect=RuntimeError("cos down"))
-        send = AsyncMock()
+        push = AsyncMock()
         with patch.multiple(
             _PUSH_MOD,
-            settings=SimpleNamespace(REPORT_SHARE_AUTO_PUSH=True),
+            SystemConfigService=self._config_cls(True),
             ChatAnalysisReportRepository=MagicMock(return_value=repo),
             ChatReportShareService=MagicMock(return_value=service),
-            send_markdown_to_configured=send,
+            push_report_markdown=push,
         ):
             await daily_chat_report_share_push(ctx)
-        send.assert_not_awaited()
+        push.assert_not_awaited()
 
 
 class TestShareCleanupTask:

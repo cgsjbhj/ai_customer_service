@@ -21,7 +21,7 @@ import type { DataTableColumns, FormInst, FormRules, SelectOption } from 'naive-
 import { message } from '@/plugins/naive-ui'
 import { listDepartments } from '@/api/modules/department'
 import type { DepartmentPublic } from '@/api/modules/department'
-import { createStaff, deleteStaff, listStaff, updateStaff } from '@/api/modules/staff'
+import { createStaff, deleteStaff, listStaff, syncStaffDirectory, updateStaff } from '@/api/modules/staff'
 import type { StaffPublic } from '@/api/modules/staff'
 
 // ── 状态 ──────────────────────────────────────────────
@@ -208,6 +208,24 @@ async function onSave(): Promise<void> {
   }
 }
 
+const dirSyncing = ref(false)
+
+async function onSyncDirectory(): Promise<void> {
+  dirSyncing.value = true
+  try {
+    const res = await syncStaffDirectory()
+    const suffix = res.added_sample.length ? `（新增如 ${res.added_sample[0]}）` : ''
+    message.success(
+      `同步完成：通讯录 ${res.directory_total} 人，新增注册 ${res.added} 人${suffix}，标记离职 ${res.deactivated} 人，现有员工 ${res.staff_total} 人`,
+    )
+    await load(false)
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    dirSyncing.value = false
+  }
+}
+
 async function onDelete(row: StaffPublic): Promise<void> {
   await deleteStaff(row.id)
   message.success('已删除')
@@ -243,7 +261,10 @@ onMounted(() => {
           />
           <n-button type="primary" @click="onSearch">搜索</n-button>
         </n-space>
-        <n-button type="primary" @click="openCreate">新增员工</n-button>
+        <n-space align="center" :size="8">
+          <n-button ghost :loading="dirSyncing" @click="onSyncDirectory">一键同步通讯录</n-button>
+          <n-button type="primary" @click="openCreate">新增员工</n-button>
+        </n-space>
       </n-space>
     </n-card>
 

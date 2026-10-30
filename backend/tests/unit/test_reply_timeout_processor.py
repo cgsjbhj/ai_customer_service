@@ -30,6 +30,14 @@ class FakeState:
         return True
 
 
+class FakeDb(MagicMock):
+    """execute 为 AsyncMock 的 db 替身（事件回填 UPDATE 可 await）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.execute = AsyncMock()
+
+
 def _event(messages: List[Dict[str, Any]], roomid: str = "wr_1") -> Dict[str, Any]:
     return {
         "collect_date": "2026-10-27",
@@ -58,7 +66,7 @@ async def _run(
     repo_cls = MagicMock()
     repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
     with patch("app.services.reply_timeout_processor.RoomBindingRepository", repo_cls):
-        summary = await ReplyTimeoutProcessor(state=state, db=MagicMock()).process_event(_event(messages))
+        summary = await ReplyTimeoutProcessor(state=state, db=FakeDb()).process_event(_event(messages))
     return state, summary
 
 

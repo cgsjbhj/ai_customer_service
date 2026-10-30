@@ -165,6 +165,8 @@ _TASK_MODULES: Tuple[str, ...] = (
     "scheduler.chat_sync.member_sync",
     # 超时回复提醒扫描（reply_timeout_scan, interval 每分钟；开关/阈值走控制中心动态配置, 默认关闭）
     "scheduler.reply_timeout.scan_task",
+    # 绑定自动维护（binding_sync_check 02:30 全量比对 + binding_sync_digest 02:35 摘要；mode 默认 review）
+    "scheduler.binding_sync.sync_task",
     # 文件兜底定时清理
     # "scheduler.file_cleanup.cleanup_task",
 )

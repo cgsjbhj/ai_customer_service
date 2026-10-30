@@ -6,7 +6,7 @@
 # @Date: 2026/10/27
 # @Desc: 控制中心动态配置契约 — 通用键值读取 + 超时提醒配置读写
 
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -36,3 +36,17 @@ class ReplyTimeoutSaveRequest(BaseModel):
 
     enabled: bool = Field(description="提醒开关")
     threshold_seconds: int = Field(description="超时阈值（秒, 60-3600）")
+
+
+class ReportPushConfigResponse(BaseModel):
+    """报告推送生效配置。"""
+
+    enabled: bool = Field(description="推送开关")
+    receivers: List[str] = Field(description="接收人 wx_user_id 列表（未配置回落环境变量值）")
+
+
+class ReportPushSaveRequest(BaseModel):
+    """报告推送配置保存请求。"""
+
+    enabled: bool = Field(description="推送开关")
+    receivers: List[str] = Field(description="接收人 wx_user_id 列表（须为在职员工）")

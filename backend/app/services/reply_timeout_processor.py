@@ -8,11 +8,12 @@
 #        客户侧(3/4)开/归入回合；机器人(1)或绑定并集内员工(2)闭合回合。
 #        有效回复口径与报告配对算法同源（用户锁定：1机器人/2绑定员工均算）。
 
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.room_binding import RoomBindingRepository
+from app.services.reply_timeout_rules import is_whitelisted
 from app.services.reply_timeout_state import ReplyTimeoutState
 
 # sender_type 语义（fetcher 侧已标注）：1=机器人 2=员工 3=客户 4=未知（视同客户侧）
@@ -26,9 +27,15 @@ _CUSTOMER_SIDE_TYPES = {SENDER_CUSTOMER, SENDER_UNKNOWN}
 class ReplyTimeoutProcessor:
     """单事件处理器：一条增量事件 = 一个群的一批时序消息 → 状态机开/闭回合。"""
 
-    def __init__(self, state: ReplyTimeoutState, db: AsyncSession) -> None:
+    def __init__(
+        self,
+        state: ReplyTimeoutState,
+        db: AsyncSession,
+        custom_whitelist: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         self.state = state
         self.db = db
+        self.custom_whitelist = custom_whitelist
 
     async def _resolve_responders(self, roomid: str) -> Set[str]:
         """
@@ -65,7 +72,11 @@ class ReplyTimeoutProcessor:
             sender_type = msg.get("sender_type", SENDER_UNKNOWN)
             from_user: str = msg.get("from_user") or ""
             if sender_type in _CUSTOMER_SIDE_TYPES:
-                excerpt = str(msg.get("content") or "").strip() or f"[{msg.get('msgtype', 'msg')}]"
+                content = str(msg.get("content") or "").strip()
+                if is_whitelisted(content, self.custom_whitelist):
+                    summary["skipped"] += 1
+                    continue  # 结束语白名单: 不开回合（spec: reply-timeout-rules）
+                excerpt = content or f"[{msg.get('msgtype', 'msg')}]"
                 await self.state.on_customer_message(
                     roomid=roomid,
                     turn_id=str(msg["msgid"]),
@@ -75,10 +86,39 @@ class ReplyTimeoutProcessor:
                 )
                 summary["customer"] += 1
             elif sender_type == SENDER_ROBOT or (sender_type == SENDER_STAFF and from_user in responders):
-                await self.state.on_valid_reply(roomid)
+                closed = await self.state.on_valid_reply(roomid)
+                if closed:
+                    await self._mark_events_replied(roomid, int(msg["msgtime"]))
                 summary["valid_reply"] += 1
             elif sender_type == SENDER_STAFF:
                 summary["ignored_staff"] += 1
             else:
                 summary["skipped"] += 1
         return summary
+
+    async def _mark_events_replied(self, roomid: str, replied_at_ms: int) -> None:
+        """
+        回合被有效回复闭合：该群 pending_reply 事件回填 replied + 回复时间。
+
+        :param roomid: 群 ID
+        :type roomid: str
+        :param replied_at_ms: 回复消息毫秒时间戳
+        :type replied_at_ms: int
+        :return: None
+        :rtype: None
+        """
+        from datetime import datetime, timezone
+
+        from sqlalchemy import update
+
+        from app.models.reply_timeout_event import ReplyTimeoutEvent
+
+        await self.db.execute(
+            update(ReplyTimeoutEvent)
+            .where(
+                ReplyTimeoutEvent.roomid == roomid,
+                ReplyTimeoutEvent.status == "pending_reply",
+                ReplyTimeoutEvent.is_deleted == 0,
+            )
+            .values(status="replied", replied_at=datetime.fromtimestamp(replied_at_ms / 1000, tz=timezone.utc))
+        )

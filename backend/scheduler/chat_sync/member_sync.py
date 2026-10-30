@@ -14,9 +14,11 @@ import os
 from datetime import timedelta
 from typing import Any, Dict, Tuple, Union
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.database import AsyncSessionLocal
+from app.models.room import Room
 from app.repositories.chat_record import ChatRecordRepository
 from app.repositories.wecom_user import WecomExternalUserRepository
 from scheduler.chat_sync.room_detail_cache import RoomDetailCache
@@ -126,6 +128,13 @@ async def sync_known_room_members(
                     target_userid=target_userid,
                     update_existing=True,
                 )
+                # 群名回流：企微侧改名（负责人交接改代号）同步到 rooms 主数据（仅变化时命中行）
+                if group_name:
+                    await s.execute(
+                        update(Room)
+                        .where(Room.roomid == roomid, Room.room_name != group_name)
+                        .values(room_name=group_name)
+                    )
                 synced_count += 1
 
             except Exception:

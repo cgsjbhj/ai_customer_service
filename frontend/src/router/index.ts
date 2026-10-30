@@ -79,6 +79,20 @@ const router = createRouter({
           meta: { title: '控制中心' },
           component: () => import('@/views/console/ConsoleView.vue'),
         },
+        // 绑定变更审核（binding-sync：群名改名→绑定漂移提案，管理员同意即应用）
+        {
+          path: 'binding-sync-review',
+          name: 'binding-sync-review',
+          meta: { title: '绑定变更审核' },
+          component: () => import('@/views/binding-sync/BindingSyncReviewView.vue'),
+        },
+        // 超时记录（reply-timeout-rules：按人提醒留痕 + 回复状态）
+        {
+          path: 'timeout-records',
+          name: 'timeout-records',
+          meta: { title: '超时记录' },
+          component: () => import('@/views/timeout-records/TimeoutRecordsView.vue'),
+        },
         // 组绑定管理已由统一群绑定取代（直访重定向到群绑定管理）
         {
           path: 'binding-groups',

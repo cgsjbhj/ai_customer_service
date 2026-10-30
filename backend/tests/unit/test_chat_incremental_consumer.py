@@ -8,6 +8,7 @@
 
 import json
 from typing import Any, Dict, List, Tuple
+from unittest.mock import AsyncMock, patch
 
 from consumer.base_consumer import ConsumerResult
 from consumer.chat_incremental_consumer import ChatIncrementalConsumer
@@ -135,3 +136,57 @@ class TestConsume:
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
         assert fake.calls == 2
+
+
+class TestRoomNameBackflow:
+    """群名回流钩子（binding-sync D1）：改名更新 rooms + 触发绑定检查；失败隔离。"""
+
+    @staticmethod
+    def _event(room_name: str, roomid: str = "wr_bf") -> Dict[str, Any]:
+        return {
+            "collect_date": "2026-10-30",
+            "roomid": roomid,
+            "room_name": room_name,
+            "messages": [],
+            "last_seq": 1,
+        }
+
+    async def test_rename_updates_room_and_triggers_check(self, db_session) -> None:
+        """事件名 ≠ rooms 名：更新主数据并触发绑定检查（旧名/新名透传）。"""
+        from sqlalchemy import select as sa_select
+
+        from app.models.room import Room
+
+        db_session.add(Room(roomid="wr_bf", room_name="Z（贝）旧名群"))
+        await db_session.flush()
+        checker = AsyncMock()
+        with patch("consumer.chat_incremental_consumer.BindingSyncService") as svc_cls:
+            svc_cls.return_value.check_room = checker
+            await ChatIncrementalConsumer()._backflow_room_name(db_session, self._event("1Z（高）新名群"))
+
+        room = (await db_session.execute(sa_select(Room).where(Room.roomid == "wr_bf"))).scalars().first()
+        assert room.room_name == "1Z（高）新名群"
+        checker.assert_awaited_once_with("wr_bf", "Z（贝）旧名群", "1Z（高）新名群")
+
+    async def test_same_name_skips_check(self, db_session) -> None:
+        """事件名与 rooms 名一致：不触发绑定检查。"""
+        from app.models.room import Room
+
+        db_session.add(Room(roomid="wr_bf", room_name="同名群"))
+        await db_session.flush()
+        checker = AsyncMock()
+        with patch("consumer.chat_incremental_consumer.BindingSyncService") as svc_cls:
+            svc_cls.return_value.check_room = checker
+            await ChatIncrementalConsumer()._backflow_room_name(db_session, self._event("同名群"))
+
+        checker.assert_not_awaited()
+
+    async def test_check_failure_isolated(self, db_session) -> None:
+        """绑定检查抛异常：回滚且不向外抛（回流属次要语义）。"""
+        from app.models.room import Room
+
+        db_session.add(Room(roomid="wr_bf", room_name="旧名"))
+        await db_session.flush()
+        with patch("consumer.chat_incremental_consumer.BindingSyncService") as svc_cls:
+            svc_cls.return_value.check_room = AsyncMock(side_effect=RuntimeError("boom"))
+            await ChatIncrementalConsumer()._backflow_room_name(db_session, self._event("新名"))  # 不抛即通过

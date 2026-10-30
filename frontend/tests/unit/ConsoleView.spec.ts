@@ -14,11 +14,43 @@ import { mount, flushPromises } from '@vue/test-utils'
 const configApi = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockSave: vi.fn(),
+  mockGetPush: vi.fn(),
+  mockSavePush: vi.fn(),
 }))
 
 vi.mock('@/api/modules/system-config', () => ({
   getReplyTimeoutConfig: configApi.mockGet,
   saveReplyTimeoutConfig: configApi.mockSave,
+  getReportPushConfig: configApi.mockGetPush,
+  saveReportPushConfig: configApi.mockSavePush,
+}))
+
+const staffApi = vi.hoisted(() => ({
+  mockList: vi.fn(),
+}))
+
+vi.mock('@/api/modules/staff', () => ({
+  listStaff: staffApi.mockList,
+}))
+
+const syncApi = vi.hoisted(() => ({
+  mockStatus: vi.fn(),
+  mockMode: vi.fn(),
+}))
+
+vi.mock('@/api/modules/binding-sync', () => ({
+  getBindingSyncStatus: syncApi.mockStatus,
+  saveBindingMode: syncApi.mockMode,
+}))
+
+const trApi = vi.hoisted(() => ({ mockGet: vi.fn(), mockSave: vi.fn() }))
+const agApi = vi.hoisted(() => ({ mockGet: vi.fn(), mockSave: vi.fn() }))
+
+vi.mock('@/api/modules/reply-timeout', () => ({
+  getTimeoutRules: trApi.mockGet,
+  saveTimeoutRules: trApi.mockSave,
+  getAdminGroupConfig: agApi.mockGet,
+  saveAdminGroupConfig: agApi.mockSave,
 }))
 
 vi.mock('@/plugins/naive-ui', () => ({
@@ -50,6 +82,18 @@ describe('ConsoleView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     push.mockReset()
+    configApi.mockGet.mockResolvedValue({ enabled: false, threshold_seconds: 900 })
+    configApi.mockGetPush.mockResolvedValue({ enabled: false, receivers: [] })
+    syncApi.mockStatus.mockResolvedValue({ mode: 'review', pending_count: 0, is_default_rules: true })
+    trApi.mockGet.mockResolvedValue({ rules: [], whitelist: [] })
+    agApi.mockGet.mockResolvedValue({ enabled: false, webhook_url: '' })
+    staffApi.mockList.mockResolvedValue({
+      items: [
+        { id: 1, wx_user_id: 'a', name: '甲', is_active: true },
+        { id: 2, wx_user_id: 'b', name: '乙', is_active: true },
+      ],
+      total: 2,
+    })
   })
 
   it('挂载加载配置并回显', async () => {
@@ -61,6 +105,25 @@ describe('ConsoleView', () => {
     const setup: SetupState = wrapper.vm.$.setupState
     expect(setup.enabled).toBe(true)
     expect(setup.thresholdSeconds).toBe(600)
+  })
+
+  it('报告推送：加载回显 + 保存携带接收人', async () => {
+    configApi.mockGetPush.mockResolvedValueOnce({ enabled: false, receivers: ['a'] })
+    configApi.mockSavePush.mockResolvedValueOnce({ enabled: true, receivers: ['a', 'b'] })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const setup: SetupState = wrapper.vm.$.setupState
+    expect(setup.pushReceivers).toEqual(['a'])
+    setup.pushEnabled = true
+    setup.pushReceivers = ['a', 'b']
+    await setup.onSavePush()
+    await flushPromises()
+
+    expect(configApi.mockSavePush).toHaveBeenCalledWith({ enabled: true, receivers: ['a', 'b'] })
+    expect(setup.pushReceivers).toEqual(['a', 'b'])
+    // 员工选项来自在职员工列表
+    expect(setup.staffOptions).toHaveLength(2)
   })
 
   it('保存携带开关与阈值并回显新值', async () => {
@@ -96,3 +159,4 @@ describe('ConsoleView', () => {
     expect(push).toHaveBeenCalledWith({ name: 'rooms' })
   })
 })
+

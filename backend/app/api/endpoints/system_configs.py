@@ -15,6 +15,8 @@ from app.schemas.common import ApiResponse, success
 from app.schemas.system_config import (
     ReplyTimeoutConfigResponse,
     ReplyTimeoutSaveRequest,
+    ReportPushConfigResponse,
+    ReportPushSaveRequest,
     SystemConfigGetRequest,
     SystemConfigValueResponse,
 )
@@ -53,3 +55,71 @@ async def save_reply_timeout_config(
     )
     await db.commit()
     return success(ReplyTimeoutConfigResponse(enabled=config.enabled, threshold_seconds=config.threshold_seconds))
+
+
+@router.post("/system-configs/report-push/get")
+async def get_report_push_config(db: AsyncSession = Depends(get_db)) -> ApiResponse[ReportPushConfigResponse]:
+    """报告推送生效配置（开关 + 接收人, 未配置回落环境变量）。"""
+    config = await SystemConfigService(db).get_report_push_config()
+    return success(ReportPushConfigResponse(enabled=config.enabled, receivers=config.receivers))
+
+
+@router.post("/system-configs/report-push/save")
+async def save_report_push_config(
+    req: ReportPushSaveRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[ReportPushConfigResponse]:
+    """保存报告推送配置（接收人须为在职员工, 非法整体拒绝; 下一轮推送任务生效）。"""
+    config = await SystemConfigService(db).save_report_push(
+        enabled=req.enabled,
+        receivers=req.receivers,
+        updated_by=user.username,
+    )
+    await db.commit()
+    return success(ReportPushConfigResponse(enabled=config.enabled, receivers=config.receivers))
+
+
+@router.post("/system-configs/timeout-rules/get")
+async def get_timeout_rules(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
+    """读超时规则集与自定义白名单（未配置返回空列表 = 全员默认档）。"""
+    rules, whitelist = await SystemConfigService(db).get_timeout_rules()
+    return success({"rules": rules, "whitelist": whitelist})
+
+
+@router.post("/system-configs/timeout-rules/save")
+async def save_timeout_rules(
+    req: dict,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """保存超时规则集与白名单（整体替换；在职/阈值/模式校验非法整体拒绝；热生效）。"""
+    rules, whitelist = await SystemConfigService(db).save_timeout_rules(
+        rules=req.get("rules", []),
+        whitelist=req.get("whitelist", []),
+        updated_by=user.username,
+    )
+    await db.commit()
+    return success({"rules": rules, "whitelist": whitelist})
+
+
+@router.post("/system-configs/timeout-admin-group/get")
+async def get_admin_group(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
+    """管理群推送配置（开关 + webhook 地址）。"""
+    return success(await SystemConfigService(db).get_admin_group_config())
+
+
+@router.post("/system-configs/timeout-admin-group/save")
+async def save_admin_group(
+    req: dict,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """保存管理群推送配置（地址 https:// 校验；热生效）。"""
+    value = await SystemConfigService(db).save_admin_group_config(
+        enabled=bool(req.get("enabled", False)),
+        webhook_url=str(req.get("webhook_url", "") or ""),
+        updated_by=user.username,
+    )
+    await db.commit()
+    return success(value)

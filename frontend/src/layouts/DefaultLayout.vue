@@ -88,6 +88,8 @@ const menuOptions: MenuOption[] = [
       { label: '员工管理', key: 'staff', icon: renderIcon(UserOutlined) },
       { label: '群绑定管理', key: 'rooms', icon: renderIcon(WechatOutlined) },
       { label: '控制中心', key: 'console', icon: renderIcon(ControlOutlined) },
+      { label: '绑定变更审核', key: 'binding-sync-review', icon: renderIcon(SafetyCertificateOutlined) },
+      { label: '超时记录', key: 'timeout-records', icon: renderIcon(BarChartOutlined) },
       { label: '角色权限', key: 'roles', icon: renderIcon(SafetyCertificateOutlined) },
       { label: '授权码管理', key: 'registration-codes', icon: renderIcon(KeyOutlined) },
     ],

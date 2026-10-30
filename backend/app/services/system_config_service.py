@@ -8,17 +8,28 @@
 #        读侧由周期任务每轮现读（免缓存, 改完即生效）
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import AppException
+from app.repositories.staff import StaffRepository
 from app.repositories.system_config import SystemConfigRepository
 
 # ── 超时提醒配置键（spec: system-config「超时配置项」） ──
 KEY_ENABLED = "reply_timeout.enabled"
 KEY_THRESHOLD = "reply_timeout.threshold_seconds"
 KEY_ROOM_OVERRIDES = "reply_timeout.room_overrides"
+# ── 超时规则与白名单（spec: system-config「超时配置项」v2, change: reply-timeout-rules） ──
+KEY_TIMEOUT_RULES = "reply_timeout.rules"
+KEY_TIMEOUT_WHITELIST = "reply_timeout.whitelist"
+# ── 管理群推送（spec: system-config, change: timeout-admin-group-push） ──
+KEY_ADMIN_GROUP = "reply_timeout.admin_group"
+
+# ── 报告推送配置键（spec: system-config「报告推送配置项」，console-push-config） ──
+KEY_REPORT_PUSH_ENABLED = "report_push.enabled"
+KEY_REPORT_PUSH_RECEIVERS = "report_push.receivers"
 
 # 代码内置默认：开关默认关闭（上线安全），阈值 900s（用户锁定口径）
 DEFAULT_ENABLED = False
@@ -134,3 +145,188 @@ class SystemConfigService:
         if room_overrides is not None:
             await self.repo.upsert(KEY_ROOM_OVERRIDES, room_overrides, updated_by)
         return ReplyTimeoutConfig(enabled=enabled, threshold_seconds=threshold_seconds)
+
+    async def get_timeout_rules(self) -> Tuple[List[Any], List[Any]]:
+        """
+        读超时规则集与自定义白名单（未配置回落空列表 = 无自定义, 全员默认档 + 仅预置词库）。
+
+        :return: (rules, whitelist)
+        :rtype: Tuple[List[Any], List[Any]]
+        """
+        rules = await self.repo.get_value(KEY_TIMEOUT_RULES, [])
+        whitelist = await self.repo.get_value(KEY_TIMEOUT_WHITELIST, [])
+        if not isinstance(rules, list):
+            rules = []
+        if not isinstance(whitelist, list):
+            whitelist = []
+        return rules, whitelist
+
+    async def save_timeout_rules(
+        self,
+        rules: List[Dict[str, Any]],
+        whitelist: List[Dict[str, Any]],
+        updated_by: Optional[str] = None,
+    ) -> Tuple[List[Any], List[Any]]:
+        """
+        保存超时规则集与白名单（整体替换；在职/阈值/mode 校验非法整体拒绝）。
+
+        :param rules: 规则集 [{name, staff_wx_ids, threshold_seconds, room_keyword?, schedule?, notify_wx_ids?}]
+        :type rules: List[Dict[str, Any]]
+        :param whitelist: 自定义白名单 [{word, mode: contains|exact}]
+        :type whitelist: List[Dict[str, Any]]
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: (rules, whitelist)
+        :rtype: Tuple[List[Any], List[Any]]
+        :raises AppException: 结构/在职/阈值/模式非法
+        """
+        all_wx: List[str] = []
+        for rule in rules:
+            threshold = rule.get("threshold_seconds")
+            if (
+                not isinstance(rule.get("name"), str)
+                or not rule.get("name", "").strip()
+                or not isinstance(threshold, int)
+                or isinstance(threshold, bool)
+                or not (THRESHOLD_MIN_SECONDS <= threshold <= THRESHOLD_MAX_SECONDS)
+            ):
+                raise AppException(
+                    code=400, message=f"非法规则（名称/阈值 60-3600）: {rule.get('name')}", status_code=400
+                )
+            staff = rule.get("staff_wx_ids")
+            if not isinstance(staff, list) or not staff or not all(isinstance(x, str) and x.strip() for x in staff):
+                raise AppException(code=400, message=f"规则 {rule['name']} 负责人集合非法", status_code=400)
+            all_wx.extend(staff)
+            notify = rule.get("notify_wx_ids")
+            if notify is not None:
+                if not isinstance(notify, list) or not all(isinstance(x, str) and x.strip() for x in notify):
+                    raise AppException(code=400, message=f"规则 {rule['name']} 通知对象非法", status_code=400)
+                all_wx.extend(notify)
+        for entry in whitelist:
+            if (
+                not isinstance(entry.get("word"), str)
+                or not entry["word"].strip()
+                or entry.get("mode")
+                not in (
+                    "contains",
+                    "exact",
+                )
+            ):
+                raise AppException(code=400, message=f"非法白名单条目: {entry.get('word')}", status_code=400)
+        staff_map = await StaffRepository(self.repo.db).map_active_by_wx_user_ids(sorted(set(all_wx)))
+        missing = [w for w in sorted(set(all_wx)) if w not in staff_map]
+        if missing:
+            raise AppException(
+                code=400,
+                message=f"规则账号不存在或已离职: {', '.join(missing)}",
+                status_code=400,
+            )
+        await self.repo.upsert(KEY_TIMEOUT_RULES, rules, updated_by)
+        await self.repo.upsert(KEY_TIMEOUT_WHITELIST, whitelist, updated_by)
+        return rules, whitelist
+
+    async def get_report_push_config(self) -> "ReportPushConfig":
+        """
+        读报告推送生效配置（开关 + 接收人, 未配置回落环境变量, 异常值回落默认）。
+
+        :return: 生效配置
+        :rtype: ReportPushConfig
+        """
+        enabled = await self.repo.get_value(KEY_REPORT_PUSH_ENABLED, settings.REPORT_SHARE_AUTO_PUSH)
+        receivers = await self.repo.get_value(KEY_REPORT_PUSH_RECEIVERS, list(settings.WEWORK_BOT_RECEIVERS))
+        if not isinstance(enabled, bool):
+            enabled = bool(settings.REPORT_SHARE_AUTO_PUSH)
+        if not isinstance(receivers, list) or not all(isinstance(r, str) and r.strip() for r in receivers):
+            receivers = list(settings.WEWORK_BOT_RECEIVERS)
+        return ReportPushConfig(enabled=enabled, receivers=sorted(set(receivers)))
+
+    async def save_report_push(
+        self,
+        enabled: bool,
+        receivers: List[str],
+        updated_by: Optional[str] = None,
+    ) -> "ReportPushConfig":
+        """
+        写报告推送配置（接收人逐个校验在职, 非法整体拒绝）。
+
+        :param enabled: 推送开关
+        :type enabled: bool
+        :param receivers: 接收人 wx_user_id 列表
+        :type receivers: List[str]
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: 生效配置
+        :rtype: ReportPushConfig
+        :raises AppException: 开关类型非法或接收人不存在/已离职
+        """
+        if not isinstance(enabled, bool):
+            raise AppException(code=400, message="开关必须为布尔值", status_code=400)
+        cleaned = sorted({r.strip() for r in receivers if isinstance(r, str) and r.strip()})
+        if not cleaned:
+            raise AppException(code=400, message="接收人列表不能为空", status_code=400)
+        staff_map = await StaffRepository(self.repo.db).map_active_by_wx_user_ids(cleaned)
+        missing = [r for r in cleaned if r not in staff_map]
+        if missing:
+            raise AppException(
+                code=400,
+                message=f"以下接收人不存在或已离职: {', '.join(missing)}",
+                status_code=400,
+            )
+        await self.repo.upsert(KEY_REPORT_PUSH_ENABLED, enabled, updated_by)
+        await self.repo.upsert(KEY_REPORT_PUSH_RECEIVERS, cleaned, updated_by)
+        return ReportPushConfig(enabled=enabled, receivers=cleaned)
+
+    async def get_admin_group_config(self) -> Dict[str, Any]:
+        """
+        读管理群推送配置（未配置回落关闭+空地址）。
+
+        :return: {enabled, webhook_url}
+        :rtype: Dict[str, Any]
+        """
+        value = await self.repo.get_value(KEY_ADMIN_GROUP, {})
+        if not isinstance(value, dict):
+            value = {}
+        return {
+            "enabled": bool(value.get("enabled", False)),
+            "webhook_url": str(value.get("webhook_url", "") or ""),
+        }
+
+    async def save_admin_group_config(
+        self, enabled: bool, webhook_url: str, updated_by: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        保存管理群推送配置（webhook 地址须 https:// 开头, 非法拒绝）。
+
+        :param enabled: 开关
+        :type enabled: bool
+        :param webhook_url: 群机器人地址
+        :type webhook_url: str
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: {enabled, webhook_url}
+        :rtype: Dict[str, Any]
+        :raises AppException: 地址格式非法或开启时地址为空
+        """
+        if not isinstance(enabled, bool):
+            raise AppException(code=400, message="开关必须为布尔值", status_code=400)
+        url = webhook_url.strip()
+        if enabled and not url.startswith("https://"):
+            raise AppException(code=400, message="开启推送时 webhook 地址须为 https:// 开头", status_code=400)
+        if url and not url.startswith("https://"):
+            raise AppException(code=400, message="webhook 地址须为 https:// 开头", status_code=400)
+        value = {"enabled": enabled, "webhook_url": url}
+        await self.repo.upsert(KEY_ADMIN_GROUP, value, updated_by)
+        return value
+
+
+@dataclass
+class ReportPushConfig:
+    """
+    报告推送生效配置（推送任务每轮读取）。
+
+    :ivar enabled: 推送开关
+    :ivar receivers: 接收人 wx_user_id 列表（排序去重）
+    """
+
+    enabled: bool
+    receivers: List[str]

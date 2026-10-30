@@ -9,14 +9,14 @@
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from app.core.config import settings
-from app.core.wecom_app_client import send_markdown_to_configured
 from app.repositories.chat_analysis_report import MONTH_SLOT
 from app.services.chat_analysis_monthly import ChatAnalysisMonthlyService
 from app.services.chat_report_share_service import (
     ChatReportShareService,
     build_monthly_push_content,
 )
+from app.services.report_push_service import push_report_markdown
+from app.services.system_config_service import SystemConfigService
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
 
@@ -52,20 +52,16 @@ async def push_monthly_report(db: Any, month_start: date) -> None:
     """
     try:
         share_url, _ = await ChatReportShareService(db).create_or_reuse(_month_end(month_start).isoformat(), MONTH_SLOT)
-        result = await send_markdown_to_configured(
-            build_monthly_push_content(share_url, month_start.year, month_start.month)
+        pushed = await push_report_markdown(
+            db,
+            build_monthly_push_content(share_url, month_start.year, month_start.month),
+            label="月报分享链接推送",
         )
-        if result.ok:
+        if pushed:
             logger.info(
                 "月报分享链接推送成功: month={}-{:02d}",
                 month_start.year,
                 month_start.month,
-            )
-        else:
-            logger.warning(
-                "月报分享链接推送失败: month={} errmsg={}",
-                month_start.isoformat(),
-                result.errmsg,
             )
     except Exception:
         logger.exception(
@@ -100,7 +96,7 @@ async def run_monthly_chat_analysis_report(ctx: TaskContext) -> None:
     if outcome != "succeeded":
         logger.warning("月报生成未成功，跳过推送: month={}", month_start.isoformat())
         return
-    if not settings.REPORT_SHARE_AUTO_PUSH:
-        logger.info("月报分享链接推送跳过：REPORT_SHARE_AUTO_PUSH=false")
+    if not (await SystemConfigService(ctx.db).get_report_push_config()).enabled:
+        logger.info("月报分享链接推送跳过：推送开关关闭")
         return
     await push_monthly_report(ctx.db, month_start)

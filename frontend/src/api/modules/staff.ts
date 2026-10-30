@@ -64,3 +64,17 @@ export function updateStaff(data: StaffUpdate): Promise<StaffPublic> {
 export function deleteStaff(id: number): Promise<StaffPublic> {
   return request.post('/staff/delete', { id }) as unknown as Promise<StaffPublic>
 }
+
+export interface DirectorySyncResult {
+  directory_total: number
+  added: number
+  added_sample: string[]
+  deactivated: number
+  deactivated_sample: string[]
+  staff_total: number
+}
+
+/** 一键同步企微通讯录：注册缺失员工 + 通讯录已消失员工标记离职 */
+export function syncStaffDirectory(): Promise<DirectorySyncResult> {
+  return request.post('/staff/directory-sync') as unknown as Promise<DirectorySyncResult>
+}

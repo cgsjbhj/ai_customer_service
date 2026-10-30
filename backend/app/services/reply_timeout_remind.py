@@ -7,16 +7,26 @@
 # @Desc: 超时提醒路由与聚合推送 — 统一绑定解析路由接收人（单人→负责人, 多人/部门→全员），
 #        按人聚合名下全部超时群为一条企微应用 markdown（推送失败不中断其余接收人）。
 
-from typing import Any, Awaitable, Callable, Dict, List, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.wecom_app_client import get_wecom_client
+from app.core.wecom_webhook_client import send_group_markdown
 from app.repositories.room_binding import RoomBindingRepository
 from app.services.reply_timeout_state import TimedOutTurn
 from utils.logger_setup import logger
 
 PushFunc = Callable[[List[str], str], Awaitable[Any]]
+
+
+def _rule_flag(rules: List[Dict[str, Any]], wx: str, rule_name: str) -> bool:
+    """查规则是否开启推管理群标记。"""
+    for rule in rules:
+        if rule.get("name") == rule_name and wx in (rule.get("staff_wx_ids") or []):
+            return bool(rule.get("push_admin_group", False))
+    return False
 
 
 async def _default_push(to_user: List[str], content: str) -> Any:
@@ -76,6 +86,19 @@ async def route_and_push(
     """
     roomids = [t.roomid for t in turns]
     resolutions = await RoomBindingRepository(db).resolve_responders(roomids) if roomids else {}
+    # 群名实时化（spec 6.1）：推送展示以 rooms 主数据当前值为准, 回合 hash 名仅兜底
+    from app.models.room import Room as _Room
+
+    _rows = (
+        (await db.execute(select(_Room.roomid, _Room.room_name).where(_Room.roomid.in_(roomids)))).all()
+        if roomids
+        else []
+    )
+    fresh_names = {r[0]: (r[1] or "") for r in _rows}
+    for turn in turns:
+        fresh = fresh_names.get(turn.roomid)
+        if fresh:
+            turn.room_name = fresh
     rooms_by_user: Dict[str, List[Dict[str, Any]]] = {}
     unbound: List[str] = []
     for turn in turns:
@@ -114,3 +137,205 @@ async def route_and_push(
         "failed": sorted(failed),
         "unbound_rooms": len(unbound),
     }
+
+
+def build_remind_content_v2(rooms: List[Dict[str, Any]], rule_label: bool = True) -> str:
+    """
+    v2 文案：每群一行附命中规则名（分档可辨识）。
+
+    :param rooms: [{room_name, roomid, waited_seconds, excerpt, rule_name?}, ...]
+    :type rooms: List[Dict[str, Any]]
+    :param rule_label: 是否附规则标签
+    :type rule_label: bool
+    :return: markdown 文本
+    :rtype: str
+    """
+    lines = ["**超时未回复提醒**"]
+    for room in rooms:
+        waited_min = max(1, room["waited_seconds"] // 60)
+        name = room["room_name"] or room["roomid"]
+        rule = f"（{room['rule_name']}）" if rule_label and room.get("rule_name") else ""
+        lines.append(f"- 【{name}】已等待 {waited_min} 分钟{rule}：{room['excerpt']}")
+    return chr(10).join(lines)
+
+
+async def route_and_push_v2(
+    db: AsyncSession,
+    turns: List[TimedOutTurn],
+    now_ms: int,
+    rules: List[Dict[str, Any]],
+    default_threshold: int,
+    push: PushFunc = _default_push,
+    state: Optional[Any] = None,
+    staff_name_by_wx: Optional[Dict[str, str]] = None,
+    admin_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    v2 按人判档路由：对每回合 resolve_tiers → 到点且未提醒者推送 → ru 标记 → 全员完 rall
+    → 事件落库（pending_reply）。按通知对象聚合（一人一条, 含多群）。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
+    :param turns: v2 扫描结果（含已提醒人列表）
+    :type turns: List[TimedOutTurn]
+    :param now_ms: 当前毫秒时间戳
+    :type now_ms: int
+    :param rules: 超时规则集
+    :type rules: List[Dict[str, Any]]
+    :param default_threshold: 全局默认阈值秒
+    :type default_threshold: int
+    :param push: 推送函数（测试注入）
+    :type push: PushFunc
+    :param state: 状态机（测试注入; None 则用 ReplyTimeoutStateV2）
+    :type state: Optional[Any]
+    :param staff_name_by_wx: wx → 姓名映射（事件快照用, 可空）
+    :type staff_name_by_wx: Optional[Dict[str, str]]
+    :return: {turns, reminded, events_created, pushed, failed, unbound_rooms}
+    :rtype: Dict[str, Any]
+    """
+    from datetime import datetime, timezone
+
+    from app.models.reply_timeout_event import ReplyTimeoutEvent
+    from app.services.reply_timeout_rules import resolve_tiers
+
+    if state is None:
+        from app.services.reply_timeout_state import ReplyTimeoutStateV2
+
+        state = ReplyTimeoutStateV2()
+    roomids = [t.roomid for t in turns]
+    resolutions = await RoomBindingRepository(db).resolve_responders(roomids) if roomids else {}
+    # 群名实时化（spec 6.1）：推送展示以 rooms 主数据当前值为准, 回合 hash 名仅兜底
+    from app.models.room import Room as _Room
+
+    _rows = (
+        (await db.execute(select(_Room.roomid, _Room.room_name).where(_Room.roomid.in_(roomids)))).all()
+        if roomids
+        else []
+    )
+    fresh_names = {r[0]: (r[1] or "") for r in _rows}
+    for turn in turns:
+        fresh = fresh_names.get(turn.roomid)
+        if fresh:
+            turn.room_name = fresh
+    rooms_by_notify: Dict[str, List[Dict[str, Any]]] = {}
+    events: List[ReplyTimeoutEvent] = []
+    reminded_pairs = 0
+    unbound = 0
+    now_dt = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+    for turn in turns:
+        resolution = resolutions.get(turn.roomid)
+        if resolution is None or not resolution.responder_wx_user_ids:
+            unbound += 1
+            continue
+        bound = sorted(resolution.responder_wx_user_ids)
+        tiers = resolve_tiers(turn.room_name or turn.roomid, bound, rules, now_dt, default_threshold)
+        all_done = True
+        for wx in bound:
+            threshold_s, rule_name, notify_to = tiers[wx]
+            if wx in turn.reminded_wx:
+                continue  # 该人已提醒过（本回合）
+            waited_s = max(0, (now_ms - turn.first_at) // 1000)
+            if waited_s < threshold_s:
+                all_done = False  # 该人未到点, 回合仍需保留
+                continue
+            targets = notify_to or [wx]
+            item = {
+                "roomid": turn.roomid,
+                "room_name": turn.room_name,
+                "waited_seconds": waited_s,
+                "excerpt": turn.excerpt,
+                "rule_name": rule_name,
+                "notify_for": [wx],
+                "push_admin_group": bool((tiers.get(wx) and False) or _rule_flag(rules, wx, rule_name)),
+            }
+            for target in targets:
+                rooms_by_notify.setdefault(target, []).append(item)
+            for _target in targets:
+                events.append(
+                    ReplyTimeoutEvent(
+                        roomid=turn.roomid,
+                        room_name=turn.room_name,
+                        first_msgid=f"{turn.first_at}",
+                        first_at=turn.first_at,
+                        excerpt=turn.excerpt,
+                        staff_wx_id=wx,
+                        staff_name=(staff_name_by_wx or {}).get(wx),
+                        rule_name=rule_name,
+                        threshold_seconds=threshold_s,
+                        reminded_at=now_dt,
+                        status="pending_reply",
+                    )
+                )
+            await state.mark_person_reminded(turn.roomid, wx)
+            reminded_pairs += 1
+        if all_done:
+            await state.mark_all_reminded(turn.roomid)
+
+    digest_items: List[Dict[str, Any]] = [
+        r for rooms in rooms_by_notify.values() for r in rooms if r.get("push_admin_group")
+    ]
+    pushed: Set[str] = set()
+    failed: List[str] = []
+    for notify, rooms in rooms_by_notify.items():
+        content = build_remind_content_v2(rooms)
+        try:
+            await push([notify], content)
+            pushed.add(notify)
+        except Exception as exc:  # noqa: BLE001  单接收人失败不中断
+            failed.append(notify)
+            logger.bind(to_user=notify, rooms=len(rooms), error=str(exc)).warning("超时提醒推送失败(不影响其余接收人)")
+    for event in events:
+        db.add(event)
+    await db.flush()
+    admin_digest_sent = False
+    if admin_config is not None:
+        admin_digest_sent = await push_admin_digest(admin_config, digest_items)
+    return {
+        "turns": len(turns),
+        "reminded": reminded_pairs,
+        "events_created": len(events),
+        "pushed": len(pushed),
+        "failed": sorted(failed),
+        "unbound_rooms": unbound,
+        "admin_digest_items": len(digest_items),
+        "admin_digest_sent": admin_digest_sent,
+    }
+
+
+def build_admin_digest(items: List[Dict[str, Any]]) -> str:
+    """
+    管理群 digest 文案：本轮全部标记条目一行一条（群/负责人/等待/摘要/规则）。
+
+    :param items: [{room_name, roomid, waited_seconds, excerpt, rule_name, notify_for}]
+    :type items: List[Dict[str, Any]]
+    :return: markdown 文本
+    :rtype: str
+    """
+    lines = [f"**超时未回复（本轮 {len(items)} 条）**"]
+    for item in items:
+        waited_min = max(1, item["waited_seconds"] // 60)
+        name = item["room_name"] or item["roomid"]
+        who = "、".join(item.get("notify_for", []))
+        lines.append(f"- 【{name}】{who} 已等待 {waited_min} 分钟（{item.get('rule_name', '')}）：{item['excerpt']}")
+    return chr(10).join(lines)
+
+
+async def push_admin_digest(
+    admin_config: Dict[str, Any],
+    digest_items: List[Dict[str, Any]],
+) -> bool:
+    """
+    管理群同步推送：开关开+地址有效+有标记条目时发一条 digest；失败仅记日志（失败隔离）。
+
+    :param admin_config: {enabled, webhook_url}
+    :type admin_config: Dict[str, Any]
+    :param digest_items: 标记条目（含 notify_for）
+    :type digest_items: List[Dict[str, Any]]
+    :return: 是否发送（含跳过=False）
+    :rtype: bool
+    """
+    if not admin_config.get("enabled") or not admin_config.get("webhook_url"):
+        return False
+    if not digest_items:
+        return False
+    return await send_group_markdown(admin_config["webhook_url"], build_admin_digest(digest_items))

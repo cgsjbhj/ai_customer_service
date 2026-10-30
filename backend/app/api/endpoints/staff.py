@@ -81,3 +81,20 @@ async def delete_staff(req: StaffDeleteRequest, db: AsyncSession = Depends(get_d
     """
     staff = await staff_service.delete_staff(db, req.id)
     return success(StaffPublic.model_validate(staff))
+
+
+@router.post("/staff/directory-sync")
+async def directory_sync(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
+    """
+    一键同步企微通讯录：注册缺失员工 + 通讯录已消失的（通讯录同步来源）员工标记离职。
+
+    :param db: 数据库 session
+    :type db: AsyncSession
+    :return: 同步摘要 {directory_total, added, deactivated, staff_total, ...}
+    :rtype: ApiResponse[dict]
+    """
+    from app.services.staff_directory_sync import sync_directory
+
+    summary = await sync_directory(db)
+    await db.commit()
+    return success(summary)

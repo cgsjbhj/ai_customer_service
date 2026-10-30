@@ -10,6 +10,7 @@
 from typing import Any, Dict
 
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _get_reply_timeout(client: AsyncClient) -> Dict[str, Any]:
@@ -59,3 +60,90 @@ class TestSystemConfigsApi:
         resp = await auth_client.post("/system-configs/get", json={"key": "not.exist.key"})
         assert resp.status_code == 200
         assert resp.json()["data"] == {"key": "not.exist.key", "value": None}
+
+
+class TestReportPushApi:
+    """报告推送配置端点（console-push-config）。"""
+
+    async def test_get_falls_back_to_env(self, auth_client: AsyncClient) -> None:
+        """未配置: 回落环境变量接收人（默认 wansilei）。"""
+        resp = await auth_client.post("/system-configs/report-push/get")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert isinstance(data["enabled"], bool)
+        assert isinstance(data["receivers"], list)
+
+    async def test_save_invalid_receiver_rejected(self, auth_client: AsyncClient) -> None:
+        """接收人不存在: 业务错误 400, 原配置不变。"""
+        resp = await auth_client.post(
+            "/system-configs/report-push/save",
+            json={"enabled": True, "receivers": ["__ghost_user__"]},
+        )
+        assert resp.status_code == 400
+        assert "__ghost_user__" in resp.json()["msg"]
+
+    async def test_save_then_get_roundtrip(self, auth_client: AsyncClient, db_session: AsyncSession) -> None:
+        """合法接收人（在职种子员工）: 保存后读回一致。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="it_push_receiver", name="推送接收人", is_active=True))
+        await db_session.flush()
+
+        resp = await auth_client.post(
+            "/system-configs/report-push/save",
+            json={"enabled": True, "receivers": ["it_push_receiver"]},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["data"] == {"enabled": True, "receivers": ["it_push_receiver"]}
+        resp2 = await auth_client.post("/system-configs/report-push/get")
+        got = resp2.json()["data"]
+        assert got["receivers"] == ["it_push_receiver"]
+
+
+class TestTimeoutRulesApi:
+    """超时规则集接口（reply-timeout-rules）。"""
+
+    async def test_get_defaults_empty(self, auth_client: AsyncClient) -> None:
+        """未配置：空规则集 + 空白名单（=全员默认档）。"""
+        resp = await auth_client.post("/system-configs/timeout-rules/get")
+        assert resp.status_code == 200
+        assert resp.json()["data"] == {"rules": [], "whitelist": []}
+
+    async def test_save_and_roundtrip(self, auth_client: AsyncClient, db_session: AsyncSession) -> None:
+        """保存规则与白名单后读回一致。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="it_rule_staff", name="规则员工", is_active=True))
+        await db_session.flush()
+        payload = {
+            "rules": [{"name": "5分钟档", "staff_wx_ids": ["it_rule_staff"], "threshold_seconds": 300}],
+            "whitelist": [{"word": "收到", "mode": "exact"}],
+        }
+        resp = await auth_client.post("/system-configs/timeout-rules/save", json=payload)
+        assert resp.status_code == 200
+        got = await auth_client.post("/system-configs/timeout-rules/get")
+        assert got.json()["data"]["rules"][0]["threshold_seconds"] == 300
+
+    async def test_invalid_threshold_rejected(self, auth_client: AsyncClient, db_session: AsyncSession) -> None:
+        """阈值越界：400。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="it_rule_staff2", name="规则员工2", is_active=True))
+        await db_session.flush()
+        resp = await auth_client.post(
+            "/system-configs/timeout-rules/save",
+            json={
+                "rules": [{"name": "坏档", "staff_wx_ids": ["it_rule_staff2"], "threshold_seconds": 10}],
+                "whitelist": [],
+            },
+        )
+        assert resp.status_code == 400
+
+    async def test_ghost_staff_rejected(self, auth_client: AsyncClient) -> None:
+        """规则含幽灵账号：400 点名。"""
+        resp = await auth_client.post(
+            "/system-configs/timeout-rules/save",
+            json={"rules": [{"name": "幽灵", "staff_wx_ids": ["__nope__"], "threshold_seconds": 300}], "whitelist": []},
+        )
+        assert resp.status_code == 400
+        assert "__nope__" in resp.json()["msg"]

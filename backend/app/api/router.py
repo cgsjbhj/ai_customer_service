@@ -10,11 +10,13 @@ from fastapi import APIRouter
 
 from app.api.endpoints import (
     binding_groups,
+    binding_sync,
     chat_analysis_report,
     chat_record,
     departments,
     knowledge,
     registration_codes,
+    reply_timeout_events,
     roles,
     rooms,
     staff,
@@ -28,11 +30,13 @@ from app.api.endpoints import (
 #       conversations.router 不在本聚合中, 由 urls.py 单独挂载以支持 webhook 匿名模式
 router = APIRouter()
 router.include_router(binding_groups.router)
+router.include_router(binding_sync.router)
 router.include_router(chat_analysis_report.router)
 router.include_router(chat_record.router)
 router.include_router(departments.router)
 router.include_router(knowledge.router)
 router.include_router(registration_codes.router)
+router.include_router(reply_timeout_events.router)
 router.include_router(roles.router)
 router.include_router(rooms.router)
 router.include_router(staff.router)

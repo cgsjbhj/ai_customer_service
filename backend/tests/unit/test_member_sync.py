@@ -32,8 +32,12 @@ def _make_mocks(rooms: List[Tuple[str, Any]]) -> Tuple[MagicMock, Dict[str, Any]
     cache_instance.set = AsyncMock()
 
     session = MagicMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    session.commit = AsyncMock()
+    session.__aenter__.return_value = session  # async with 进入后仍拿到本 session（断言可达）
     session_factory = MagicMock(return_value=session)
     return session_factory, {
+        "session": session,
         "chat_repo": chat_repo_instance,
         "wecom_repo": wecom_repo_instance,
         "cache": cache_instance,
@@ -158,3 +162,33 @@ class TestSyncKnownRoomMembers:
 
         assert (synced, total) == (0, 0)
         api.get_group_detail.assert_not_awaited()
+
+
+class TestRoomNameBackflow:
+    """群名回流 — 详情名与 hint 不同时 UPDATE rooms（binding-sync D1）。"""
+
+    async def test_renamed_room_updates_rooms_table(self) -> None:
+        """详情名（新）≠ hint（旧）: 触发 rooms UPDATE; 详情名空回退 hint 时不触发。"""
+        session_factory, mocks = _make_mocks(
+            [
+                ("wr_renamed", "旧名（贝）群"),
+                ("wr_same", "同名群"),
+            ]
+        )
+        api = MagicMock()
+        api.get_group_detail = AsyncMock(
+            side_effect=[
+                {"name": "新名（高）群", "member_list": [{"userid": "u1", "type": 2}]},
+                {"name": "", "member_list": [{"userid": "u2", "type": 1}]},
+            ]
+        )
+
+        with _apply_patches(mocks):
+            synced, total = await sync_known_room_members(session_factory, api, "maiyun")
+
+        assert (synced, total) == (2, 2)
+        update_calls = [c for c in mocks["session"].execute.await_args_list if "UPDATE rooms" in str(c.args[0])]
+        # 条件 UPDATE：改名群与 hint 回退群均发语句（未变化行零命中, 语义等价零写）
+        assert len(update_calls) == 2
+        renamed_params = update_calls[0].args[0].compile().params
+        assert renamed_params.get("room_name") == "新名（高）群" and renamed_params.get("roomid_1") == "wr_renamed"

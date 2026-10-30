@@ -1,11 +1,38 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NCard, NInputNumber, NSpace, NSwitch, NText } from 'naive-ui'
+import {
+  NButton,
+  NCard,
+  NDrawer,
+  NDrawerContent,
+  NDynamicInput,
+  NInput,
+  NInputNumber,
+  NRadioButton,
+  NRadioGroup,
+  NSelect,
+  NSpace,
+  NSwitch,
+  NTag,
+  NText,
+} from 'naive-ui'
+import type { SelectOption } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
-import { getReplyTimeoutConfig, saveReplyTimeoutConfig } from '@/api/modules/system-config'
+import {
+  getReportPushConfig,
+  getReplyTimeoutConfig,
+  saveReportPushConfig,
+  saveReplyTimeoutConfig,
+} from '@/api/modules/system-config'
+import { getBindingRules, getBindingSyncStatus, saveBindingMode, saveBindingRules } from '@/api/modules/binding-sync'
+import type { BindingRule } from '@/api/modules/binding-sync'
+import { getAdminGroupConfig, getTimeoutRules, saveAdminGroupConfig, saveTimeoutRules } from '@/api/modules/reply-timeout'
+import type { TimeoutRule, WhitelistEntry } from '@/api/modules/reply-timeout'
+import { listStaff } from '@/api/modules/staff'
+import type { StaffPublic } from '@/api/modules/staff'
 
-// 控制中心（窄边界）：超时提醒开关/阈值配置 + 绑定/员工管理入口聚合，不承载其他业务职能。
+// 控制中心（窄边界）：超时提醒/报告推送配置 + 绑定/员工管理入口聚合，不承载其他业务职能。
 // 动效：卡片级联入场（motion-stagger），反馈走 message 离散 API。
 
 const router = useRouter()
@@ -14,12 +41,30 @@ const saving = ref(false)
 const enabled = ref(false)
 const thresholdSeconds = ref(900)
 
+// ── 报告推送（接收人走控制中心动态配置, 未配置回落环境变量） ──
+const pushSaving = ref(false)
+const pushEnabled = ref(false)
+const pushReceivers = ref<string[]>([])
+const staffList = ref<StaffPublic[]>([])
+
+const staffOptions = computed<SelectOption[]>(
+  () => staffList.value.map((s) => ({ label: `${s.name} (${s.wx_user_id})`, value: s.wx_user_id })) as SelectOption[],
+)
+
+async function loadStaff(): Promise<void> {
+  const res = await listStaff({ page: 1, page_size: 1000, is_active: true })
+  staffList.value = res.items
+}
+
 async function load(): Promise<void> {
   loading.value = true
   try {
     const config = await getReplyTimeoutConfig()
     enabled.value = config.enabled
     thresholdSeconds.value = config.threshold_seconds
+    const push = await getReportPushConfig()
+    pushEnabled.value = push.enabled
+    pushReceivers.value = push.receivers
   } finally {
     loading.value = false
   }
@@ -42,8 +87,170 @@ async function onSave(): Promise<void> {
   }
 }
 
+async function onSavePush(): Promise<void> {
+  pushSaving.value = true
+  try {
+    const config = await saveReportPushConfig({
+      enabled: pushEnabled.value,
+      receivers: pushReceivers.value,
+    })
+    pushEnabled.value = config.enabled
+    pushReceivers.value = config.receivers
+    message.success('已保存，下一轮推送生效')
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    pushSaving.value = false
+  }
+}
+
+// ── 绑定自动维护（三档模式 + 待审入口, 规则/审核在「绑定变更审核」页） ──
+const syncMode = ref<string>('review')
+const syncModeSaving = ref(false)
+const pendingCount = ref(0)
+
+// ── 超时规则与白名单（spec: reply-timeout-rules） ──
+const trDrawerShow = ref(false)
+const trLoading = ref(false)
+const trSaving = ref(false)
+const trRules = ref<TimeoutRule[]>([])
+const trWhitelist = ref<WhitelistEntry[]>([])
+
+function openTrDrawer(): void {
+  trDrawerShow.value = true
+  if (!trRules.value.length && !trWhitelist.value.length) void loadTr()
+}
+
+async function loadTr(): Promise<void> {
+  trLoading.value = true
+  try {
+    const res = await getTimeoutRules()
+    trRules.value = res.rules.map((r) => ({ ...r, staff_wx_ids: [...r.staff_wx_ids] }))
+    trWhitelist.value = res.whitelist.map((w) => ({ ...w }))
+  } finally {
+    trLoading.value = false
+  }
+}
+
+function addTrRule(): void {
+  trRules.value.push({ name: '', staff_wx_ids: [], threshold_seconds: 300 })
+}
+
+function addWhitelistWord(): void {
+  trWhitelist.value.push({ word: '', mode: 'exact' })
+}
+
+async function onSaveTr(): Promise<void> {
+  trSaving.value = true
+  try {
+    const res = await saveTimeoutRules({ rules: trRules.value, whitelist: trWhitelist.value })
+    message.success(`超时规则已保存（${res.rules.length} 条规则 + ${res.whitelist.length} 条白名单），热生效`)
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    trSaving.value = false
+  }
+}
+
+// ── 管理群推送（timeout-admin-group-push：本轮超时聚合一条 digest 推内部群） ──
+const agEnabled = ref(false)
+const agWebhookUrl = ref('')
+const agSaving = ref(false)
+
+async function loadAdminGroup(): Promise<void> {
+  const config = await getAdminGroupConfig()
+  agEnabled.value = config.enabled
+  agWebhookUrl.value = config.webhook_url
+}
+
+async function onSaveAdminGroup(): Promise<void> {
+  agSaving.value = true
+  try {
+    const config = await saveAdminGroupConfig({ enabled: agEnabled.value, webhook_url: agWebhookUrl.value })
+    agEnabled.value = config.enabled
+    agWebhookUrl.value = config.webhook_url
+    message.success('管理群推送配置已保存，热生效')
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    agSaving.value = false
+  }
+}
+
+// ── 绑定规则维护抽屉（新人/离职自助维护, 保存整体替换） ──
+const rulesDrawerShow = ref(false)
+const rulesLoading = ref(false)
+const rulesSaving = ref(false)
+const rulesIsDefault = ref(false)
+const rules = ref<BindingRule[]>([])
+
+const ruleTypeOptions = [
+  { label: '括号代号', value: 'code' },
+  { label: '群名前缀', value: 'prefix' },
+  { label: '包含子串', value: 'contains' },
+]
+
+function openRulesDrawer(): void {
+  rulesDrawerShow.value = true
+  if (!rules.value.length) void loadRules()
+}
+
+async function loadRules(): Promise<void> {
+  rulesLoading.value = true
+  try {
+    const res = await getBindingRules()
+    rules.value = res.rules.map((r) => ({ type: r.type, pattern: r.pattern, staff: [...r.staff] }))
+    rulesIsDefault.value = res.is_default
+  } finally {
+    rulesLoading.value = false
+  }
+}
+
+function addRule(): void {
+  rules.value.push({ type: 'code', pattern: '', staff: [] })
+}
+
+function removeRule(index: number): void {
+  rules.value.splice(index, 1)
+}
+
+async function onSaveRules(): Promise<void> {
+  rulesSaving.value = true
+  try {
+    const res = await saveBindingRules(rules.value)
+    rulesIsDefault.value = res.is_default
+    message.success(`规则已保存（${res.rules.length} 条），改名钩子即时生效、次日全量比对生效`)
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    rulesSaving.value = false
+  }
+}
+
+async function loadSyncStatus(): Promise<void> {
+  const s = await getBindingSyncStatus()
+  syncMode.value = s.mode
+  pendingCount.value = s.pending_count
+}
+
+async function onSaveMode(): Promise<void> {
+  syncModeSaving.value = true
+  try {
+    const s = await saveBindingMode(syncMode.value)
+    syncMode.value = s.mode
+    message.success('已保存，热生效')
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    syncModeSaving.value = false
+  }
+}
+
 onMounted(() => {
+  void loadStaff()
   void load()
+  void loadSyncStatus()
+  void loadAdminGroup()
 })
 </script>
 
@@ -67,8 +274,83 @@ onMounted(() => {
           />
           <n-text depth="3">客户消息超过该时长未获有效回复即提醒（60-3600）</n-text>
         </n-space>
-        <n-space>
+        <n-space align="center" :size="8">
           <n-button type="primary" :loading="saving" @click="onSave">保存</n-button>
+          <n-button size="small" ghost @click="openTrDrawer">分档规则与白名单</n-button>
+        </n-space>
+      </n-space>
+    </n-card>
+
+    <n-card title="报告推送" :bordered="false" class="config-card">
+      <n-space vertical :size="14">
+        <n-space align="center" :size="12">
+          <n-text>推送开关</n-text>
+          <n-switch v-model:value="pushEnabled" />
+          <n-text depth="3">{{ pushEnabled ? '开启：日报/月报分享链接按接收人推送' : '关闭：不推送' }}</n-text>
+        </n-space>
+        <n-space align="center" :size="12" style="width: 100%">
+          <n-text>接收人</n-text>
+          <n-select
+            v-model:value="pushReceivers"
+            multiple
+            filterable
+            clearable
+            placeholder="选择接收人（在职员工，多选）"
+            :options="staffOptions"
+            style="min-width: 360px"
+          />
+        </n-space>
+        <n-space>
+          <n-button type="primary" :loading="pushSaving" @click="onSavePush">保存</n-button>
+        </n-space>
+      </n-space>
+    </n-card>
+
+    <n-card title="超时提醒·管理群推送" :bordered="false" class="config-card">
+      <n-space vertical :size="14">
+        <n-space align="center" :size="12">
+          <n-text>推送开关</n-text>
+          <n-switch v-model:value="agEnabled" />
+          <n-text depth="3">开启后每轮超时提醒同步汇总一条 digest 到内部管理群（群机器人 webhook）</n-text>
+        </n-space>
+        <n-space align="center" :size="12" style="width: 100%">
+          <n-text>Webhook 地址</n-text>
+          <n-input
+            v-model:value="agWebhookUrl"
+            type="password"
+            show-password-on="click"
+            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+            style="min-width: 420px"
+          />
+        </n-space>
+        <n-space>
+          <n-button type="primary" :loading="agSaving" @click="onSaveAdminGroup">保存</n-button>
+        </n-space>
+      </n-space>
+    </n-card>
+
+    <n-card title="绑定自动维护" :bordered="false" class="config-card">
+      <n-space vertical :size="14">
+        <n-space align="center" :size="12">
+          <n-text>维护模式</n-text>
+          <n-radio-group v-model:value="syncMode">
+            <n-radio-button value="off">关闭</n-radio-button>
+            <n-radio-button value="review">审核制（推荐）</n-radio-button>
+            <n-radio-button value="auto">全自动</n-radio-button>
+          </n-radio-group>
+          <n-text depth="3">off=不检查；review=检测只产待审提案；auto=高置信免审直改留痕</n-text>
+        </n-space>
+        <n-space align="center" :size="12">
+          <n-text>待审提案</n-text>
+          <n-tag :type="pendingCount > 0 ? 'warning' : 'success'" size="small" round>{{ pendingCount }}</n-tag>
+          <n-button size="small" ghost type="primary" @click="router.push({ name: 'binding-sync-review' })">
+            去审核
+          </n-button>
+          <n-button size="small" ghost @click="openRulesDrawer">维护规则</n-button>
+          <n-text depth="3">群改名（交接）→ 代号推断 → 提案/跟随，规则经接口维护</n-text>
+        </n-space>
+        <n-space>
+          <n-button type="primary" :loading="syncModeSaving" @click="onSaveMode">保存</n-button>
         </n-space>
       </n-space>
     </n-card>
@@ -79,6 +361,94 @@ onMounted(() => {
         <n-button ghost type="primary" @click="router.push({ name: 'staff' })">员工管理</n-button>
       </n-space>
     </n-card>
+    <!-- 绑定规则维护抽屉 -->
+    <n-drawer v-model:show="rulesDrawerShow" :width="560" placement="right">
+      <n-drawer-content title="绑定推断规则" closable>
+        <n-space vertical :size="12">
+          <n-text depth="3">
+            括号代号=群名（X）内单字/短码；前缀=群名开头（如【央厨）；包含=子串（如 AI录单*飞）。
+            新人入职：员工管理注册后在此加代号规则；负责人支持多选（共担）。
+          </n-text>
+          <n-tag v-if="rulesIsDefault" type="info" size="small" round>
+            当前为内置默认规则集，保存后由自定义规则接管
+          </n-tag>
+          <n-dynamic-input v-model:value="rules" :on-create="() => ({ type: 'code', pattern: '', staff: [] })">
+            <template #default="{ value, index }">
+              <div class="rule-row">
+                <n-select v-model:value="value.type" :options="ruleTypeOptions" size="small" style="width: 110px" />
+                <n-input v-model:value="value.pattern" size="small" placeholder="模式（如 乐 / 【央厨）" />
+                <n-select
+                  v-model:value="value.staff"
+                  multiple
+                  filterable
+                  size="small"
+                  placeholder="负责人（多选=共担）"
+                  :options="staffOptions"
+                />
+                <n-button size="small" quaternary type="error" @click="removeRule(index)">删</n-button>
+              </div>
+            </template>
+          </n-dynamic-input>
+          <n-space>
+            <n-button size="small" @click="addRule">添加规则</n-button>
+            <n-button size="small" ghost :loading="rulesLoading" @click="loadRules">重新载入</n-button>
+          </n-space>
+        </n-space>
+        <template #footer>
+          <n-space>
+            <n-button @click="rulesDrawerShow = false">取消</n-button>
+            <n-button type="primary" :loading="rulesSaving" :disabled="rulesLoading" @click="onSaveRules">
+              保存规则
+            </n-button>
+          </n-space>
+        </template>
+      </n-drawer-content>
+    </n-drawer>
+
+    <!-- 超时规则与白名单抽屉 -->
+    <n-drawer v-model:show="trDrawerShow" :width="600" placement="right">
+      <n-drawer-content title="超时分档规则与结束语白名单" closable>
+        <n-space vertical :size="12">
+          <n-text depth="3">
+            每条规则 = 负责人 × 阈值（可选群名关键词/生效时段/通知对象）；每人多规则取最小阈值, 无命中回落全局默认档。
+            白名单 = 客户消息命中后不开回合（预置"好的/OK/收到"等, 此处补充自定义）。
+          </n-text>
+          <n-text strong>分档规则</n-text>
+          <div v-for="(rule, i) in trRules" :key="i" class="tr-rule-row">
+            <n-input v-model:value="rule.name" size="small" placeholder="规则名（如 陆羽-5分钟）" style="width: 130px" />
+            <n-select v-model:value="rule.staff_wx_ids" multiple filterable size="small" placeholder="负责人（多选）" :options="staffOptions" />
+            <n-input-number v-model:value="rule.threshold_seconds" size="small" :min="60" :max="3600" :step="60" style="width: 110px" />
+            <n-input v-model:value="rule.room_keyword" size="small" placeholder="群名关键词(可选)" style="width: 120px" />
+            <n-button size="small" quaternary type="error" @click="trRules.splice(i, 1)">删</n-button>
+          </div>
+          <n-space>
+            <n-button size="small" @click="addTrRule">添加规则</n-button>
+            <n-button size="small" ghost :loading="trLoading" @click="loadTr">重新载入</n-button>
+          </n-space>
+          <n-text strong>自定义白名单</n-text>
+          <div v-for="(w, i) in trWhitelist" :key="i" class="tr-wl-row">
+            <n-input v-model:value="w.word" size="small" placeholder="关键词" />
+            <n-select
+              v-model:value="w.mode"
+              size="small"
+              :options="[
+                { label: '完全匹配', value: 'exact' },
+                { label: '包含', value: 'contains' },
+              ]"
+              style="width: 110px"
+            />
+            <n-button size="small" quaternary type="error" @click="trWhitelist.splice(i, 1)">删</n-button>
+          </div>
+          <n-button size="small" @click="addWhitelistWord">添加白名单词</n-button>
+        </n-space>
+        <template #footer>
+          <n-space>
+            <n-button @click="trDrawerShow = false">取消</n-button>
+            <n-button type="primary" :loading="trSaving" :disabled="trLoading" @click="onSaveTr">保存</n-button>
+          </n-space>
+        </template>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 
@@ -89,5 +459,27 @@ onMounted(() => {
 
 .config-card {
   margin-bottom: 16px;
+}
+
+.tr-rule-row {
+  display: grid;
+  grid-template-columns: 130px 1fr 110px 120px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.tr-wl-row {
+  display: grid;
+  grid-template-columns: 1fr 110px auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.rule-row {
+  display: grid;
+  grid-template-columns: 110px 1fr 2fr auto;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
 }
 </style>

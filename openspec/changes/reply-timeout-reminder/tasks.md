@@ -27,4 +27,8 @@
 - [x] 5.1 后端全量 `pytest --cov=app --cov-fail-under=70`：**1214 passed / 85.13%**（53min 零失败，新增 38 例）；前端 `vitest run` 141 全绿（20 文件）+ `vue-tsc --noEmit` exit 0 + `vite build` exit 0（7.26s）
 - [x] 5.2 本地 E2E 冒烟（半自动，真 Redis 全链 + 假推送通道）：客户消息开回合 → 超时扫描 → 按人聚合推送（16 分钟等待/群名/摘要）→ 同回合二次扫描为空（单次提醒）→ 机器人回复闭合（零推送）——5 步全过（真企微 HTTP 推送留部署后验证环境实测，避免向真实员工发消息）
 - [x] 5.3 技术文档 `gm-kb/design/reply_timeout_reminder/超时回复提醒_技术设计方案.md`（需求口径/架构图/关键设计/风险/部署清单/验证记录）；部署清单含 alembic + 默认关 + 控制中心开启步骤 + 回退开关
+
+## 6. 生产修复（2026-10-28 上线后发现）
+
+- [ ] 6.1 **推送群名实时化**（因果已修正：rooms 表才是陈旧侧，事件名较新）：修复 = `route_and_push` 推送前按 roomid 批量查 rooms 最新群名（回合 hash 名兜底）+ 依赖 `binding-auto-sync` D1 双通道群名回流让 rooms 保真——两者落地后推送名/事件名/主数据三方收敛；单测补「改名后推送显示新名」场景
 - [ ] 5.3 技术文档 `gm-kb/design/reply_timeout_reminder/`；移交部署清单（alembic + 默认关 + 控制中心开启步骤 + 回退开关）

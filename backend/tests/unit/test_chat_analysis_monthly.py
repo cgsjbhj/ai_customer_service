@@ -379,7 +379,9 @@ class TestMonthlyTaskClearParam:
 
         service.process_month = AsyncMock(side_effect=capture)
         monkeypatch.setattr(task_mod, "ChatAnalysisMonthlyService", lambda _db: service)
-        monkeypatch.setattr(task_mod.settings, "REPORT_SHARE_AUTO_PUSH", False)
+        cfg_service = MagicMock()
+        cfg_service.get_report_push_config = AsyncMock(return_value=MagicMock(enabled=False, receivers=[]))
+        monkeypatch.setattr(task_mod, "SystemConfigService", MagicMock(return_value=cfg_service))
         ctx = MagicMock(spec=TaskContext)
         ctx.db = AsyncMock()
 

@@ -16,6 +16,7 @@ from app.services.reply_timeout_state import (
     DONE_TTL_SECONDS,
     TURN_TTL_SECONDS,
     ReplyTimeoutState,
+    ReplyTimeoutStateV2,
     get_open_turn_roomids,
     read_turn,
 )
@@ -207,3 +208,41 @@ class TestTimedOutScan:
 
         assert result == []
         assert roomid not in await get_open_turn_roomids()
+
+
+class TestTimedOutScanV2:
+    """reply_timeout_scan_v2.lua：按人提醒语义（ru 列表返回 / rall 跳过 / 自愈）。"""
+
+    async def _open(self, roomid: str, first_at: int) -> None:
+        await ReplyTimeoutState().on_customer_message(roomid, f"m-{roomid}", first_at, "何时发货？", "测试群V2")
+
+    async def test_scan_returns_reminded_list_and_rall_skips(self, turn_env: Tuple[str, str]) -> None:
+        """已提醒甲的回合返回 ru 列表；全员完(rall)的回合不再返回。"""
+        roomid, _msgid = turn_env
+        state = ReplyTimeoutState()
+        v2 = ReplyTimeoutStateV2()
+        now_ms = 1700000900000
+        await self._open(roomid, now_ms - 1000 * 1000)
+
+        first = [t for t in await v2.scan_timed_out_v2(now_ms, 900 * 1000) if t.roomid == roomid]
+        assert len(first) == 1 and first[0].reminded_wx == []
+
+        await v2.mark_person_reminded(roomid, "staff_a")
+        second = [t for t in await v2.scan_timed_out_v2(now_ms, 900 * 1000) if t.roomid == roomid]
+        assert len(second) == 1 and second[0].reminded_wx == ["staff_a"]
+
+        await v2.mark_all_reminded(roomid)
+        third = [t for t in await v2.scan_timed_out_v2(now_ms, 900 * 1000) if t.roomid == roomid]
+        assert third == []
+        # 回合仍在开放索引（等有效回复闭合）, 旧 v1 扫描不再使用
+        assert roomid in await get_open_turn_roomids()
+
+    async def test_under_min_threshold_not_returned(self, turn_env: Tuple[str, str]) -> None:
+        """低于最小档不返回（分档由 Python 判, Lua 只按 min 窗口取）。"""
+        roomid, _msgid = turn_env
+        v2 = ReplyTimeoutStateV2()
+        now_ms = 1700000900000
+        await self._open(roomid, now_ms - 300 * 1000)
+        assert [t for t in await v2.scan_timed_out_v2(now_ms, 900 * 1000) if t.roomid == roomid] == []
+        hits = [t for t in await v2.scan_timed_out_v2(now_ms, 300 * 1000) if t.roomid == roomid]
+        assert len(hits) == 1

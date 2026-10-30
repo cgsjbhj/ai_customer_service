@@ -14,10 +14,28 @@ export interface ReplyTimeoutSaveRequest {
   threshold_seconds: number
 }
 
+export interface ReportPushConfig {
+  enabled: boolean
+  receivers: string[]
+}
+
+export interface ReportPushSaveRequest {
+  enabled: boolean
+  receivers: string[]
+}
+
 export function getReplyTimeoutConfig(): Promise<ReplyTimeoutConfig> {
   return request.post('/system-configs/reply-timeout/get') as unknown as Promise<ReplyTimeoutConfig>
 }
 
 export function saveReplyTimeoutConfig(data: ReplyTimeoutSaveRequest): Promise<ReplyTimeoutConfig> {
   return request.post('/system-configs/reply-timeout/save', data) as unknown as Promise<ReplyTimeoutConfig>
+}
+
+export function getReportPushConfig(): Promise<ReportPushConfig> {
+  return request.post('/system-configs/report-push/get') as unknown as Promise<ReportPushConfig>
+}
+
+export function saveReportPushConfig(data: ReportPushSaveRequest): Promise<ReportPushConfig> {
+  return request.post('/system-configs/report-push/save', data) as unknown as Promise<ReportPushConfig>
 }

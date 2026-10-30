@@ -156,9 +156,11 @@ class TestScanTask:
         )
         with (
             patch("scheduler.reply_timeout.scan_task.SystemConfigService", return_value=cfg_service),
-            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutState") as state_cls,
+            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutStateV2") as state_cls,
         ):
-            await reply_timeout_scan(TaskContext(db=MagicMock()))
+            _db = MagicMock()
+            _db.commit = AsyncMock()
+            await reply_timeout_scan(TaskContext(db=_db))
 
         state_cls.return_value.scan_timed_out.assert_not_called()
 
@@ -168,19 +170,23 @@ class TestScanTask:
         cfg_service.get_reply_timeout_config = AsyncMock(
             return_value=MagicMock(enabled=True, threshold_seconds=THRESHOLD_S)
         )
+        cfg_service.get_timeout_rules = AsyncMock(return_value=([], []))
+        cfg_service.get_admin_group_config = AsyncMock(return_value={"enabled": False, "webhook_url": ""})
         turns = [_turn("wr_1", 1)]
         state = MagicMock()
-        state.scan_timed_out = AsyncMock(return_value=turns)
+        state.scan_timed_out_v2 = AsyncMock(return_value=turns)
         with (
             patch("scheduler.reply_timeout.scan_task.SystemConfigService", return_value=cfg_service),
-            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutState", return_value=state),
+            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutStateV2", return_value=state),
             patch(
-                "scheduler.reply_timeout.scan_task.route_and_push", new=AsyncMock(return_value={"pushed": 1})
+                "scheduler.reply_timeout.scan_task.route_and_push_v2", new=AsyncMock(return_value={"pushed": 1})
             ) as push,
         ):
-            await reply_timeout_scan(TaskContext(db=MagicMock()))
+            _db = MagicMock()
+            _db.commit = AsyncMock()
+            await reply_timeout_scan(TaskContext(db=_db))
 
-        state.scan_timed_out.assert_awaited_once()
+        state.scan_timed_out_v2.assert_awaited_once()
         push.assert_awaited_once()
         assert push.await_args.args[1] == turns
 
@@ -190,13 +196,152 @@ class TestScanTask:
         cfg_service.get_reply_timeout_config = AsyncMock(
             return_value=MagicMock(enabled=True, threshold_seconds=THRESHOLD_S)
         )
+        cfg_service.get_timeout_rules = AsyncMock(return_value=([], []))
+        cfg_service.get_admin_group_config = AsyncMock(return_value={"enabled": False, "webhook_url": ""})
         state = MagicMock()
-        state.scan_timed_out = AsyncMock(return_value=[])
+        state.scan_timed_out_v2 = AsyncMock(return_value=[])
         with (
             patch("scheduler.reply_timeout.scan_task.SystemConfigService", return_value=cfg_service),
-            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutState", return_value=state),
-            patch("scheduler.reply_timeout.scan_task.route_and_push", new=AsyncMock()) as push,
+            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutStateV2", return_value=state),
+            patch("scheduler.reply_timeout.scan_task.route_and_push_v2", new=AsyncMock()) as push,
         ):
-            await reply_timeout_scan(TaskContext(db=MagicMock()))
+            _db = MagicMock()
+            _db.commit = AsyncMock()
+            await reply_timeout_scan(TaskContext(db=_db))
 
         push.assert_not_called()
+
+
+class TestRouteAndPushV2:
+    """v2 按人判档：分档先后提醒 / 已提醒人跳过 / 事件成对落库 / 全员完标记。"""
+
+    @staticmethod
+    def _v2_turn(roomid: str, first_at: int, reminded: List[str]) -> Any:
+        from app.services.reply_timeout_state import TimedOutTurn
+
+        return TimedOutTurn(
+            roomid=roomid, first_at=first_at, excerpt="何时发货？", room_name="客户群A", reminded_wx=reminded
+        )
+
+    async def test_tiered_remind_in_order(self, db_session) -> None:
+        """同群双人：5 分钟档甲先提醒, 10 分钟档乙未到点不提醒（同轮）。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="fast_a", name="甲", is_active=True))
+        db_session.add(Staff(wx_user_id="slow_b", name="乙", is_active=True))
+        await db_session.flush()
+        responders = {
+            "wr_t": ResponderResolution(
+                responder_wx_user_ids={"fast_a", "slow_b"}, mode="shared", responder_staff_ids={1, 2}
+            )
+        }
+        repo_cls = MagicMock()
+        repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+        recorder = PushRecorder()
+        marks = MagicMock()
+        marks.mark_person_reminded = AsyncMock()
+        marks.mark_all_reminded = AsyncMock()
+        rules = [
+            {"name": "甲-5分钟", "staff_wx_ids": ["fast_a"], "threshold_seconds": 300},
+            {"name": "乙-10分钟", "staff_wx_ids": ["slow_b"], "threshold_seconds": 600},
+        ]
+        from app.services.reply_timeout_remind import route_and_push_v2
+
+        waited_6min_first = NOW_MS - 6 * 60 * 1000
+        turn = self._v2_turn("wr_t", waited_6min_first, [])
+        with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
+            summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)
+
+        assert summary["reminded"] == 1 and summary["events_created"] == 1
+        assert recorder.calls and recorder.calls[0][0] == ["fast_a"]
+        assert "甲-5分钟" in recorder.calls[0][1]
+        marks.mark_all_reminded.assert_not_awaited()  # 乙未到点, 回合保留
+
+    async def test_reminded_person_skipped(self, db_session) -> None:
+        """已提醒人（reminded_wx 含甲）不再重复提醒, 乙到点后提醒乙并全员完。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="fast_a", name="甲", is_active=True))
+        db_session.add(Staff(wx_user_id="slow_b", name="乙", is_active=True))
+        await db_session.flush()
+        responders = {
+            "wr_t": ResponderResolution(
+                responder_wx_user_ids={"fast_a", "slow_b"}, mode="shared", responder_staff_ids={1, 2}
+            )
+        }
+        repo_cls = MagicMock()
+        repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+        recorder = PushRecorder()
+        marks = MagicMock()
+        marks.mark_person_reminded = AsyncMock()
+        marks.mark_all_reminded = AsyncMock()
+        rules = [
+            {"name": "甲-5分钟", "staff_wx_ids": ["fast_a"], "threshold_seconds": 300},
+            {"name": "乙-10分钟", "staff_wx_ids": ["slow_b"], "threshold_seconds": 600},
+        ]
+        from app.services.reply_timeout_remind import route_and_push_v2
+
+        turn = self._v2_turn("wr_t", NOW_MS - 11 * 60 * 1000, ["fast_a"])  # 甲已提醒
+        with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
+            summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)
+
+        assert summary["reminded"] == 1
+        assert recorder.calls[0][0] == ["slow_b"]  # 只乙
+        marks.mark_all_reminded.assert_awaited_once()  # 全员完
+        await db_session.flush()
+        from app.models.reply_timeout_event import ReplyTimeoutEvent
+        from sqlalchemy import select
+
+        events = (
+            (await db_session.execute(select(ReplyTimeoutEvent).where(ReplyTimeoutEvent.roomid == "wr_t")))
+            .scalars()
+            .all()
+        )
+        assert len(events) == 1 and events[0].staff_wx_id == "slow_b" and events[0].status == "pending_reply"
+
+
+class TestFreshRoomName:
+    """6.1 群名实时化：推送展示以 rooms 主数据为准（回合旧名仅兜底）。"""
+
+    async def test_push_uses_fresh_room_name(self, db_session) -> None:
+        """群已改名（rooms 新名）但回合 hash 存旧名：推送/事件使用新名。"""
+        from app.models.room import Room
+        from app.services.reply_timeout_state import TimedOutTurn
+
+        db_session.add(Room(roomid="wr_fresh", room_name="1Z（高）新名群"))
+        await db_session.flush()
+        responders = {
+            "wr_fresh": ResponderResolution(
+                responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1}
+            )
+        }
+        repo_cls = MagicMock()
+        repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+        recorder = PushRecorder()
+        marks = MagicMock()
+        marks.mark_person_reminded = AsyncMock()
+        marks.mark_all_reminded = AsyncMock()
+        turn = TimedOutTurn(
+            roomid="wr_fresh",
+            first_at=NOW_MS - 1000 * 1000,
+            excerpt="何时发货？",
+            room_name="Z（贝）旧名群",
+            reminded_wx=[],
+        )
+        from app.services.reply_timeout_remind import route_and_push_v2
+
+        with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
+            await route_and_push_v2(db_session, [turn], NOW_MS, [], 900, push=recorder, state=marks)
+
+        assert "1Z（高）新名群" in recorder.calls[0][1]
+        assert "Z（贝）旧名群" not in recorder.calls[0][1]
+        from sqlalchemy import select as sa_select
+
+        from app.models.reply_timeout_event import ReplyTimeoutEvent
+
+        events = (
+            (await db_session.execute(sa_select(ReplyTimeoutEvent).where(ReplyTimeoutEvent.roomid == "wr_fresh")))
+            .scalars()
+            .all()
+        )
+        assert events and events[0].room_name == "1Z（高）新名群"

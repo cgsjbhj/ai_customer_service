@@ -97,7 +97,7 @@ const columns = computed<DataTableColumns<RoomPublic>>(() => [
 
 // ── 数据加载 ──────────────────────────────────────────
 async function loadStaff(): Promise<void> {
-  const res = await listStaff({ page: 1, page_size: 100, is_active: true })
+  const res = await listStaff({ page: 1, page_size: 1000, is_active: true })
   staffList.value = res.items
 }
 

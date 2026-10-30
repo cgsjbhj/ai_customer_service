@@ -7,7 +7,7 @@
 # @Desc: 超时提醒回合状态机 — 封装 reply_timeout_turn/scan 双 Lua 脚本：
 #        客户侧消息幂等开回合、有效回复原子闭合、超时回合原子取出并标记已提醒。
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 from app.core.redis import RedisClient, get_redis_client
@@ -24,6 +24,7 @@ _OPEN_KEY = "rt:open"
 _FIELD_SEP = "\x1f"
 _TURN_LUA = "reply_timeout_turn"
 _SCAN_LUA = "reply_timeout_scan"
+_SCAN_V2_LUA = "reply_timeout_scan_v2"
 
 
 @dataclass
@@ -35,12 +36,14 @@ class TimedOutTurn:
     :ivar first_at: 首条客户消息毫秒时间戳
     :ivar excerpt: 问题摘要
     :ivar room_name: 群名
+    :ivar reminded_wx: 已提醒的 wx 列表（v2 按人语义, 可为空）
     """
 
     roomid: str
     first_at: int
     excerpt: str
     room_name: str
+    reminded_wx: List[str] = field(default_factory=list)
 
 
 def _sanitize(text: str) -> str:
@@ -193,3 +196,73 @@ async def read_turn(roomid: str) -> Optional[dict]:
         (k.decode("utf-8") if isinstance(k, bytes) else k): (v.decode("utf-8") if isinstance(v, bytes) else v)
         for k, v in data.items()
     }
+
+
+class ReplyTimeoutStateV2(ReplyTimeoutState):
+    """按人提醒语义的状态机扩展（spec: reply-timeout-rules）：扫描返回未"全员完"回合及其已提醒人列表。"""
+
+    async def scan_timed_out_v2(self, now_ms: int, min_threshold_ms: int) -> List[TimedOutTurn]:
+        """
+        原子扫描超时回合（v2）：跳过 rall 全员已提醒完的，返回回合字段 + 已提醒 wx 列表。
+
+        :param now_ms: 当前毫秒时间戳
+        :type now_ms: int
+        :param min_threshold_ms: 全体最小档毫秒
+        :type min_threshold_ms: int
+        :return: 超时回合列表（含已提醒人, Python 按人判档）
+        :rtype: List[TimedOutTurn]
+        """
+        client: RedisClient = await get_redis_client()
+        result = await client.execute_lua_script(
+            _SCAN_V2_LUA,
+            _OPEN_KEY,
+            now_ms,
+            min_threshold_ms,
+            _TURN_KEY_PREFIX,
+            SCAN_LIMIT,
+        )
+        if result is False:
+            raise RuntimeError("reply_timeout_scan_v2.lua 执行失败(fail-loud, 禁止降级)")
+        turns: List[TimedOutTurn] = []
+        for packed in result or []:
+            parts: List[str] = str(packed).split(_FIELD_SEP)
+            if len(parts) < 5:
+                continue
+            turns.append(
+                TimedOutTurn(
+                    roomid=parts[0],
+                    first_at=int(parts[1] or 0),
+                    excerpt=parts[2],
+                    room_name=parts[3],
+                    reminded_wx=[w for w in parts[4].split(",") if w],
+                )
+            )
+        return turns
+
+    async def mark_person_reminded(self, roomid: str, wx_user_id: str) -> None:
+        """
+        标记某回合某负责人已提醒（单命令原子 HSET）。
+
+        :param roomid: 群 ID
+        :type roomid: str
+        :param wx_user_id: 负责人 wx
+        :type wx_user_id: str
+        :return: None
+        :rtype: None
+        """
+        client: RedisClient = await get_redis_client()
+        conn = await client.get_conn()
+        await conn.hset(_TURN_KEY_PREFIX + roomid, f"ru:{wx_user_id}", "1")
+
+    async def mark_all_reminded(self, roomid: str) -> None:
+        """
+        标记回合全员提醒完（扫描不再返回, 等闭合或 TTL）。
+
+        :param roomid: 群 ID
+        :type roomid: str
+        :return: None
+        :rtype: None
+        """
+        client: RedisClient = await get_redis_client()
+        conn = await client.get_conn()
+        await conn.hset(_TURN_KEY_PREFIX + roomid, "rall", "1")

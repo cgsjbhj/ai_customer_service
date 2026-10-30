@@ -10,8 +10,8 @@
 
 import time
 
-from app.services.reply_timeout_remind import route_and_push
-from app.services.reply_timeout_state import ReplyTimeoutState
+from app.services.reply_timeout_remind import route_and_push_v2
+from app.services.reply_timeout_state import ReplyTimeoutStateV2
 from app.services.system_config_service import SystemConfigService
 from scheduler.registry import task
 from scheduler.runner import TaskContext
@@ -39,10 +39,21 @@ async def reply_timeout_scan(ctx: TaskContext) -> None:
         logger.debug("超时提醒开关关闭, 本轮空转")
         return
 
+    rules, _ = await SystemConfigService(ctx.db).get_timeout_rules()
+    from app.services.reply_timeout_rules import min_threshold_ms as _calc_min
+
+    min_ms = _calc_min({}, config.threshold_seconds)
+    for rule in rules:
+        threshold = rule.get("threshold_seconds")
+        if isinstance(threshold, int) and not isinstance(threshold, bool):
+            min_ms = min(min_ms, threshold * 1000)
+
     now_ms = int(time.time() * 1000)
-    turns = await ReplyTimeoutState().scan_timed_out(now_ms, config.threshold_seconds)
+    turns = await ReplyTimeoutStateV2().scan_timed_out_v2(now_ms, min_ms)
     if not turns:
         return
 
-    summary = await route_and_push(ctx.db, turns, now_ms)
-    logger.bind(threshold_seconds=config.threshold_seconds, **summary).info("超时提醒本轮完成")
+    admin_config = await SystemConfigService(ctx.db).get_admin_group_config()
+    summary = await route_and_push_v2(ctx.db, turns, now_ms, rules, config.threshold_seconds, admin_config=admin_config)
+    await ctx.db.commit()
+    logger.bind(threshold_seconds=config.threshold_seconds, **summary).info("超时提醒本轮完成(v2)")

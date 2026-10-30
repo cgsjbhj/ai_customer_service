@@ -9,13 +9,13 @@
 
 from datetime import datetime, timedelta, timezone
 
-from app.core.config import settings
-from app.core.wecom_app_client import send_markdown_to_configured
 from app.repositories.chat_analysis_report import MONTH_SLOT, ChatAnalysisReportRepository
 from app.services.chat_report_share_service import (
     ChatReportShareService,
     build_aggregate_push_content,
 )
+from app.services.report_push_service import push_report_markdown
+from app.services.system_config_service import SystemConfigService
 from scheduler.registry import task
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
@@ -41,8 +41,8 @@ async def daily_chat_report_share_push(ctx: TaskContext) -> None:
     :return: None
     :rtype: None
     """
-    if not settings.REPORT_SHARE_AUTO_PUSH:
-        logger.info("报告分享链接推送跳过：REPORT_SHARE_AUTO_PUSH=false")
+    if not (await SystemConfigService(ctx.db).get_report_push_config()).enabled:
+        logger.info("报告分享链接推送跳过：推送开关关闭")
         return
 
     target = datetime.now(CST).date() - timedelta(days=1)
@@ -76,8 +76,10 @@ async def daily_chat_report_share_push(ctx: TaskContext) -> None:
         logger.warning("报告分享链接推送跳过：{} 各时段签发均失败", target.isoformat())
         return
 
-    result = await send_markdown_to_configured(build_aggregate_push_content(items, target.isoformat()))
-    if result.ok:
+    pushed = await push_report_markdown(
+        ctx.db,
+        build_aggregate_push_content(items, target.isoformat()),
+        label="报告分享链接推送",
+    )
+    if pushed:
         logger.info("报告分享链接推送成功: date={} slots={}", target.isoformat(), sorted(items))
-    else:
-        logger.warning("报告分享链接推送失败: date={} errmsg={}", target.isoformat(), result.errmsg)

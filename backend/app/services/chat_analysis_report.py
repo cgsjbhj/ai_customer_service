@@ -323,10 +323,17 @@ class ChatAnalysisReportService:
         """
         return drop_notice_messages(messages)
 
+    # 配对/统计口径版本：口径变更时递增使存量报告指纹失效（已 succeeded 的报告也会按新口径重算）。
+    # v2: timeout-any-staff-reply —— 任一员工回复即结束等待 + 绑定群替回回合剔除。
+    PAIRING_LOGIC_VERSION = 2
+
     def source_fingerprint(self, groups: List[Tuple[str, List[Dict[str, Any]]]]) -> str:
-        """基于 (roomid, messages) 列表计算稳定 SHA-256 指纹。"""
+        """基于 (roomid, messages) 列表与配对口径版本计算稳定 SHA-256 指纹。"""
         payload = json.dumps(
-            [{"roomid": roomid, "messages": msgs} for roomid, msgs in groups],
+            {
+                "v": self.PAIRING_LOGIC_VERSION,
+                "groups": [{"roomid": roomid, "messages": msgs} for roomid, msgs in groups],
+            },
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
@@ -1035,11 +1042,12 @@ class ChatAnalysisReportService:
         bindings_map: Optional[Dict[str, ResponderResolution]] = None,
     ) -> Tuple[List[ChatAnalysisReplyEvent], Dict[str, Any]]:
         """
-        对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤、绑定组口径只认有效回复人集合），拼装 ORM 事件。
+        对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤；任一我方侧回复即结束等待），拼装 ORM 事件。
+        绑定群内首条回复来自非绑定员工（替回）的回合整体剔除，不落事件、不归因任何人（spec: timeout-any-staff-reply）。
 
         :param slot_start_ms: 时段下界（毫秒）
         :param slot_end_ms: 时段上界（毫秒）
-        :param bindings_map: roomid → 解析结果(有效回复人集合 + 负责模式)
+        :param bindings_map: roomid → 解析结果(绑定并集 + 负责模式)；用于替回剔除与负责模式打标，不过滤回复有效性
         :return: (事件列表, 意图分类摘要)
         """
         all_userids: List[str] = []
@@ -1056,7 +1064,7 @@ class ChatAnalysisReportService:
         for roomid, room_name, msgs in groups:
             # 过滤掉被意图分类标记为 acknowledgment/noise 的客户消息
             filtered = [m for m in msgs if m["msgid"] not in exclude_msgids]
-            # 绑定组口径：只认有效回复人集合内的回复；resolution 携带负责模式用于打标
+            # 绑定解析：用于替回剔除、负责模式打标与未回复归责；不再过滤回复有效性
             resolution = bindings_map.get(roomid) if bindings_map else None
             bound_set = resolution.responder_wx_user_ids if resolution else None
             responsibility_mode = resolution.mode if resolution else None
@@ -1070,7 +1078,6 @@ class ChatAnalysisReportService:
                 filtered,
                 slot_start_ms=slot_start_ms,
                 slot_end_ms=slot_end_ms,
-                bound_responder_user_ids=bound_set,
             )
             msgid2sender = {m["msgid"]: m for m in msgs}
             for pe in pair_events:
@@ -1079,6 +1086,10 @@ class ChatAnalysisReportService:
                 if pe.responder_type == 2 and pe.reply_msgid:
                     responder_wx_user_id = (msgid2sender.get(pe.reply_msgid) or {}).get("from_user")
                     responder_staff = staff_map.get(responder_wx_user_id) if responder_wx_user_id else None
+                    # 替回剔除：绑定群内非绑定员工的替回回合整体不进统计（不产生时长/超时/未回复指标，
+                    # 不归因替回人或绑定人）；未绑定群（bound_set=None）维持现状不剔除
+                    if bound_set is not None and responder_wx_user_id not in bound_set:
+                        continue
                 customer = customer_map.get(pe.customer_wx_user_id)
                 department_id = getattr(responder_staff, "department_id", None) if responder_staff else None
                 events.append(
@@ -1230,6 +1241,10 @@ class ChatAnalysisReportService:
         try:
             # 0. 意图分类（过滤收尾话术）——date 级复用 / 槽内自跑 / skip_llm 跳过
             exclude_msgids: Set[str] = self._deterministic_ending_msgids(groups_raw)
+            if skip_llm and report is not None:
+                # 口径翻新重跑（skip_llm）：复用存量 LLM 意图排除集，消息排除口径与原报告保持一致
+                stored_intent = report.intent_classification_json or {}
+                exclude_msgids |= set(stored_intent.get("excluded_msgids") or [])
             intent_summary: Dict[str, Any] = {
                 "excluded_msgids": list(exclude_msgids),
                 "excluded_count": len(exclude_msgids),
@@ -1361,20 +1376,22 @@ class ChatAnalysisReportService:
             report.unbound_rooms_json = {"items": unbound_rooms}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
-            report.requirement_analysis_json = self._build_requirement_payload(requirement_result)
-            report.demand_analysis_json = {
-                "topics": [t.model_dump() for t in demand_result.topics],
-                "demands": [d.model_dump() for d in demand_result.demands],
-                "top_questions": [q.model_dump() for q in demand_result.top_questions],
-            }
-            report.product_issues_json = {"items": [p.model_dump() for p in product_result.items]}
-            report.service_quality_json = {
-                "resolution_rate": service_result.resolution_rate,
-                "closed_loop_count": service_result.closed_loop_count,
-                "unresolved_count": service_result.unresolved_count,
-                "issues": [i.model_dump() for i in service_result.issues],
-                "script_shortcomings": service_result.script_shortcomings,
-            }
+            if not skip_llm:
+                # skip_llm 翻新重跑（仅刷新配对/KPI/时效）时保留既有 LLM 栏目，不清空
+                report.requirement_analysis_json = self._build_requirement_payload(requirement_result)
+                report.demand_analysis_json = {
+                    "topics": [t.model_dump() for t in demand_result.topics],
+                    "demands": [d.model_dump() for d in demand_result.demands],
+                    "top_questions": [q.model_dump() for q in demand_result.top_questions],
+                }
+                report.product_issues_json = {"items": [p.model_dump() for p in product_result.items]}
+                report.service_quality_json = {
+                    "resolution_rate": service_result.resolution_rate,
+                    "closed_loop_count": service_result.closed_loop_count,
+                    "unresolved_count": service_result.unresolved_count,
+                    "issues": [i.model_dump() for i in service_result.issues],
+                    "script_shortcomings": service_result.script_shortcomings,
+                }
             report.model_name = (
                 llm_context.model_name if llm_context is not None else getattr(get_llm(), "model_name", None)
             )

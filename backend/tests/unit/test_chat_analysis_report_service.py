@@ -131,6 +131,73 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
     assert report_obj.customer_segmentation_json is None
 
 
+@pytest.mark.asyncio
+async def test_process_slot_skip_llm_rerun_preserves_llm_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    口径翻新重跑（skip_llm + 既有 succeeded 报告）：
+    1. 保留既有四个 LLM 栏目 JSON，不清空；
+    2. 复用存量意图排除集（与确定性收尾语过滤合并）；
+    3. 指纹按新口径版本重算并写回。
+    """
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.get_llm",
+        lambda: SimpleNamespace(model_name="test-model"),
+    )
+    monkeypatch.setattr(
+        "app.services.chat_analysis_report.map_roomid_to_bound_responders",
+        AsyncMock(return_value={}),
+    )
+    db = AsyncMock()
+    db.add = MagicMock()
+    service = ChatAnalysisReportService(db)
+    record = SimpleNamespace(
+        roomid="room-1",
+        room_name="群一",
+        messages_json=[_customer_message("ending", "好的")],
+    )
+    service._load_group_records = AsyncMock(return_value=[record])
+    existing = SimpleNamespace(
+        status="succeeded",
+        source_fingerprint="f" * 64,  # 旧口径指纹 → 版本升级后必然失配 → 重算
+        retry_count=0,
+        intent_classification_json={"excluded_msgids": ["llm_noise"], "excluded_count": 1},
+        requirement_analysis_json={"groups": [{"name": "既有需求组"}]},
+        demand_analysis_json={"topics": [], "demands": [], "top_questions": []},
+        product_issues_json={"items": [{"x": 1}]},
+        service_quality_json={"resolution_rate": 0.9},
+        overview_json=None,
+        staff_snapshot_json=None,
+        group_reply_stats_json=None,
+        customer_volume_json=None,
+        unbound_rooms_json=None,
+        behavior_analysis_json=None,
+        model_name=None,
+    )
+    service.repository.get_by_date_and_slot = AsyncMock(return_value=existing)
+    service.repository.replace_events = AsyncMock()
+    service.repository.aggregate_overview = AsyncMock(return_value={})
+    service.repository.list_slot_events = AsyncMock(return_value=[])
+    service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
+    service._build_events = AsyncMock(return_value=([], {"excluded_msgids": [], "excluded_count": 0}))
+    service._map_department_names = AsyncMock(return_value={})
+
+    result = await service.process_slot(date(2026, 8, 1), "day", skip_llm=True)
+
+    assert result == "succeeded"
+    # 意图排除集 = 确定性收尾语 ∪ 存量 LLM 排除
+    assert service._build_events.await_args.args[3] == {"ending", "llm_noise"}
+    # 四个 LLM 栏目原样保留
+    assert existing.requirement_analysis_json == {"groups": [{"name": "既有需求组"}]}
+    assert existing.product_issues_json == {"items": [{"x": 1}]}
+    assert existing.service_quality_json == {"resolution_rate": 0.9}
+    assert existing.demand_analysis_json == {"topics": [], "demands": [], "top_questions": []}
+    # 指纹按新口径版本重算写回（与旧值不同）
+    assert existing.source_fingerprint != "f" * 64
+    assert existing.status == "succeeded"
+
+
 # ─ _classify_message_intents 多块合并 ─────────────────────────────
 
 
@@ -421,7 +488,7 @@ def test_build_timeout_xlsx_roundtrip() -> None:
     assert rows[1][2] == "什么时候发货 换行"  # 换行被压扁
     assert rows[1][3] == "08-06 00:00:00"
     assert rows[1][4] == "李四"
-    assert rows[1][5] == "16分15秒"
+    assert rows[1][5] == "17分钟"  # 975s 分钟粒度向上取整
     assert rows[1][6] == "是"
     # 机器人 + 未回复
     assert rows[2][0] == "r2"
@@ -446,6 +513,112 @@ def test_build_timeout_xlsx_empty_only_header() -> None:
 
 
 # ─ 员工时效：reply_count 求和 + message_count 时段窗口 ──────────────
+
+
+class TestBuildEventsSubstituteExclusion:
+    """_build_events 替回剔除（spec: timeout-any-staff-reply）。
+
+    任一员工回复即结束等待；绑定群内非绑定员工替回的回合整体剔除（不落事件、不归因任何人）；
+    绑定人回复与机器人回复照旧；未绑定群不剔除（维持现状）。
+    """
+
+    @staticmethod
+    def _groups() -> List[Tuple[str, str, List[Dict[str, Any]]]]:
+        base = 1_700_000_000_000
+        return [
+            (
+                "room-bound",
+                "绑定群-替回",
+                [
+                    {"msgid": "q1", "sender_type": 3, "from_user": "wx_c1", "msgtime": base, "content": "q1"},
+                    {
+                        "msgid": "s_sub",
+                        "sender_type": 2,
+                        "from_user": "wx_sub",
+                        "msgtime": base + 600_000,
+                        "content": "替回",
+                    },
+                ],
+            ),
+            (
+                "room-bound2",
+                "绑定群-本人回",
+                [
+                    {"msgid": "q2", "sender_type": 3, "from_user": "wx_c2", "msgtime": base, "content": "q2"},
+                    {
+                        "msgid": "s_owner",
+                        "sender_type": 2,
+                        "from_user": "wx_a",
+                        "msgtime": base + 600_000,
+                        "content": "本人回",
+                    },
+                ],
+            ),
+            (
+                "room-robot",
+                "绑定群-机器人回",
+                [
+                    {"msgid": "q3", "sender_type": 3, "from_user": "wx_c3", "msgtime": base, "content": "q3"},
+                    {
+                        "msgid": "s_bot",
+                        "sender_type": 1,
+                        "from_user": "wx_bot",
+                        "msgtime": base + 600_000,
+                        "content": "bot",
+                    },
+                ],
+            ),
+            (
+                "room-unbound",
+                "未绑定群",
+                [
+                    {"msgid": "q4", "sender_type": 3, "from_user": "wx_c4", "msgtime": base, "content": "q4"},
+                    {
+                        "msgid": "s_any",
+                        "sender_type": 2,
+                        "from_user": "wx_sub",
+                        "msgtime": base + 600_000,
+                        "content": "任意员工",
+                    },
+                ],
+            ),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_substitute_turn_excluded_and_others_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """替回回合剔除；绑定人/机器人照旧落事件；未绑定群替回不剔除。"""
+        service = ChatAnalysisReportService(AsyncMock())
+        staff_map = {
+            "wx_a": SimpleNamespace(id=1, name="A", department_id=None),
+            "wx_sub": SimpleNamespace(id=9, name="替回人", department_id=None),
+        }
+        staff_repo_cls = MagicMock()
+        staff_repo_cls.return_value.map_active_by_wx_user_ids = AsyncMock(return_value=staff_map)
+        ext_repo_cls = MagicMock()
+        ext_repo_cls.return_value.batch_get_by_wx_user_ids = AsyncMock(return_value={})
+        monkeypatch.setattr("app.services.chat_analysis_report.StaffRepository", staff_repo_cls)
+        monkeypatch.setattr("app.services.chat_analysis_report.WecomExternalUserRepository", ext_repo_cls)
+
+        bindings_map = {
+            "room-bound": ResponderResolution(
+                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+            ),
+            "room-bound2": ResponderResolution(
+                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+            ),
+            "room-robot": ResponderResolution(
+                responder_wx_user_ids={"wx_a"}, mode="exclusive", responder_staff_ids={1}
+            ),
+        }
+        events, _ = await service._build_events(
+            date(2026, 8, 1), "day", self._groups(), set(), None, None, bindings_map
+        )
+        by_room = {e.roomid: e for e in events}
+        assert "room-bound" not in by_room  # 替回回合整体剔除，不产生任何指标
+        assert set(by_room) == {"room-bound2", "room-robot", "room-unbound"}
+        assert by_room["room-bound2"].staff_id == 1  # 绑定人照旧归因实际回复人
+        assert by_room["room-robot"].responder_type == 1  # 机器人回复照旧有效
+        assert by_room["room-unbound"].responder_wx_user_id == "wx_sub"  # 未绑定群维持现状
 
 
 class TestStaffTimelinessCounts:
@@ -2078,7 +2251,7 @@ class TestExportReportModule:
         rows = list(load_workbook(BytesIO(base64.b64decode(content_b64))).active.iter_rows(values_only=True))
         assert rows[0] == ("群名", "客户", "问题", "提问时间", "回复人", "等待时长", "是否超时")
         assert rows[1][0] == "观麦1群"
-        assert rows[1][5] == "16分15秒"
+        assert rows[1][5] == "17分钟"  # 975s 分钟粒度向上取整
 
     async def test_monthly_all_multi_sheet_and_filter_passthrough(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """月报 all：overview + timeout 两个 sheet；筛选参数透传到区间查询。"""

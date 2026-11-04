@@ -117,6 +117,21 @@ class TestPushReportMarkdown:
         client_factory.assert_not_called()
         tag_send.assert_not_awaited()
 
+    async def test_ignore_enabled_sends_even_when_disabled(self) -> None:
+        """手动推送（ignore_enabled=True）：开关关闭仍按统一接收人解析发送。"""
+        db, svc = self._db_with_config(False, ["a", "b"])
+        send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
+        client = MagicMock()
+        client.send_markdown = send
+        with (
+            patch(f"{_PUSH_MOD}.SystemConfigService", MagicMock(return_value=svc)),
+            patch(f"{_PUSH_MOD}.get_wecom_client", return_value=client),
+        ):
+            ok = await push_report_markdown(db, "content", ignore_enabled=True)
+
+        assert ok is True
+        assert send.await_args.kwargs["to_user"] == ["a", "b"]
+
     async def test_receivers_direct_push(self) -> None:
         """接收人已配置：按人寻址直发。"""
         db, svc = self._db_with_config(True, ["a", "b"])

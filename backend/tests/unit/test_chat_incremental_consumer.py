@@ -92,7 +92,13 @@ class _FakeProcessor:
     async def process_event(self, event: Dict[str, Any]) -> Dict[str, int]:
         self.calls += 1
         self.events.append(event)
-        return {"total": len(event["messages"]), "customer": 0, "valid_reply": 0, "ignored_staff": 0, "skipped": 0}
+        return {
+            "total": len(event["messages"]),
+            "customer": 0,
+            "valid_reply": 0,
+            "substitute_reply": 0,
+            "skipped": 0,
+        }
 
 
 def _consumer_with_fake() -> Tuple[ChatIncrementalConsumer, _FakeProcessor]:

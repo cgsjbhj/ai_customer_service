@@ -433,7 +433,7 @@ class TestRenderShareHtml:
 
     def test_duration_and_rate_formatting_align_with_page(self):
         doc = render_share_html(_full_context())
-        assert "2分26秒" in doc  # overview 平均回复 145.6s → 2分26秒
+        assert "3分钟" in doc  # overview 平均回复 145.6s → 分钟粒度向上取整 → 3分钟
         assert "12%" in doc  # 超时率 0.12 → 12%
         assert "85%" in doc  # 服务效果解决率 0.85 → 85%
 
@@ -581,6 +581,12 @@ class TestSectionInteractions:
         )
         for key in export_keys:
             assert f'data-export="{key}"' in doc
+
+    def test_section_csv_exports_rows_across_pages(self):
+        """导出=当前筛选命中的全部数据行：CSV 行过滤仅排除筛选隐藏（hidden），不再排除非当前分页的行（pg-hidden）。"""
+        doc = render_share_html(_full_context())
+        assert "tr.classList.contains('hidden')" in doc
+        assert "classList.contains('hidden') || tr.classList.contains('pg-hidden')" not in doc
 
     def test_monthly_context_renumbers_sections(self):
         # 月报六栏（纯统计 + 超时清单）：编号连续重排一~六，无 LLM 栏目

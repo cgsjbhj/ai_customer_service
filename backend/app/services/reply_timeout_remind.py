@@ -56,7 +56,7 @@ def build_remind_content(rooms: List[Dict[str, Any]], now_ms: int) -> str:
     """
     lines = ["**超时未回复提醒**"]
     for room in rooms:
-        waited_min = max(1, room["waited_seconds"] // 60)
+        waited_min = max(1, (room["waited_seconds"] + 59) // 60)  # 分钟粒度统一向上取整
         name = room["room_name"] or room["roomid"]
         lines.append(f"- 【{name}】已等待 {waited_min} 分钟：{room['excerpt']}")
     return "\n".join(lines)
@@ -152,7 +152,7 @@ def build_remind_content_v2(rooms: List[Dict[str, Any]], rule_label: bool = True
     """
     lines = ["**超时未回复提醒**"]
     for room in rooms:
-        waited_min = max(1, room["waited_seconds"] // 60)
+        waited_min = max(1, (room["waited_seconds"] + 59) // 60)  # 分钟粒度统一向上取整
         name = room["room_name"] or room["roomid"]
         rule = f"（{room['rule_name']}）" if rule_label and room.get("rule_name") else ""
         lines.append(f"- 【{name}】已等待 {waited_min} 分钟{rule}：{room['excerpt']}")
@@ -313,7 +313,7 @@ def build_admin_digest(items: List[Dict[str, Any]]) -> str:
     """
     lines = [f"**超时未回复（本轮 {len(items)} 条）**"]
     for item in items:
-        waited_min = max(1, item["waited_seconds"] // 60)
+        waited_min = max(1, (item["waited_seconds"] + 59) // 60)  # 分钟粒度统一向上取整
         name = item["room_name"] or item["roomid"]
         who = "、".join(item.get("notify_for", []))
         lines.append(f"- 【{name}】{who} 已等待 {waited_min} 分钟（{item.get('rule_name', '')}）：{item['excerpt']}")

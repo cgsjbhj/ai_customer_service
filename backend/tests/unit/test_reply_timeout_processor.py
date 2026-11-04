@@ -4,8 +4,8 @@
 # @File: test_reply_timeout_processor.py
 # @Author: 万思磊
 # @Date: 2026/10/27
-# @Desc: 超时提醒消息处理器单测 — 四分类驱动回合状态机 / 有效回复口径 / 时序处理
-#        （spec: reply-timeout-reminder「有效回复判定」「消费幂等」）
+# @Desc: 超时提醒消息处理器单测 — 消息分类驱动回合状态机 / 任一员工闭合口径 / 替回记录分流 / 时序处理
+#        （spec: timeout-any-staff-reply「有效回复判定」「超时事件记录」；reply-timeout-reminder「消费幂等」）
 
 from typing import Any, Dict, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -71,7 +71,7 @@ async def _run(
 
 
 class TestClassification:
-    """四分类：客户侧 / 机器人 / 绑定员工 / 非绑定员工。"""
+    """分类：客户侧 / 机器人 / 绑定员工 / 替回员工（任一我方侧均闭合回合）。"""
 
     async def test_customer_message_opens_turn(self) -> None:
         """客户消息（类型3）：开回合（msgid 作幂等键, content 作摘要）。"""
@@ -116,21 +116,47 @@ class TestClassification:
         assert state.close_calls == ["wr_1"]
         assert summary["valid_reply"] == 1
 
-    async def test_unbound_staff_reply_ignored(self) -> None:
-        """非并集内员工回复：不闭合回合（口径：只认绑定负责人与机器人）。"""
+    async def test_substitute_staff_reply_closes_and_removes_records(self) -> None:
+        """非绑定员工（替回）回复：闭合回合且**移除**该回合超时记录，不回填已回复（spec: timeout-any-staff-reply）。"""
         responders = {
             "wr_1": ResponderResolution(responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1})
         }
-        state, summary = await _run(
-            [
-                _msg("m1", 3, "ext_a", 1760000000000),
-                _msg("m2", 2, "staff_other", 1760000030000),
-            ],
-            responders,
-        )
+        state = FakeState()
+        processor = ReplyTimeoutProcessor(state=state, db=FakeDb())
+        processor._mark_events_replied = AsyncMock()
+        processor._remove_pending_events = AsyncMock()
+        repo_cls = MagicMock()
+        repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+        with patch("app.services.reply_timeout_processor.RoomBindingRepository", repo_cls):
+            summary = await processor.process_event(
+                _event([_msg("m1", 3, "ext_a", 1760000000000), _msg("m2", 2, "staff_other", 1760000030000)])
+            )
 
-        assert state.close_calls == []
-        assert summary["ignored_staff"] == 1
+        assert state.close_calls == ["wr_1"]  # 替回同样闭合回合（本轮及后续扫描不再检出）
+        assert summary["valid_reply"] == 1 and summary["substitute_reply"] == 1
+        processor._remove_pending_events.assert_awaited_once_with("wr_1")  # 已提醒的记录被移除
+        processor._mark_events_replied.assert_not_awaited()
+
+    async def test_bound_staff_reply_marks_replied(self) -> None:
+        """绑定员工回复：闭合回合且记录回填已回复（现状保持）。"""
+        responders = {
+            "wr_1": ResponderResolution(responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1})
+        }
+        state = FakeState()
+        processor = ReplyTimeoutProcessor(state=state, db=FakeDb())
+        processor._mark_events_replied = AsyncMock()
+        processor._remove_pending_events = AsyncMock()
+        repo_cls = MagicMock()
+        repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+        with patch("app.services.reply_timeout_processor.RoomBindingRepository", repo_cls):
+            summary = await processor.process_event(
+                _event([_msg("m1", 3, "ext_a", 1760000000000), _msg("m2", 2, "staff_a", 1760000030000)])
+            )
+
+        assert state.close_calls == ["wr_1"]
+        assert summary["substitute_reply"] == 0
+        processor._mark_events_replied.assert_awaited_once_with("wr_1", 1760000030000)
+        processor._remove_pending_events.assert_not_awaited()
 
 
 class TestOrderingAndIdempotency:

@@ -391,7 +391,8 @@ function sectionCsv(section) {
       }).join(','));
     }
     Array.prototype.forEach.call(tb.tBodies[0].rows, function (tr) {
-      if (tr.classList.contains('hidden') || tr.classList.contains('pg-hidden')) return;
+      // 仅过滤被筛选隐藏的行（hidden）；分页隐藏的行（pg-hidden）照常导出——导出=当前筛选命中的全部数据行
+      if (tr.classList.contains('hidden')) return;
       out.push(Array.prototype.map.call(tr.cells, function (c) {
         return csvCell(c.textContent.trim());
       }).join(','));
@@ -469,20 +470,21 @@ def _esc(value: Any) -> str:
 
 def _fmt_duration(seconds: Optional[float]) -> str:
     """
-    等待时长格式化（与前端 formatDuration 对齐：先整体四舍五入到整数秒再换算）。
+    等待时长格式化（与前端 formatDuration 对齐：分钟粒度不出现秒，先四舍五入到整数秒、再向上取整到分钟）。
     :param seconds: 等待秒数（None=未回复）
     :type seconds: Optional[float]
-    :return: 如 "45s" / "2分30秒" / "1时5分" / "未回复"
+    :return: 如 "<1分钟" / "17分钟" / "1时2分" / "未回复"
     :rtype: str
     """
     if seconds is None:
         return "未回复"
     total = int(round(float(seconds)))
     if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}分{total % 60}秒"
-    return f"{total // 3600}时{(total % 3600) // 60}分"
+        return "<1分钟"
+    minutes = (total + 59) // 60
+    if minutes < 60:
+        return f"{minutes}分钟"
+    return f"{minutes // 60}时{minutes % 60}分"
 
 
 def _fmt_rate(rate: Optional[float]) -> str:

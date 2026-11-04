@@ -20,7 +20,6 @@ from app.core.config import get_settings
 from app.core.constants import ErrorCode
 from app.core.exceptions import AppException
 from app.core.redis import get_redis_client
-from app.core.wecom_app_client import send_markdown_to_configured
 from app.repositories.chat_analysis_report import (
     DEFAULT_TOP_N,
     MONTH_SLOT,
@@ -35,6 +34,7 @@ from app.services.chat_analysis_demand import (
 from app.services.chat_analysis_report import SLOT_LABELS
 from app.services.chat_report_share_html import render_share_html
 from app.services.file_record_service import cleanup_if_zero
+from app.services.report_push_service import push_report_markdown
 from utils.cos_uploader import get_cos_uploader
 from utils.logger_setup import logger
 
@@ -353,14 +353,10 @@ class ChatReportShareService:
                 f"[点击查看完整报告]({share_url})",
             ]
         )
-        result = await send_markdown_to_configured(content)
-        if not result.ok:
-            logger.warning(
-                "报告分享链接推送失败（链接已签发）: {} {} errmsg={}",
-                report_date,
-                time_slot,
-                result.errmsg,
-            )
+        # 统一出口：接收人读控制中心「报告推送」配置（回落环境变量标签通道）；手动推送为显式动作，不受自动推送开关门控
+        ok = await push_report_markdown(self.db, content, label="报告分享链接推送", ignore_enabled=True)
+        if not ok:
+            logger.warning("报告分享链接推送失败或跳过（链接已签发）: {} {}", report_date, time_slot)
 
     async def push(self, report_date: str, time_slot: str) -> str:
         """

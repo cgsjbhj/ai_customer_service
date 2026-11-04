@@ -96,7 +96,7 @@ describe('ConsoleView', () => {
     })
   })
 
-  it('挂载加载配置并回显', async () => {
+  it('挂载加载配置并回显（阈值分钟换算）', async () => {
     configApi.mockGet.mockResolvedValueOnce({ enabled: true, threshold_seconds: 600 })
     const wrapper = mountView()
     await flushPromises()
@@ -104,7 +104,7 @@ describe('ConsoleView', () => {
     expect(configApi.mockGet).toHaveBeenCalled()
     const setup: SetupState = wrapper.vm.$.setupState
     expect(setup.enabled).toBe(true)
-    expect(setup.thresholdSeconds).toBe(600)
+    expect(setup.thresholdMinutes).toBe(10) // 600 秒 → 10 分钟
   })
 
   it('报告推送：加载回显 + 保存携带接收人', async () => {
@@ -126,7 +126,7 @@ describe('ConsoleView', () => {
     expect(setup.staffOptions).toHaveLength(2)
   })
 
-  it('保存携带开关与阈值并回显新值', async () => {
+  it('保存携带开关与阈值并回显新值（分钟录入秒存储）', async () => {
     configApi.mockGet.mockResolvedValue({ enabled: false, threshold_seconds: 900 })
     configApi.mockSave.mockResolvedValueOnce({ enabled: true, threshold_seconds: 300 })
     const wrapper = mountView()
@@ -134,13 +134,13 @@ describe('ConsoleView', () => {
 
     const setup: SetupState = wrapper.vm.$.setupState
     setup.enabled = true
-    setup.thresholdSeconds = 300
+    setup.thresholdMinutes = 5
     await setup.onSave()
     await flushPromises()
 
-    expect(configApi.mockSave).toHaveBeenCalledWith({ enabled: true, threshold_seconds: 300 })
+    expect(configApi.mockSave).toHaveBeenCalledWith({ enabled: true, threshold_seconds: 300 }) // 5 分钟 ×60
     expect(setup.enabled).toBe(true)
-    expect(setup.thresholdSeconds).toBe(300)
+    expect(setup.thresholdMinutes).toBe(5)
   })
 
   it('快捷入口提供群绑定管理与员工管理跳转', async () => {

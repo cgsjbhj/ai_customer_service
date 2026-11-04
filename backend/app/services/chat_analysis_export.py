@@ -170,14 +170,29 @@ def _format_msgtime(ms: Optional[int]) -> str:
 
 
 def _format_duration(sec: Optional[int]) -> str:
-    """秒 → '未回复' / 'X分Y秒' / 'X时Y分'。"""
+    """秒 → '未回复' / '<1分钟' / 'X分钟' / 'X时Y分'（分钟粒度，不出现秒；向上取整）。"""
     if sec is None:
         return "未回复"
     if sec < 60:
-        return f"{sec}秒"
-    if sec < 3600:
-        return f"{sec // 60}分{sec % 60}秒"
-    return f"{sec // 3600}时{(sec % 3600) // 60}分"
+        return "<1分钟"
+    minutes = (sec + 59) // 60
+    if minutes < 60:
+        return f"{minutes}分钟"
+    return f"{minutes // 60}时{minutes % 60}分"
+
+
+def _duration_minutes(sec: Optional[float]) -> Any:
+    """
+    秒 → 分钟整数（向上取整，与 _format_duration 同粒度），供导出时长数值列使用。
+
+    :param sec: 秒数（None → "-"）
+    :type sec: Optional[float]
+    :return: 分钟整数或 "-"
+    :rtype: Any
+    """
+    if sec is None:
+        return "-"
+    return (int(round(float(sec))) + 59) // 60
 
 
 def _format_responder(event: Any) -> str:
@@ -239,7 +254,7 @@ def _build_overview_sheet(ctx: ExportContext) -> Optional[SheetDef]:
         return None
     rows: List[List[Any]] = [
         ["总回合数", overview.get("total_turns", 0)],
-        ["平均等待(秒)", overview.get("avg_reply_seconds", 0)],
+        ["平均等待(分钟)", _duration_minutes(overview.get("avg_reply_seconds") or 0)],
         ["已回复数", overview.get("answered_count", 0)],
         ["超时数", overview.get("timeout_count", 0)],
         ["超时率", overview.get("timeout_rate", 0)],
@@ -262,9 +277,9 @@ def _build_staff_timeliness_sheet(ctx: ExportContext) -> Optional[SheetDef]:
         "员工",
         "回复量(去重群数)",
         "发送消息量",
-        "平均等待(秒)",
-        "P50(秒)",
-        "P90(秒)",
+        "平均等待(分钟)",
+        "P50(分钟)",
+        "P90(分钟)",
         "超时数",
         "超时率",
         "未回复/漏接",
@@ -285,9 +300,9 @@ def _build_staff_timeliness_sheet(ctx: ExportContext) -> Optional[SheetDef]:
                     s.get("staff_name") or "-",
                     s.get("replied_room_count", 0),
                     s.get("message_count", 0),
-                    s.get("avg_reply_seconds", 0),
-                    s.get("median_reply_seconds") or "-",
-                    s.get("p90_reply_seconds") or "-",
+                    _duration_minutes(s.get("avg_reply_seconds") or 0),
+                    _duration_minutes(s.get("median_reply_seconds")),
+                    _duration_minutes(s.get("p90_reply_seconds")),
                     s.get("timeout_count", 0),
                     s.get("timeout_rate", 0),
                     s.get("miss_count", 0),
@@ -305,9 +320,9 @@ def _build_staff_timeliness_sheet(ctx: ExportContext) -> Optional[SheetDef]:
                 s.get("staff_name") or "-",
                 s.get("replied_room_count", 0),
                 s.get("message_count", 0),
-                s.get("avg_reply_seconds", 0),
-                s.get("median_reply_seconds") or "-",
-                s.get("p90_reply_seconds") or "-",
+                _duration_minutes(s.get("avg_reply_seconds") or 0),
+                _duration_minutes(s.get("median_reply_seconds")),
+                _duration_minutes(s.get("p90_reply_seconds")),
                 s.get("timeout_count", 0),
                 s.get("timeout_rate", 0),
                 s.get("miss_count", 0),
@@ -324,9 +339,9 @@ def _build_staff_timeliness_sheet(ctx: ExportContext) -> Optional[SheetDef]:
                 s.get("staff_name") or "-",
                 s.get("replied_room_count", 0),
                 s.get("message_count", 0),
-                s.get("avg_reply_seconds", 0),
-                s.get("median_reply_seconds") or "-",
-                s.get("p90_reply_seconds") or "-",
+                _duration_minutes(s.get("avg_reply_seconds") or 0),
+                _duration_minutes(s.get("median_reply_seconds")),
+                _duration_minutes(s.get("p90_reply_seconds")),
                 s.get("timeout_count", 0),
                 s.get("timeout_rate", 0),
                 "-",
@@ -443,10 +458,12 @@ def _build_requirement_sheet(ctx: ExportContext) -> Optional[SheetDef]:
             if f.biz_module and (item.get("module") or "") != f.biz_module:
                 continue
             customers = item.get("customers") or []
-            customer_text = "；".join(
-                f"{c.get('customer_name') or c.get('customer_wx_user_id') or '-'}({c.get('room_name') or c.get('roomid') or '-'})"
-                for c in customers
-            )
+            customer_parts = []
+            for c in customers:
+                c_name = c.get("customer_name") or c.get("customer_wx_user_id") or "-"
+                c_room = c.get("room_name") or c.get("roomid") or "-"
+                customer_parts.append(f"{c_name}({c_room})")
+            customer_text = "；".join(customer_parts)
             if not _match_text(
                 f.text, item.get("issue_summary"), item.get("requirement"), customer_text, item.get("module")
             ):

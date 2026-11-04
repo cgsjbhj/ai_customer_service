@@ -28,14 +28,14 @@ class ReplyTimeoutConfigResponse(BaseModel):
     """超时提醒生效配置。"""
 
     enabled: bool = Field(description="提醒开关")
-    threshold_seconds: int = Field(description="超时阈值（秒）")
+    threshold_seconds: int = Field(description="超时阈值（秒，界面按分钟录入）")
 
 
 class ReplyTimeoutSaveRequest(BaseModel):
     """超时提醒配置保存请求。"""
 
     enabled: bool = Field(description="提醒开关")
-    threshold_seconds: int = Field(description="超时阈值（秒, 60-3600）")
+    threshold_seconds: int = Field(description="超时阈值（秒, 60-3600 即 1-60 分钟，界面按分钟录入）")
 
 
 class ReportPushConfigResponse(BaseModel):

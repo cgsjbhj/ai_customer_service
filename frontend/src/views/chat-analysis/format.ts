@@ -10,13 +10,15 @@ export function formatMsgtime(ms: number | null): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
 }
 
-// 后端返回浮点秒，先整体四舍五入到整数秒再做换算，避免 "24.30000000000001秒" 这类浮点尾数
+// 时长统一分钟粒度展示（不出现秒）：不足 1 分钟 →「<1分钟」，其余向上取整到分钟，满 1 小时 →「X时Y分」。
+// 后端返回浮点秒，先整体四舍五入到整数秒再做换算，避免浮点尾数。
 export function formatDuration(sec: number | null | undefined): string {
   if (sec === null || sec === undefined) return '未回复'
   const total = Math.round(sec)
-  if (total < 60) return `${total}s`
-  if (total < 3600) return `${Math.floor(total / 60)}分${total % 60}秒`
-  return `${Math.floor(total / 3600)}时${Math.floor((total % 3600) / 60)}分`
+  if (total < 60) return '<1分钟'
+  const minutes = Math.ceil(total / 60)
+  if (minutes < 60) return `${minutes}分钟`
+  return `${Math.floor(minutes / 60)}时${minutes % 60}分`
 }
 
 export function formatRate(rate: number | undefined): string {

@@ -39,6 +39,8 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const saving = ref(false)
+const drawerWidth = ref(420)
+const drawerMaxWidth = computed(() => Math.min(1280, Math.floor(window.innerWidth * 0.9)))
 const items = ref<RoomBindingItem[]>([])
 const selectedStaffIds = ref<number[]>([])
 const selectedDepartmentIds = ref<number[]>([])
@@ -146,7 +148,10 @@ async function onClear(): Promise<void> {
 <template>
   <n-drawer
     :show="show"
-    :width="420"
+    v-model:width="drawerWidth"
+    resizable
+    :min-width="360"
+    :max-width="drawerMaxWidth"
     placement="right"
     @update:show="(v: boolean) => emit('update:show', v)"
   >

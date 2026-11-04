@@ -491,26 +491,27 @@ class TestInvalidate:
 
 
 class TestPush:
-    """push 推送。"""
+    """push 推送（发送环节走 report_push_service 统一出口，手动推送不受开关门控）。"""
 
     async def test_push_success_returns_url(self):
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=_succeeded_report())
-        send = AsyncMock(return_value=SimpleNamespace(ok=True, errmsg="ok"))
-        with patches[0], patches[1], patches[2], patch(f"{_MOD}.send_markdown_to_configured", new=send):
+        push_outlet = AsyncMock(return_value=True)
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.push_report_markdown", new=push_outlet):
             share_url = await service.push("2026-08-24", "day")
 
         assert share_url.startswith(f"{_BASE_URL}/share/report/")
-        send.assert_awaited_once()
-        content = send.await_args.args[0]
+        push_outlet.assert_awaited_once()
+        assert push_outlet.await_args.kwargs["ignore_enabled"] is True  # 手动推送：显式动作不受自动推送开关拦截
+        content = push_outlet.await_args.args[1]
         assert "2026-08-24" in content
         assert share_url in content
 
     async def test_push_failure_still_returns_url(self):
         redis = _make_redis()
         service, _, _, patches = _make_service(redis, report=_succeeded_report())
-        send = AsyncMock(return_value=SimpleNamespace(ok=False, errmsg="network"))
-        with patches[0], patches[1], patches[2], patch(f"{_MOD}.send_markdown_to_configured", new=send):
+        push_outlet = AsyncMock(return_value=False)
+        with patches[0], patches[1], patches[2], patch(f"{_MOD}.push_report_markdown", new=push_outlet):
             share_url = await service.push("2026-08-24", "day")
 
         assert share_url.startswith(f"{_BASE_URL}/share/report/")

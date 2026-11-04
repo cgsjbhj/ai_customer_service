@@ -43,8 +43,11 @@ async def _route(
 ) -> Dict[str, Any]:
     repo_cls = MagicMock()
     repo_cls.return_value.resolve_responders = AsyncMock(return_value=responders)
+    # 群名现查（rooms 主数据）：返回空结果 → 走回合状态里的群名兜底，与推送兜底语义一致
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=MagicMock(all=lambda: []))
     with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
-        return await route_and_push(MagicMock(), turns, NOW_MS, push=recorder)
+        return await route_and_push(db, turns, NOW_MS, push=recorder)
 
 
 class TestRouteAndPush:
@@ -142,7 +145,7 @@ class TestRemindContent:
 
         assert content.startswith("**超时未回复提醒**")
         assert "【客户群A】已等待 16 分钟：何时发货？" in content
-        assert "【wr_2】已等待 1 分钟：[image]" in content
+        assert "【wr_2】已等待 2 分钟：[image]" in content  # 90s 向上取整到 2 分钟
 
 
 class TestScanTask:

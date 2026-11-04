@@ -47,7 +47,7 @@ async def save_reply_timeout_config(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ApiResponse[ReplyTimeoutConfigResponse]:
-    """保存超时提醒配置（阈值 60-3600 秒, 越界返回业务错误; 记录变更人, 下一轮扫描生效）。"""
+    """保存超时提醒配置（阈值 60-3600 秒即 1-60 分钟, 越界返回业务错误; 记录变更人, 下一轮扫描生效）。"""
     config = await SystemConfigService(db).save_reply_timeout(
         enabled=req.enabled,
         threshold_seconds=req.threshold_seconds,

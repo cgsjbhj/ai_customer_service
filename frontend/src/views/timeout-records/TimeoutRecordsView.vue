@@ -40,7 +40,7 @@ const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
     width: 110,
     render: (r) => h(NTag, { type: 'info', size: 'small', round: true }, { default: () => r.staff_name || r.staff_wx_id }),
   },
-  { title: '规则', key: 'rule_name', width: 130, render: (r) => `${r.rule_name}（${Math.round(r.threshold_seconds / 60)}分钟）` },
+  { title: '规则', key: 'rule_name', width: 130, render: (r) => `${r.rule_name}（${Math.ceil(r.threshold_seconds / 60)}分钟）` },
   { title: '提醒时间', key: 'reminded_at', width: 160, render: (r) => (r.reminded_at || '').replace('T', ' ').slice(0, 19) },
   {
     title: '状态',

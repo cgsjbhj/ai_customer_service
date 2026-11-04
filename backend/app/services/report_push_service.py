@@ -17,7 +17,9 @@ from app.services.system_config_service import SystemConfigService
 from utils.logger_setup import logger
 
 
-async def push_report_markdown(db: AsyncSession, content: str, label: str = "报告推送") -> bool:
+async def push_report_markdown(
+    db: AsyncSession, content: str, label: str = "报告推送", *, ignore_enabled: bool = False
+) -> bool:
     """
     按动态配置推送报告 markdown：开关关闭跳过；接收人非空按人寻址；
     接收人空且环境变量配置了标签时沿用标签通道（保持上线前行为）。
@@ -28,11 +30,13 @@ async def push_report_markdown(db: AsyncSession, content: str, label: str = "报
     :type content: str
     :param label: 日志标签（如 报告分享链接推送/月报分享链接推送）
     :type label: str
+    :param ignore_enabled: 手动推送等显式动作置 True——跳过开关检查，仍走统一接收人解析
+    :type ignore_enabled: bool
     :return: 是否推送成功（跳过/失败返回 False, 不抛异常）
     :rtype: bool
     """
     config = await SystemConfigService(db).get_report_push_config()
-    if not config.enabled:
+    if not config.enabled and not ignore_enabled:
         logger.info("{}跳过：推送开关关闭", label)
         return False
     if config.receivers:

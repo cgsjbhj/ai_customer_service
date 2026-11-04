@@ -188,7 +188,7 @@ describe('ChatAnalysisView left-nav sections + lazy load', () => {
     wrapper.unmount()
   })
 
-  it('formats float reply seconds without float tail (444.3s -> 7分24秒)', async () => {
+  it('formats float reply seconds without float tail (444.3s -> 8分钟)', async () => {
     vi.mocked(api.getOverview).mockResolvedValueOnce({
       total_turns: 9, avg_reply_seconds: 444.3, answered_count: 7, timeout_count: 2, timeout_rate: 0.25,
       unanswered_count: 1, customer_count: 5, staff_count: 2,
@@ -196,7 +196,7 @@ describe('ChatAnalysisView left-nav sections + lazy load', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('平均回复:7分24秒')
+    expect(wrapper.text()).toContain('平均回复:8分钟') // 分钟粒度向上取整：444.3s -> 8分钟
     expect(wrapper.text()).not.toContain('24.3000')
     wrapper.unmount()
   })

@@ -5,8 +5,9 @@
 # @Author: 万思磊
 # @Date: 2026/10/27
 # @Desc: 超时提醒消息处理器 — 增量事件消息按发送人分类驱动回合状态机：
-#        客户侧(3/4)开/归入回合；机器人(1)或绑定并集内员工(2)闭合回合。
-#        有效回复口径与报告配对算法同源（用户锁定：1机器人/2绑定员工均算）。
+#        客户侧(3/4)开/归入回合；机器人(1)或任一员工(2)闭合回合（spec: timeout-any-staff-reply）。
+#        闭合后按回复人分流记录处理：绑定人/机器人回复 → 超时记录回填已回复；
+#        非绑定员工（替回）→ 移除该回合超时记录（已推送消息无法撤回，仅记录侧移除）。
 
 from typing import Any, Dict, List, Optional, Set
 
@@ -57,7 +58,7 @@ class ReplyTimeoutProcessor:
 
         :param event: 增量事件载荷（collect_date/roomid/room_name/messages/last_seq）
         :type event: Dict[str, Any]
-        :return: 摘要 {total, customer, valid_reply, ignored_staff, skipped}
+        :return: 摘要 {total, customer, valid_reply, substitute_reply, skipped}
         :rtype: Dict[str, int]
         """
         roomid: str = event["roomid"]
@@ -67,7 +68,7 @@ class ReplyTimeoutProcessor:
             (m for m in event.get("messages", []) if isinstance(m, dict) and m.get("msgid") and m.get("msgtime")),
             key=lambda m: m.get("msgtime", 0),
         )
-        summary = {"total": len(messages), "customer": 0, "valid_reply": 0, "ignored_staff": 0, "skipped": 0}
+        summary = {"total": len(messages), "customer": 0, "valid_reply": 0, "substitute_reply": 0, "skipped": 0}
         for msg in messages:
             sender_type = msg.get("sender_type", SENDER_UNKNOWN)
             from_user: str = msg.get("from_user") or ""
@@ -85,13 +86,19 @@ class ReplyTimeoutProcessor:
                     room_name=room_name,
                 )
                 summary["customer"] += 1
-            elif sender_type == SENDER_ROBOT or (sender_type == SENDER_STAFF and from_user in responders):
+            elif sender_type in (SENDER_ROBOT, SENDER_STAFF):
+                # 任一我方侧回复均闭合回合（机器人或任一员工，不再要求绑定并集内）
+                is_substitute = sender_type == SENDER_STAFF and from_user not in responders
                 closed = await self.state.on_valid_reply(roomid)
                 if closed:
-                    await self._mark_events_replied(roomid, int(msg["msgtime"]))
+                    if is_substitute:
+                        # 替回闭合：移除该回合已落的超时记录，而非回填已回复
+                        await self._remove_pending_events(roomid)
+                    else:
+                        await self._mark_events_replied(roomid, int(msg["msgtime"]))
                 summary["valid_reply"] += 1
-            elif sender_type == SENDER_STAFF:
-                summary["ignored_staff"] += 1
+                if is_substitute:
+                    summary["substitute_reply"] += 1
             else:
                 summary["skipped"] += 1
         return summary
@@ -121,4 +128,28 @@ class ReplyTimeoutProcessor:
                 ReplyTimeoutEvent.is_deleted == 0,
             )
             .values(status="replied", replied_at=datetime.fromtimestamp(replied_at_ms / 1000, tz=timezone.utc))
+        )
+
+    async def _remove_pending_events(self, roomid: str) -> None:
+        """
+        替回闭合：逻辑删除该群全部待回复超时记录（spec: timeout-any-staff-reply——
+        替回回合不提醒、记录移除；已推送的提醒消息无法撤回，仅记录侧移除）。
+
+        :param roomid: 群 ID
+        :type roomid: str
+        :return: None
+        :rtype: None
+        """
+        from sqlalchemy import update
+
+        from app.models.reply_timeout_event import ReplyTimeoutEvent
+
+        await self.db.execute(
+            update(ReplyTimeoutEvent)
+            .where(
+                ReplyTimeoutEvent.roomid == roomid,
+                ReplyTimeoutEvent.status == "pending_reply",
+                ReplyTimeoutEvent.is_deleted == 0,
+            )
+            .values(is_deleted=1)
         )

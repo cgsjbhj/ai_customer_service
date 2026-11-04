@@ -137,7 +137,7 @@ class SystemConfigService:
         ):
             raise AppException(
                 code=400,
-                message=f"阈值需为 {THRESHOLD_MIN_SECONDS}-{THRESHOLD_MAX_SECONDS} 的整数（秒）",
+                message=f"阈值需为 {THRESHOLD_MIN_SECONDS}-{THRESHOLD_MAX_SECONDS} 的整数秒（1-60 分钟，按分钟录入）",
                 status_code=400,
             )
         await self.repo.upsert(KEY_ENABLED, enabled, updated_by)
@@ -191,7 +191,9 @@ class SystemConfigService:
                 or not (THRESHOLD_MIN_SECONDS <= threshold <= THRESHOLD_MAX_SECONDS)
             ):
                 raise AppException(
-                    code=400, message=f"非法规则（名称/阈值 60-3600）: {rule.get('name')}", status_code=400
+                    code=400,
+                    message=f"非法规则（名称必填/阈值 60-3600 秒即 1-60 分钟）: {rule.get('name')}",
+                    status_code=400,
                 )
             staff = rule.get("staff_wx_ids")
             if not isinstance(staff, list) or not staff or not all(isinstance(x, str) and x.strip() for x in staff):

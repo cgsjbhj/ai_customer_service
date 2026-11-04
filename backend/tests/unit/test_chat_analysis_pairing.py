@@ -35,6 +35,22 @@ class TestReplyPairingService:
         assert ev.responder_type == 2
         assert ev.reply_msgid == "s1"
 
+    def test_any_staff_first_reply_wins_over_later_robot(self) -> None:
+        """任一员工首回复即配对终点（spec: timeout-any-staff-reply）——不再要求绑定并集，先到者胜。"""
+        svc = ReplyPairingService()
+        events = svc.pair(
+            [
+                _msg("c1", 3, 1_700_000_000_000, "在吗", "cust"),
+                _msg("s1", 2, 1_700_000_060_000, "我来处理", "substitute_staff"),
+                _msg("b1", 1, 1_700_000_120_000, "机器人应答", "bot"),
+            ]
+        )
+        assert len(events) == 1
+        ev = events[0]
+        assert ev.responder_type == 2
+        assert ev.reply_msgid == "s1"
+        assert ev.reply_duration_seconds == 60
+
     def test_consecutive_customer_only_first_triggers(self) -> None:
         svc = ReplyPairingService()
         events = svc.pair(

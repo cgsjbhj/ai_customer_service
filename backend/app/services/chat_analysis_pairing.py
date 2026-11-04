@@ -54,8 +54,10 @@ class ReplyPairingService:
     算法说明（按 msgtime 升序扫描单个群的消息流）：
 
     1. 遇到一条客户消息（sender_type=3）开启一个「回合」，记下问题消息。
-    2. 后续向前扫描，**第一条** sender_type∈{1,2}（机器人/员工）的消息视为该回合的回复；
-       回复时长 = (回复 msgtime − 客户 msgtime) / 1000 秒。
+    2. 后续向前扫描，**第一条** sender_type∈{1,2}（机器人/任一员工）的消息视为该回合的回复；
+       回复时长 = (回复 msgtime − 客户 msgtime) / 1000 秒。回复有效性不要求员工属于该群绑定
+       并集（spec: timeout-any-staff-reply——任一我方侧回复即结束等待；非绑定员工替回的回合
+       由报告侧 _build_events 在事件层剔除，不进统计）。
     3. 客户在等待期间连续发言：仅首条客户消息作为回合起点，后续客户消息不触发新回合
        （由内层扫描跳过 sender_type=3 自然实现）。
     4. 若扫描到群尾仍未出现机器人/员工回复 → 产出一条 ``bucket=unanswered`` 事件，
@@ -69,8 +71,6 @@ class ReplyPairingService:
     可选参数：
     - ``slot_start_ms`` / ``slot_end_ms``：时段窗口（毫秒时间戳）。提供时，只产出 question 落入窗口
       的回合；question 落在窗口外但 reply 落入窗口也保留（窗口边界跨接）。未提供时不过滤。
-    - ``bound_responder_user_ids``：绑定员工 wx_user_id 集合。提供时，只有该集合内员工的回复算
-      有效回复（机器人/其他员工回复被忽略，找不到则 unanswered）。
     """
 
     def pair(
@@ -78,7 +78,6 @@ class ReplyPairingService:
         messages: List[Dict[str, Any]],
         slot_start_ms: Optional[int] = None,
         slot_end_ms: Optional[int] = None,
-        bound_responder_user_ids: Optional[set] = None,
     ) -> List[PairingEvent]:
         """
         对单个群已规范化的消息流执行配对，产出回合事件列表。
@@ -87,7 +86,6 @@ class ReplyPairingService:
                          可选 content/from_user/from_user_name
         :param slot_start_ms: 时段下界（毫秒），None 表示不过滤
         :param slot_end_ms: 时段上界（毫秒），None 表示不过滤
-        :param bound_responder_user_ids: 绑定员工 wx_user_id 集合；非空时只认这些员工的回复
         :return: 回合事件列表
         :rtype: List[PairingEvent]
         """
@@ -108,9 +106,9 @@ class ReplyPairingService:
                 i += 1
                 continue
             q_time = int(current.get("msgtime") or 0)
-            # 内层向前扫描：找到第一条合格回复
+            # 内层向前扫描：找到第一条合格回复（机器人或任一员工）
             j = i + 1
-            while j < n and not self._is_valid_reply(ordered[j], bound_responder_user_ids):
+            while j < n and not self._is_valid_reply(ordered[j]):
                 j += 1
             if j < n:
                 reply = ordered[j]
@@ -146,15 +144,10 @@ class ReplyPairingService:
         return events
 
     @staticmethod
-    def _is_valid_reply(msg: Dict[str, Any], bound_responder_user_ids: Optional[set]) -> bool:
-        """判断一条消息是否为合格回复（sender_type∈{1,2}；绑定时只认绑定员工）。"""
+    def _is_valid_reply(msg: Dict[str, Any]) -> bool:
+        """判断一条消息是否为合格回复：sender_type∈{1,2}（机器人或任一员工，不要求绑定并集内）。"""
         st = int(msg.get("sender_type") or 0)
-        if st not in (SENDER_TYPE_BOT, SENDER_TYPE_STAFF):
-            return False
-        if bound_responder_user_ids is not None and st == SENDER_TYPE_STAFF:
-            # 绑定模式：只认绑定员工的回复，机器人回复被忽略
-            return str(msg.get("from_user") or "") in bound_responder_user_ids
-        return True
+        return st in (SENDER_TYPE_BOT, SENDER_TYPE_STAFF)
 
     @staticmethod
     def _in_slot(

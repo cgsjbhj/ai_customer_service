@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  NAutoComplete,
   NButton,
   NCard,
   NDrawer,
@@ -31,6 +32,7 @@ import { getAdminGroupConfig, getTimeoutRules, saveAdminGroupConfig, saveTimeout
 import type { TimeoutRule, WhitelistEntry } from '@/api/modules/reply-timeout'
 import { listStaff } from '@/api/modules/staff'
 import type { StaffPublic } from '@/api/modules/staff'
+import { listRooms } from '@/api/modules/room'
 
 // 控制中心（窄边界）：超时提醒/报告推送配置 + 绑定/员工管理入口聚合，不承载其他业务职能。
 // 动效：卡片级联入场（motion-stagger），反馈走 message 离散 API。
@@ -39,7 +41,8 @@ const router = useRouter()
 const loading = ref(false)
 const saving = ref(false)
 const enabled = ref(false)
-const thresholdSeconds = ref(900)
+// 阈值以分钟录入（存储/接口仍为秒，读取 round(sec/60) 展示、保存 ×60 提交）
+const thresholdMinutes = ref(15)
 
 // ── 报告推送（接收人走控制中心动态配置, 未配置回落环境变量） ──
 const pushSaving = ref(false)
@@ -61,7 +64,7 @@ async function load(): Promise<void> {
   try {
     const config = await getReplyTimeoutConfig()
     enabled.value = config.enabled
-    thresholdSeconds.value = config.threshold_seconds
+    thresholdMinutes.value = Math.round(config.threshold_seconds / 60)
     const push = await getReportPushConfig()
     pushEnabled.value = push.enabled
     pushReceivers.value = push.receivers
@@ -75,10 +78,10 @@ async function onSave(): Promise<void> {
   try {
     const config = await saveReplyTimeoutConfig({
       enabled: enabled.value,
-      threshold_seconds: thresholdSeconds.value,
+      threshold_seconds: thresholdMinutes.value * 60,
     })
     enabled.value = config.enabled
-    thresholdSeconds.value = config.threshold_seconds
+    thresholdMinutes.value = Math.round(config.threshold_seconds / 60)
     message.success('已保存，下一轮扫描生效')
   } catch {
     /* 错误已由拦截器弹窗 */
@@ -109,8 +112,27 @@ const syncMode = ref<string>('review')
 const syncModeSaving = ref(false)
 const pendingCount = ref(0)
 
+// ── 抽屉宽度（可拖拽调整，小屏不越过 90vw） ──
+const drawerMaxWidth = computed(() => Math.min(1280, Math.floor(window.innerWidth * 0.9)))
+
 // ── 超时规则与白名单（spec: reply-timeout-rules） ──
 const trDrawerShow = ref(false)
+const trDrawerWidth = ref(760)
+
+// 群名关键词候选（抽屉打开时拉取一次群名列表，输入时子串过滤；关键词语义=群名包含才命中）
+const roomNames = ref<string[]>([])
+
+function roomNameSuggest(value: string): { label: string; value: string }[] {
+  const kw = (value || '').trim()
+  const source = kw ? roomNames.value.filter((n) => n.includes(kw)) : roomNames.value
+  return source.slice(0, 20).map((n) => ({ label: n, value: n }))
+}
+
+async function loadRoomNames(): Promise<void> {
+  if (roomNames.value.length) return
+  const res = await listRooms({ page: 1, page_size: 1000 })
+  roomNames.value = res.items.map((r) => r.room_name).filter((n): n is string => !!n)
+}
 const trLoading = ref(false)
 const trSaving = ref(false)
 const trRules = ref<TimeoutRule[]>([])
@@ -118,6 +140,7 @@ const trWhitelist = ref<WhitelistEntry[]>([])
 
 function openTrDrawer(): void {
   trDrawerShow.value = true
+  void loadRoomNames()
   if (!trRules.value.length && !trWhitelist.value.length) void loadTr()
 }
 
@@ -179,6 +202,7 @@ async function onSaveAdminGroup(): Promise<void> {
 
 // ── 绑定规则维护抽屉（新人/离职自助维护, 保存整体替换） ──
 const rulesDrawerShow = ref(false)
+const rulesDrawerWidth = ref(720)
 const rulesLoading = ref(false)
 const rulesSaving = ref(false)
 const rulesIsDefault = ref(false)
@@ -264,15 +288,16 @@ onMounted(() => {
           <n-text depth="3">{{ enabled ? '开启：超时未回复将推送企微应用提醒' : '关闭：不产生任何提醒' }}</n-text>
         </n-space>
         <n-space align="center" :size="12">
-          <n-text>超时阈值（秒）</n-text>
+          <n-text>超时阈值（分钟）</n-text>
           <n-input-number
-            v-model:value="thresholdSeconds"
-            :min="60"
-            :max="3600"
-            :step="60"
+            v-model:value="thresholdMinutes"
+            :min="1"
+            :max="60"
+            :step="1"
+            :precision="0"
             style="width: 160px"
           />
-          <n-text depth="3">客户消息超过该时长未获有效回复即提醒（60-3600）</n-text>
+          <n-text depth="3">客户消息超过该时长未获有效回复即提醒（1-60 分钟）</n-text>
         </n-space>
         <n-space align="center" :size="8">
           <n-button type="primary" :loading="saving" @click="onSave">保存</n-button>
@@ -362,7 +387,14 @@ onMounted(() => {
       </n-space>
     </n-card>
     <!-- 绑定规则维护抽屉 -->
-    <n-drawer v-model:show="rulesDrawerShow" :width="560" placement="right">
+    <n-drawer
+      v-model:show="rulesDrawerShow"
+      v-model:width="rulesDrawerWidth"
+      resizable
+      :min-width="480"
+      :max-width="drawerMaxWidth"
+      placement="right"
+    >
       <n-drawer-content title="绑定推断规则" closable>
         <n-space vertical :size="12">
           <n-text depth="3">
@@ -406,19 +438,44 @@ onMounted(() => {
     </n-drawer>
 
     <!-- 超时规则与白名单抽屉 -->
-    <n-drawer v-model:show="trDrawerShow" :width="600" placement="right">
+    <n-drawer
+      v-model:show="trDrawerShow"
+      v-model:width="trDrawerWidth"
+      resizable
+      :min-width="480"
+      :max-width="drawerMaxWidth"
+      placement="right"
+    >
       <n-drawer-content title="超时分档规则与结束语白名单" closable>
         <n-space vertical :size="12">
           <n-text depth="3">
             每条规则 = 负责人 × 阈值（可选群名关键词/生效时段/通知对象）；每人多规则取最小阈值, 无命中回落全局默认档。
+            群名关键词 = 仅群名包含该词的群命中本规则, 留空 = 全部群（如填「央厨」命中所有群名含「央厨」的群, 输入时有群名候选）。
             白名单 = 客户消息命中后不开回合（预置"好的/OK/收到"等, 此处补充自定义）。
           </n-text>
           <n-text strong>分档规则</n-text>
           <div v-for="(rule, i) in trRules" :key="i" class="tr-rule-row">
             <n-input v-model:value="rule.name" size="small" placeholder="规则名（如 陆羽-5分钟）" style="width: 130px" />
             <n-select v-model:value="rule.staff_wx_ids" multiple filterable size="small" placeholder="负责人（多选）" :options="staffOptions" />
-            <n-input-number v-model:value="rule.threshold_seconds" size="small" :min="60" :max="3600" :step="60" style="width: 110px" />
-            <n-input v-model:value="rule.room_keyword" size="small" placeholder="群名关键词(可选)" style="width: 120px" />
+            <!-- 规则阈值分钟录入：对象契约仍存 threshold_seconds，输入层 ×60 换算 -->
+            <n-input-number
+              :value="rule.threshold_seconds ? Math.round(rule.threshold_seconds / 60) : 5"
+              size="small"
+              :min="1"
+              :max="60"
+              :step="1"
+              :precision="0"
+              style="width: 96px"
+              @update:value="(v: number | null) => (rule.threshold_seconds = (v ?? 5) * 60)"
+            />
+            <n-auto-complete
+              :value="rule.room_keyword || ''"
+              size="small"
+              placeholder="群名关键词(可选, 如 央厨)"
+              style="width: 150px"
+              :options="roomNameSuggest(rule.room_keyword || '')"
+              @update:value="(v: string) => (rule.room_keyword = v)"
+            />
             <n-button size="small" quaternary type="error" @click="trRules.splice(i, 1)">删</n-button>
           </div>
           <n-space>
@@ -463,7 +520,7 @@ onMounted(() => {
 
 .tr-rule-row {
   display: grid;
-  grid-template-columns: 130px 1fr 110px 120px auto;
+  grid-template-columns: 130px 1fr 100px 150px auto;
   gap: 6px;
   align-items: center;
 }

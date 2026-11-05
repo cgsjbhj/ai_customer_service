@@ -218,6 +218,33 @@ body { margin: 0; background: #f5f7f9; color: #1f2937;
 .prio-p1 { background: rgba(208,48,80,.1); color: #d03050; }
 .prio-p2 { background: rgba(240,160,32,.14); color: #c47f0a; }
 .prio-p3 { background: #f4f4f5; color: #6b7280; }
+/* 实施/回访纪要：提交情况汇总条（蓝底） + 卡片流 */
+.minutes-summary { margin: 10px 0 4px; padding: 8px 12px; background: #ecf5ff; border: 1px solid #d6e6fb;
+  border-radius: 4px; font-size: 13px; color: #1a4b8c; line-height: 1.9; }
+.minutes-summary .ms-title { font-weight: 600; }
+.minutes-summary .ms-zero { color: #d03050; }
+.minutes-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 10px; }
+.min-card { border: 1px solid #ececf0; border-radius: 6px; padding: 10px 12px; background: #fafbfc; }
+.min-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.min-name { font-size: 13.5px; font-weight: 600; color: #5b21b6; }
+.min-time { margin-left: auto; font-size: 12px; color: #9ca3af; }
+.min-dedup { font-size: 12px; color: #c47f0a; background: rgba(240,160,32,.12);
+  border-radius: 999px; padding: 0 9px; line-height: 1.8; }
+.min-base { margin-top: 6px; font-size: 12.5px; color: #4b5563; white-space: pre-wrap; word-break: break-word; }
+.mc-row { display: flex; gap: 8px; margin-top: 7px; font-size: 12.5px; line-height: 1.75; }
+.mc-row .mc-text { flex: 1; color: #374151; word-break: break-word; }
+.mc-tag { flex: none; padding: 0 8px; border-radius: 4px; font-size: 12px; line-height: 1.9; white-space: nowrap; }
+.mc-ps { background: rgba(45,140,240,.1); color: #2d8cf0; }
+.mc-work { background: rgba(124,58,237,.1); color: #7c3aed; }
+.mc-boss { background: rgba(192,38,211,.1); color: #c026d3; }
+.mc-anomaly { background: rgba(240,160,32,.14); color: #c47f0a; }
+.mc-tip { background: rgba(24,160,88,.1); color: #18a058; }
+.min-original { margin-top: 8px; }
+.min-original summary { cursor: pointer; font-size: 12.5px; color: #2d8cf0; user-select: none; }
+.min-original summary:hover { text-decoration: underline; }
+.min-original pre { margin: 6px 0 0; padding: 8px 10px; background: #f5f7f9; border-radius: 4px;
+  font: 12px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", monospace, sans-serif;
+  white-space: pre-wrap; word-break: break-word; color: #374151; }
 /* toast 反馈 */
 .toast { position: fixed; left: 50%; bottom: 34px; transform: translate(-50%, 10px);
   background: rgba(31,41,55,.93); color: #fff; font-size: 13px; padding: 8px 16px; border-radius: 6px;
@@ -239,6 +266,7 @@ body { margin: 0; background: #f5f7f9; color: #1f2937;
   body.nav-open .nav-mask { opacity: 1; pointer-events: auto; }
   .nav-toggle { display: inline-flex; }
   .nav-close { display: block; }
+  .minutes-cards { grid-template-columns: 1fr; }
 }"""
 
 # 页面交互脚本（纯字符串模板；__SHARE_LABEL__ 在构建时替换为 json.dumps 的安全字面量）。
@@ -1566,8 +1594,143 @@ def _section_volume(items: List[Dict[str, Any]], monthly: bool = False) -> str:
     return _toolbar_html("volume", None, "搜索客户名…") + _table(["排名", "客户", "咨询回合数"], rows)
 
 
+# 五段点评（键 → 标签 / 标签样式；口径与 WorkBuddy CSM 日报原型一致）
+_MINUTES_COMMENT_META = (
+    ("problem_solution", "问题/方案", "mc-ps"),
+    ("today_work", "当日工作", "mc-work"),
+    ("boss_view", "老板视角", "mc-boss"),
+    ("anomaly", "异常", "mc-anomaly"),
+    ("tip", "提示", "mc-tip"),
+)
+
+# 纪要原文重组的节标题（与分节解析口径一致）
+_MINUTES_ORIGINAL_SECTIONS = (
+    ("base_info", "一、基本信息"),
+    ("today_work", "二、今日重点工作内容"),
+    ("issues", "三、客户问题及方案"),
+    ("tomorrow_plan", "四、明日计划"),
+)
+
+
+def _minutes_original_text(item: Dict[str, Any]) -> str:
+    """
+    按分节标题重组纪要原文（逐字保留节内文本；空节跳过）。
+
+    :param item: 纪要条目（base_info/today_work/issues/tomorrow_plan）
+    :type item: Dict[str, Any]
+    :return: 重组后的原文文本
+    :rtype: str
+    """
+    blocks: List[str] = []
+    for key, header in _MINUTES_ORIGINAL_SECTIONS:
+        text = str(item.get(key) or "").strip()
+        if text:
+            blocks.append(f"{header}\n{text}")
+    return "\n\n".join(blocks)
+
+
+def _minutes_card(group: Dict[str, Any], member: Dict[str, Any], item: Dict[str, Any]) -> str:
+    """
+    渲染单条纪要卡片：类型标签 + 姓名（所属组）+ 基本信息要点 + 五段点评 + 折叠原文。
+
+    :param group: 实施组分块（group_name）
+    :type group: Dict[str, Any]
+    :param member: 组内成员（staff_name）
+    :type member: Dict[str, Any]
+    :param item: 纪要条目（type/type_label/comment/dedup/msgtime/分节文本）
+    :type item: Dict[str, Any]
+    :return: 卡片 HTML
+    :rtype: str
+    """
+    type_label = item.get("type_label") or item.get("type") or "-"
+    type_kind = "tag-success" if item.get("type") == "visit" else "tag-info"
+    staff_name = member.get("staff_name") or item.get("staff_name") or "-"
+    group_name = group.get("group_name") or "-"
+    dedup_tag = '<span class="min-dedup">当日重复，已合并</span>' if item.get("dedup") else ""
+    parts = [
+        '<div class="min-card">',
+        '<div class="min-head">',
+        _tag(type_label, type_kind),
+        f'<span class="min-name">{_esc(staff_name)}（{_esc(group_name)}）</span>',
+        f'<span class="min-time">{_esc(_fmt_msgtime(item.get("msgtime")))}</span>',
+        dedup_tag,
+        "</div>",
+    ]
+    base_info = str(item.get("base_info") or "").strip()
+    if base_info:
+        parts.append(f'<div class="min-base">{_esc(base_info)}</div>')
+    comment = item.get("comment")
+    if isinstance(comment, dict):
+        for key, label, cls in _MINUTES_COMMENT_META:
+            text = str(comment.get(key) or "").strip()
+            if not text:
+                continue
+            parts.append(
+                f'<div class="mc-row"><span class="mc-tag {cls}">{_esc(label)}</span>'
+                f'<span class="mc-text">{_esc(text)}</span></div>'
+            )
+    original = _minutes_original_text(item)
+    if original:
+        parts.append(
+            '<details class="min-original"><summary>纪要正文（原文逐字，点击展开）</summary>'
+            f"<pre>{_esc(original)}</pre></details>"
+        )
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def _section_minutes(data: Dict[str, Any], monthly: bool = False) -> str:
+    """
+    实施/回访纪要：指标卡（实施数/回访数/参与人数/零纪要人数）+ 蓝底提交情况汇总条 + 纪要卡片流。
+
+    月报条目无点评（数据侧 comment=None，渲染自动省略点评块）。
+
+    :param data: minutes_json（{"stats": {...}, "groups": [...]}）
+    :type data: Dict[str, Any]
+    :param monthly: 是否月报（零纪要口径标签差异）
+    :type monthly: bool
+    :return: 区块内容 HTML
+    :rtype: str
+    """
+    stats = data.get("stats") or {}
+    zero_members = stats.get("zero_submission_members") or []
+    parts = [
+        _stat_grid(
+            "cols-4",
+            [
+                _stat("实施纪要数", stats.get("impl_count", 0)),
+                _stat("回访纪要数", stats.get("visit_count", 0)),
+                _stat("参与人数", stats.get("member_count", 0)),
+                _stat("零纪要人数" if monthly else "当日零纪要人数", len(zero_members)),
+            ],
+        )
+    ]
+    if zero_members:
+        names = "、".join(
+            f"{_esc(z.get('staff_name') or z.get('wx_user_id') or '-')}（{_esc(z.get('group_name') or '-')}）"
+            for z in zero_members
+        )
+        period = "当月" if monthly else "当日"
+        parts.append(
+            '<div class="minutes-summary">'
+            f'<span class="ms-title">{period}纪要提交情况：</span>'
+            f"已提交 {_esc(stats.get('member_count', 0))} 人；"
+            f'<span class="ms-zero">未提交 {len(zero_members)} 人：{names}</span>'
+            "</div>"
+        )
+    cards = [
+        _minutes_card(group, member, item)
+        for group in data.get("groups") or []
+        for member in group.get("members") or []
+        for item in member.get("items") or []
+    ]
+    if cards:
+        parts.append('<div class="minutes-cards">' + "".join(cards) + "</div>")
+    return "".join(parts)
+
+
 # 模块渲染注册表：(context.modules 键, 栏目基础标题, 渲染函数)，顺序与页面栏目一致；
-# 编号在渲染时按实际渲染的栏目连续重排（日报九栏一~九，月报六栏一~六）
+# 编号在渲染时按实际渲染的栏目连续重排（日报十栏一~十，月报七栏一~七）
 _SECTION_RENDERERS = [
     ("overview", "一览图 KPI", _section_overview),
     ("staff", "员工时效分布（独占 / 共享双轨）", _section_staff),
@@ -1579,6 +1742,7 @@ _SECTION_RENDERERS = [
     ("service", "服务效果分析", _section_service),
     ("product", "产品 / 活动问题", _section_product),
     ("volume", "客户咨询量 TOP", _section_volume),
+    ("minutes", "实施 / 回访纪要", _section_minutes),
 ]
 
 

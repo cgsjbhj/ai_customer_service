@@ -15,11 +15,13 @@ import DemandSection from './sections/DemandSection.vue'
 import ServiceQualitySection from './sections/ServiceQualitySection.vue'
 import ProductIssuesSection from './sections/ProductIssuesSection.vue'
 import CustomerVolumeSection from './sections/CustomerVolumeSection.vue'
+import MinutesSection from './sections/MinutesSection.vue'
 import {
   getBehavior,
   getCustomerVolume,
   getDemand,
   getGroupReplyStats,
+  getMinutes,
   getModuleStatus,
   getMonthlyReportDates,
   getOverview,
@@ -36,6 +38,7 @@ import type {
   CustomerVolumeData,
   DemandData,
   GroupReplyStatsItem,
+  MinutesData,
   ModuleStatusData,
   MonthlyReportDate,
   OverviewKpi,
@@ -52,7 +55,7 @@ import { useReportExport } from './composables/useReportExport'
 
 const router = useRouter()
 
-// ── 栏目集：日报十栏（需求分析清单与诉求内容分析并存）；月报六栏（无 LLM 栏目） ──
+// ── 栏目集：日报十一栏（…+ 实施/回访纪要）；月报七栏（纪要为纯算法解析条目，无 LLM 点评） ──
 const DAILY_SECTIONS: NavSection[] = [
   { key: 'overview', title: '一、一览图 KPI' },
   { key: 'staff', title: '二、员工时效分布' },
@@ -64,6 +67,7 @@ const DAILY_SECTIONS: NavSection[] = [
   { key: 'service', title: '八、服务效果分析' },
   { key: 'product', title: '九、产品 / 活动问题' },
   { key: 'volume', title: '十、客户咨询量 TOP' },
+  { key: 'minutes', title: '十一、实施 / 回访纪要' },
 ]
 const MONTHLY_SECTIONS: NavSection[] = [
   { key: 'overview', title: '一、一览图 KPI' },
@@ -72,6 +76,7 @@ const MONTHLY_SECTIONS: NavSection[] = [
   { key: 'timeout', title: '四、超时会话清单（白天）' },
   { key: 'behavior', title: '五、行为数据' },
   { key: 'volume', title: '六、客户咨询量 TOP' },
+  { key: 'minutes', title: '七、实施 / 回访纪要' },
 ]
 
 // ── 日报 / 月报 Tab ───────────────────────────────────
@@ -115,6 +120,7 @@ const requirement = ref<RequirementData | null>(null)
 const demand = ref<DemandData | null>(null)
 const serviceQuality = ref<ServiceQualityData | null>(null)
 const productIssues = ref<ProductIssuesData | null>(null)
+const minutes = ref<MinutesData | null>(null)
 
 async function loadOverview(): Promise<void> {
   if (!selectedDate.value) return
@@ -152,11 +158,15 @@ async function loadProduct(): Promise<void> {
   if (!selectedDate.value) return
   productIssues.value = await getProductIssues(selectedDate.value, selectedSlot.value)
 }
+async function loadMinutes(): Promise<void> {
+  if (!selectedDate.value) return
+  minutes.value = await getMinutes(selectedDate.value, selectedSlot.value)
+}
 // 超时清单由 TimeoutSection 自管（服务端筛选 + 分页 + 外部注入筛选），此处占位保证键完整
 const loaders: Record<SectionKey, () => Promise<void>> = {
   overview: loadOverview, behavior: loadBehavior, staff: loadStaff, groupReply: loadGroupReply,
   volume: loadVolume, requirement: loadRequirement, demand: loadDemand, service: loadService, product: loadProduct,
-  timeout: async () => {},
+  minutes: loadMinutes, timeout: async () => {},
 }
 
 // ── 左侧导航状态：选中栏目 + 懒加载缓存 + module-status 门控 ──
@@ -173,6 +183,7 @@ const emptyKeys = computed<SectionKey[]>(() => {
   const statusKeyOf: Partial<Record<SectionKey, keyof ModuleStatusData>> = {
     overview: 'overview', behavior: 'behavior', staff: 'staff_timeliness', volume: 'customer_volume',
     requirement: 'requirement', demand: 'demand', service: 'service_quality', product: 'product_issues', timeout: 'timeout',
+    minutes: 'minutes',
   }
   const keys: SectionKey[] = []
   for (const s of sections.value) {
@@ -221,6 +232,7 @@ function resetModules(): void {
   moduleStatus.value = null
   overview.value = null; behavior.value = null; staffTimeliness.value = null; groupReplyStats.value = null
   customerVolume.value = null; requirement.value = null; demand.value = null; serviceQuality.value = null; productIssues.value = null
+  minutes.value = null
   timeoutInjected.value = null
   resetSections()
 }
@@ -412,6 +424,9 @@ async function onSharePush(): Promise<void> {
         </template>
         <template #volume>
           <customer-volume-section :data="customerVolume" :loading="loading.volume" :export-locate="exportLocate" />
+        </template>
+        <template #minutes>
+          <minutes-section :data="minutes" :loading="loading.minutes" :is-monthly="isMonthly" :export-locate="exportLocate" />
         </template>
       </section-stage>
     </div>

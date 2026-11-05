@@ -232,6 +232,7 @@ class ModuleStatusResponse(CSTBaseModel):
     service_quality: bool = False
     product_issues: bool = False
     timeout: bool = False
+    minutes: bool = False
 
 
 # ── 需求分析清单（LLM 提炼，按部门组归类）──────────────────
@@ -356,6 +357,79 @@ class DemandListResponse(CSTBaseModel):
     summary: DemandSummary = DemandSummary()
 
 
+# ── 实施/回访纪要（spec: report-minutes-sections）──────────────────
+class MinutesZeroSubmissionItem(CSTBaseModel):
+    """零纪要成员清单单项（按实施组核对当日提交情况）。"""
+
+    group_id: int = 0
+    group_name: str = ""
+    staff_name: str = ""
+    wx_user_id: str = ""
+
+
+class MinutesStats(CSTBaseModel):
+    """纪要栏目统计（指标卡四项）。"""
+
+    impl_count: int = 0
+    visit_count: int = 0
+    member_count: int = 0
+    zero_submission_members: List[MinutesZeroSubmissionItem] = []
+
+
+class MinutesComment(CSTBaseModel):
+    """单条纪要的 LLM 五段式点评（月报条目无点评）。"""
+
+    problem_solution: str = ""
+    today_work: str = ""
+    boss_view: str = ""
+    anomaly: str = ""
+    tip: str = ""
+
+
+class MinutesItemOut(CSTBaseModel):
+    """单条纪要条目（分节逐字摘录 + 来源元数据 + 点评）。"""
+
+    type: str = ""
+    type_label: str = ""
+    source: str = ""
+    base_info: str = ""
+    today_work: str = ""
+    issues: str = ""
+    tomorrow_plan: str = ""
+    comment: Optional[MinutesComment] = None
+    room_name: str = ""
+    msgtime: int = 0
+    staff_name: str = "-"
+    dedup: bool = False
+
+
+class MinutesMemberOut(CSTBaseModel):
+    """组内成员条目集合。"""
+
+    staff_name: str = "-"
+    wx_user_id: str = ""
+    items: List[MinutesItemOut] = []
+
+
+class MinutesGroupOut(CSTBaseModel):
+    """实施组分块（一人多组时各组各一份）。"""
+
+    group_id: int = 0
+    group_name: str = ""
+    members: List[MinutesMemberOut] = []
+
+
+class MinutesRequest(ReportDateRequest):
+    """纪要栏目请求（日报 day 槽承载当日条目；月报 report_date=月末 + time_slot=month 为整月条目）。"""
+
+
+class MinutesResponse(CSTBaseModel):
+    """实施/回访纪要栏目响应（指标卡统计 + 按实施组分块卡片流）。"""
+
+    stats: MinutesStats = MinutesStats()
+    groups: List[MinutesGroupOut] = []
+
+
 # ── 统一栏目导出 ──────────────────────────────────────
 EXPORT_MODULES = (
     "all",
@@ -369,9 +443,10 @@ EXPORT_MODULES = (
     "service-quality",
     "product-issues",
     "customer-volume",
+    "minutes",
 )
 
-# 月报支持的栏目子集（无 LLM 栏目）
+# 月报支持的栏目子集（无 LLM 栏目；纪要为纯算法解析条目，月报同样支持）
 MONTHLY_EXPORT_MODULES = (
     "all",
     "overview",
@@ -380,6 +455,7 @@ MONTHLY_EXPORT_MODULES = (
     "timeout",
     "behavior",
     "customer-volume",
+    "minutes",
 )
 
 

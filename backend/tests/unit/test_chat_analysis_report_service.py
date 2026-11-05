@@ -26,6 +26,8 @@ from app.agents.chat_analysis_report.schemas import (
     IntentClassificationResult,
     IssueViewBatchResult,
     MessageIntentItem,
+    MinutesCommentItem,
+    MinutesCommentResult,
     ProductIssue,
     ProductIssuesResult,
     RequirementAnalysisResult,
@@ -100,6 +102,9 @@ async def test_process_slot_skip_llm_keeps_deterministic_exclusion(
         "app.services.chat_analysis_report.map_roomid_to_bound_responders",
         AsyncMock(return_value={}),
     )
+    _ig_repo_cls = MagicMock()
+    _ig_repo_cls.return_value.list_active_with_members = AsyncMock(return_value=[])
+    monkeypatch.setattr("app.services.chat_analysis_report.ImplementationGroupRepository", _ig_repo_cls)
     db = AsyncMock()
     db.add = MagicMock()
     service = ChatAnalysisReportService(db)
@@ -149,6 +154,9 @@ async def test_process_slot_skip_llm_rerun_preserves_llm_columns(
         "app.services.chat_analysis_report.map_roomid_to_bound_responders",
         AsyncMock(return_value={}),
     )
+    _ig_repo_cls = MagicMock()
+    _ig_repo_cls.return_value.list_active_with_members = AsyncMock(return_value=[])
+    monkeypatch.setattr("app.services.chat_analysis_report.ImplementationGroupRepository", _ig_repo_cls)
     db = AsyncMock()
     db.add = MagicMock()
     service = ChatAnalysisReportService(db)
@@ -167,6 +175,7 @@ async def test_process_slot_skip_llm_rerun_preserves_llm_columns(
         demand_analysis_json={"topics": [], "demands": [], "top_questions": []},
         product_issues_json={"items": [{"x": 1}]},
         service_quality_json={"resolution_rate": 0.9},
+        minutes_json={"stats": {"impl_count": 1}, "groups": [{"group_name": "既有纪要组"}]},
         overview_json=None,
         staff_snapshot_json=None,
         group_reply_stats_json=None,
@@ -193,6 +202,8 @@ async def test_process_slot_skip_llm_rerun_preserves_llm_columns(
     assert existing.product_issues_json == {"items": [{"x": 1}]}
     assert existing.service_quality_json == {"resolution_rate": 0.9}
     assert existing.demand_analysis_json == {"topics": [], "demands": [], "top_questions": []}
+    # 纪要点评（含 LLM 产物）与 LLM 栏目同语义保留
+    assert existing.minutes_json == {"stats": {"impl_count": 1}, "groups": [{"group_name": "既有纪要组"}]}
     # 指纹按新口径版本重算写回（与旧值不同）
     assert existing.source_fingerprint != "f" * 64
     assert existing.status == "succeeded"
@@ -515,6 +526,181 @@ def test_build_timeout_xlsx_empty_only_header() -> None:
 # ─ 员工时效：reply_count 求和 + message_count 时段窗口 ──────────────
 
 
+class TestMinutesComputeAndComment:
+    """纪要组装与五段点评（spec: report-minutes）：入栏/非成员忽略/重复合并/点评降级/day 槽承载与配对排除。"""
+
+    BASE = 1_780_000_000_000
+
+    @staticmethod
+    def _groups() -> List[Tuple[str, str, List[Dict[str, Any]]]]:
+        return [
+            (
+                "wr_1",
+                "实施服务群",
+                [
+                    {
+                        "msgid": "min1",
+                        "sender_type": 2,
+                        "from_user": "wx_member",
+                        "from_user_name": "孟然",
+                        "msgtime": TestMinutesComputeAndComment.BASE,
+                        "content": "【##实施纪要##】一、基本信息\n客户名：太原嘉多悦",
+                    },
+                    {
+                        "msgid": "min2",
+                        "sender_type": 2,
+                        "from_user": "wx_member",
+                        "from_user_name": "孟然",
+                        "msgtime": TestMinutesComputeAndComment.BASE + 1000,
+                        "content": "【##回访纪要##】一、基本信息\n客户名：海南鸿骏",
+                    },
+                    {
+                        "msgid": "min3",
+                        "sender_type": 2,
+                        "from_user": "wx_member",
+                        "from_user_name": "孟然",
+                        "msgtime": TestMinutesComputeAndComment.BASE + 2000,
+                        "content": "【##实施纪要##】一、基本信息\n客户名：太原嘉多悦",  # 同人同内容重复
+                    },
+                    {
+                        "msgid": "min_out",
+                        "sender_type": 2,
+                        "from_user": "wx_outsider",
+                        "from_user_name": "路人",
+                        "msgtime": TestMinutesComputeAndComment.BASE + 3000,
+                        "content": "【##实施纪要##】一、基本信息\n客户名：X",
+                    },
+                    {
+                        "msgid": "q1",
+                        "sender_type": 3,
+                        "from_user": "ext_c",
+                        "msgtime": TestMinutesComputeAndComment.BASE - 500_000,
+                        "content": "什么时候发货",
+                    },
+                ],
+            )
+        ]
+
+    @staticmethod
+    def _mock_member_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+        """mock 实施组与员工主数据（成员=wx_member）。"""
+        ig_repo_cls = MagicMock()
+        ig_repo_cls.return_value.list_active_with_members = AsyncMock(
+            return_value=[
+                (
+                    SimpleNamespace(id=1, name="实施一组"),
+                    [SimpleNamespace(id=9, name="孟然", wx_user_id="wx_member", department_id=None)],
+                )
+            ]
+        )
+        staff_repo_cls = MagicMock()
+        staff_repo_cls.return_value.map_active_by_wx_user_ids = AsyncMock(
+            return_value={"wx_member": SimpleNamespace(id=9, name="孟然", department_id=None)}
+        )
+        monkeypatch.setattr("app.services.chat_analysis_report.ImplementationGroupRepository", ig_repo_cls)
+        monkeypatch.setattr("app.services.chat_analysis_report.StaffRepository", staff_repo_cls)
+
+    @pytest.mark.asyncio
+    async def test_compute_minutes_payload_and_comment(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """入栏与点评：成员条目入栏（重复合并计 1）、非成员忽略、五段点评挂条目、零提交统计含未交成员。"""
+        self._mock_member_layers(monkeypatch)
+        comment = MinutesCommentItem(
+            msgid="min1",
+            problem_solution="复秤数据需人工转录",
+            today_work="初始化培训与全流程演练",
+            boss_view="老板关注减员增效",
+            anomaly="无",
+            tip="跟进数据清理",
+        )
+        map_invoke_mock = AsyncMock(return_value=[MinutesCommentResult(items=[comment])])
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", map_invoke_mock)
+
+        service = ChatAnalysisReportService(AsyncMock())
+        service._report_date = date(2026, 11, 4)
+        service._time_slot = "day"
+        service._usage_tracker = SimpleNamespace()
+        payload, msgids = await service._compute_minutes(self._groups(), skip_llm=False)
+
+        items = payload["groups"][0]["members"][0]["items"]  # type: ignore[index]
+        assert [i["type"] for i in items] == ["implementation", "visit"]
+        assert items[0]["dedup"] is True  # min1/min3 合并计 1 并标注
+        assert items[0]["comment"]["boss_view"] == "老板关注减员增效"
+        assert items[1]["comment"] is None  # 无点评结果的条目为 None
+        assert msgids == {"min1", "min2"}  # 非成员 min_out 不在排除集
+        stats = payload["stats"]  # type: ignore[index]
+        assert stats["impl_count"] == 1 and stats["visit_count"] == 1 and stats["member_count"] == 1
+        # 全组仅 1 名成员且已提交 → 零提交为空
+        assert stats["zero_submission_members"] == []
+
+    @pytest.mark.asyncio
+    async def test_comment_failure_degrades(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """点评批量调用异常：条目照常产出（comment=None）、不抛异常。"""
+        self._mock_member_layers(monkeypatch)
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.map_invoke",
+            AsyncMock(side_effect=RuntimeError("llm down")),
+        )
+        service = ChatAnalysisReportService(AsyncMock())
+        service._report_date = date(2026, 11, 4)
+        service._time_slot = "day"
+        service._usage_tracker = SimpleNamespace()
+        payload, _ = await service._compute_minutes(self._groups(), skip_llm=False)
+
+        items = payload["groups"][0]["members"][0]["items"]  # type: ignore[index]
+        assert all(i["comment"] is None for i in items)
+
+    @pytest.mark.asyncio
+    async def test_no_groups_configured_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """未配置实施组：无 payload、无排除 msgid。"""
+        ig_repo_cls = MagicMock()
+        ig_repo_cls.return_value.list_active_with_members = AsyncMock(return_value=[])
+        monkeypatch.setattr("app.services.chat_analysis_report.ImplementationGroupRepository", ig_repo_cls)
+
+        service = ChatAnalysisReportService(AsyncMock())
+        payload, msgids = await service._compute_minutes(self._groups(), skip_llm=False)
+        assert payload is None and msgids == set()
+
+    @pytest.mark.asyncio
+    async def test_process_slot_day_carries_minutes_and_excludes_from_pairing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """day 槽：minutes_json 写入且纪要 msgid 并入配对排除集；skip_llm 不触点评调用。"""
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.get_llm",
+            lambda: SimpleNamespace(model_name="test-model"),
+        )
+        monkeypatch.setattr(
+            "app.services.chat_analysis_report.map_roomid_to_bound_responders",
+            AsyncMock(return_value={}),
+        )
+        self._mock_member_layers(monkeypatch)
+        map_invoke_mock = AsyncMock(side_effect=AssertionError("skip_llm 不应触发点评调用"))
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", map_invoke_mock)
+
+        db = AsyncMock()
+        db.add = MagicMock()
+        service = ChatAnalysisReportService(db)
+        record = SimpleNamespace(roomid="wr_1", room_name="实施服务群", messages_json=self._groups()[0][2])
+        service._load_group_records = AsyncMock(return_value=[record])
+        service.repository.get_by_date_and_slot = AsyncMock(return_value=None)
+        service.repository.replace_events = AsyncMock()
+        service.repository.aggregate_overview = AsyncMock(return_value={})
+        service.repository.list_slot_events = AsyncMock(return_value=[])
+        service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
+        service._build_events = AsyncMock(return_value=([], {"excluded_msgids": [], "excluded_count": 0}))
+        service._map_department_names = AsyncMock(return_value={})
+        service._classify_message_intents = AsyncMock(side_effect=AssertionError("skip_llm 不应调意图分类"))
+
+        result = await service.process_slot(date(2026, 11, 4), "day", skip_llm=True)
+
+        assert result == "succeeded"
+        assert {"min1", "min2"} <= service._build_events.await_args.args[3]  # 纪要并入配对排除集
+        report_obj = db.add.call_args[0][0]
+        assert report_obj.minutes_json is not None
+        assert report_obj.minutes_json["groups"][0]["group_name"] == "实施一组"
+        map_invoke_mock.assert_not_awaited()
+
+
 class TestBuildEventsSubstituteExclusion:
     """_build_events 替回剔除（spec: timeout-any-staff-reply）。
 
@@ -817,6 +1003,7 @@ async def test_process_slot_passes_reply_msgids_to_message_counts(
     service = ChatAnalysisReportService(db)
     record = SimpleNamespace(roomid="room-1", room_name="群一", messages_json=[])
     service._load_group_records = AsyncMock(return_value=[record])
+    service._collect_minutes_entries = AsyncMock(return_value=([], []))
     service.repository.get_by_date_and_slot = AsyncMock(return_value=None)
     service.repository.replace_events = AsyncMock()
     service.repository.aggregate_overview = AsyncMock(return_value={})
@@ -907,6 +1094,7 @@ async def test_process_slot_writes_unbound_rooms_governance(
     service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
     service._build_events = AsyncMock(return_value=([], {"excluded_msgids": [], "excluded_count": 0}))
     service._map_department_names = AsyncMock(return_value={})
+    service._collect_minutes_entries = AsyncMock(return_value=([], []))
 
     result = await service.process_slot(date(2026, 8, 30), "day", skip_llm=True)
 
@@ -1802,6 +1990,8 @@ def _date_level_service(db: Any, records: List[Any]) -> ChatAnalysisReportServic
     service.repository.aggregate_customer_volume = AsyncMock(return_value=[])
     service._build_events = AsyncMock(side_effect=_fake_build_events)
     service._map_department_names = AsyncMock(return_value={})
+    # 无实施组配置：纪要识别零条目，不触 repo
+    service._collect_minutes_entries = AsyncMock(return_value=([], []))
     return service
 
 
@@ -2201,6 +2391,7 @@ class TestExportReportModule:
             demand_analysis_json=None,
             service_quality_json={},
             product_issues_json={},
+            minutes_json=None,
         )
 
     @staticmethod

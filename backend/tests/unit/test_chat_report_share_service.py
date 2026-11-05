@@ -94,6 +94,7 @@ def _succeeded_report():
         service_quality_json={"resolution_rate": 0.5},
         product_issues_json={"items": []},
         demand_analysis_json=None,
+        minutes_json=None,
     )
 
 
@@ -305,8 +306,8 @@ class TestBuildMonthContext:
 
 def test_render_version_bumped_for_leftnav_redesign():
     """渲染版本随分享页重设计升版（旧分享链接自动失效重渲染）：
-    v8=左侧栏目导航 + 筛选/分页/CSV 导出 + 恢复诉求内容分析栏目（组别分组）。"""
-    assert _RENDER_VERSION == 8
+    v9=新增「实施/回访纪要」栏目（指标卡+提交情况汇总条+卡片流）。"""
+    assert _RENDER_VERSION == 9
 
 
 class TestCreateOrReuse:

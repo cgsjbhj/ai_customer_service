@@ -316,7 +316,71 @@ def _full_context() -> Dict[str, Any]:
                 ]
             },
             "volume": [{"customer_wx_user_id": "c1", "customer_name": "张三", "turn_count": 18}],
+            "minutes": _minutes_payload(),
         },
+    }
+
+
+def _minutes_payload() -> Dict[str, Any]:
+    """构造纪要栏目 payload（一组一成员：实施含五段点评+重复合并标注、回访无点评）。"""
+    return {
+        "stats": {
+            "impl_count": 1,
+            "visit_count": 1,
+            "member_count": 1,
+            "zero_submission_members": [
+                {"group_id": 1, "group_name": "实施一组", "staff_name": "李四", "wx_user_id": "wx_lisi"}
+            ],
+        },
+        "groups": [
+            {
+                "group_id": 1,
+                "group_name": "实施一组",
+                "members": [
+                    {
+                        "staff_name": "孟然",
+                        "wx_user_id": "wx_member",
+                        "items": [
+                            {
+                                "type": "implementation",
+                                "type_label": "实施纪要",
+                                "source": "wecom_group",
+                                "base_info": "客户名：太原嘉多悦\n实施时间：2026年10月27日   第一天",
+                                "today_work": "项目启动会；系统初始化配置培训",
+                                "issues": "周转物货款合并结算问题",
+                                "tomorrow_plan": "录入正式业务基础数据",
+                                "comment": {
+                                    "msgid": "m1",
+                                    "problem_solution": "筐子款与货款两套账分开管理",
+                                    "today_work": "完成启动会与初始化培训",
+                                    "boss_view": "老板关注减员增效",
+                                    "anomaly": "无",
+                                    "tip": "跟进历史测试数据清理",
+                                },
+                                "room_name": "观麦实施服务群",
+                                "msgtime": 1780000000000,
+                                "staff_name": "孟然",
+                                "dedup": True,
+                            },
+                            {
+                                "type": "visit",
+                                "type_label": "回访纪要",
+                                "source": "wecom_group",
+                                "base_info": "客户名：海南鸿骏食品有限公司",
+                                "today_work": "称重入库复秤数据问题排查",
+                                "issues": "",
+                                "tomorrow_plan": "",
+                                "comment": None,
+                                "room_name": "观麦实施服务群",
+                                "msgtime": 1780036000000,
+                                "staff_name": "孟然",
+                                "dedup": False,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
     }
 
 
@@ -331,6 +395,7 @@ _SECTION_TITLES = [
     "八、服务效果分析",
     "九、产品 / 活动问题",
     "十、客户咨询量 TOP",
+    "十一、实施 / 回访纪要",
 ]
 
 
@@ -469,6 +534,70 @@ class TestRenderShareHtml:
         first_sec = doc.index('<section class="sec active"')
         assert doc.index("一、员工时效分布（独占 / 共享双轨）", first_sec) > first_sec
         assert 'class="nav-item active" data-target="staff"' in doc
+
+
+class TestMinutesSection:
+    """实施/回访纪要栏目：指标卡 / 蓝底汇总条 / 卡片流 / 折叠原文 / 月报无点评 / 转义。"""
+
+    def test_section_rendered_with_stats_summary_and_cards(self):
+        doc = render_share_html(_full_context())
+        # 指标卡四项 + 蓝底汇总条（零提交成员）
+        assert "实施纪要数" in doc and "回访纪要数" in doc and "参与人数" in doc
+        assert "当日零纪要人数" in doc
+        assert 'class="minutes-summary"' in doc
+        assert "李四（实施一组）" in doc
+        # 卡片流：类型标签 + 姓名（组）+ 基本信息要点 + 折叠原文
+        assert 'class="min-card"' in doc
+        assert "孟然（实施一组）" in doc
+        assert "客户名：太原嘉多悦" in doc
+        assert 'data-target="minutes"' in doc
+        sec = doc[doc.index('id="sec-minutes"') :]
+        assert '<details class="min-original">' in sec
+        assert "一、基本信息" in sec and "三、客户问题及方案" in sec  # 原文重组含节标题
+
+    def test_comment_blocks_and_dedup_tag(self):
+        doc = render_share_html(_full_context())
+        sec = doc[doc.index('id="sec-minutes"') :]
+        for label in ("问题/方案", "当日工作", "老板视角", "异常", "提示"):
+            assert label in sec  # 五段点评分块
+        assert "当日重复，已合并" in doc  # dedup 标注
+
+    def test_monthly_renders_without_comment(self):
+        context = _full_context()
+        context["monthly"] = True
+        context["slot_label"] = "月报"
+        doc = render_share_html(context)
+        sec = doc[doc.index('id="sec-minutes"') :]
+        assert "零纪要人数" in sec and "当日零纪要人数" not in sec  # 月报口径标签
+        assert "当月纪要提交情况" in sec
+        # 条目 comment=None（回访条目）不渲染点评块：实施卡片 5 段 + 回访卡片 0 段
+        assert sec.count('class="mc-row"') == 5
+
+    def test_minutes_none_omits_section(self):
+        context = _full_context()
+        context["modules"]["minutes"] = None
+        doc = render_share_html(context)
+        assert "实施 / 回访纪要" not in doc
+        assert 'data-target="minutes"' not in doc
+
+    def test_only_minutes_renumbers_to_first(self):
+        context = {"report_date": "2026-11-04", "slot_label": "白天", "modules": {"minutes": _minutes_payload()}}
+        doc = render_share_html(context)
+        assert "一、实施 / 回访纪要" in doc  # 编号连续重排
+        assert doc.count("<section ") == 1
+
+    def test_minutes_text_escaped_against_xss(self):
+        context = _full_context()
+        item = context["modules"]["minutes"]["groups"][0]["members"][0]["items"][0]
+        item["base_info"] = "<script>alert(1)</script>"
+        item["comment"]["boss_view"] = "<img src=x onerror=alert(2)>"
+        item["today_work"] = "<b>加粗注入</b>"
+        doc = render_share_html(context)
+        assert "<script>alert(1)</script>" not in doc
+        assert "&lt;script&gt;" in doc
+        assert "<img src=x onerror=alert(2)>" not in doc
+        assert "&lt;img src=x onerror=alert(2)&gt;" in doc
+        assert "<b>加粗注入</b>" not in doc
 
 
 class TestRequirementSection:

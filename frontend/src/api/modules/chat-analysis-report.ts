@@ -225,6 +225,60 @@ export interface ProductIssuesData {
   items?: ProductIssue[]
 }
 
+// ── 实施/回访纪要（按实施组分块，day 槽承载；月报为整月条目无点评） ──
+/** LLM 五段式点评（问题/方案、当日工作、老板视角、异常、提示；月报条目为 null） */
+export interface MinutesComment {
+  problem_solution: string
+  today_work: string
+  boss_view: string
+  anomaly: string
+  tip: string
+}
+/** 单条纪要条目（分节逐字摘录 + 来源元数据 + 点评） */
+export interface MinutesItem {
+  /** implementation / visit */
+  type: string
+  type_label: string
+  /** 来源标识（wecom_group / 未来 crm_checkin 等） */
+  source: string
+  base_info: string
+  today_work: string
+  issues: string
+  tomorrow_plan: string
+  comment: MinutesComment | null
+  room_name: string
+  msgtime: number
+  staff_name: string
+  /** 同人同日同内容重复提交已合并 */
+  dedup: boolean
+}
+export interface MinutesMember {
+  staff_name: string
+  wx_user_id: string
+  items: MinutesItem[]
+}
+export interface MinutesGroup {
+  group_id: number
+  group_name: string
+  members: MinutesMember[]
+}
+export interface MinutesZeroSubmission {
+  group_id: number
+  group_name: string
+  staff_name: string
+  wx_user_id: string
+}
+export interface MinutesStats {
+  impl_count: number
+  visit_count: number
+  member_count: number
+  zero_submission_members: MinutesZeroSubmission[]
+}
+export interface MinutesData {
+  stats: MinutesStats
+  groups: MinutesGroup[]
+}
+
 // ── 超时会话 ──────────────────────────────────────────
 export interface TimeoutConversationItem {
   id: number
@@ -274,6 +328,7 @@ export interface ModuleStatusData {
   service_quality: boolean
   product_issues: boolean
   timeout: boolean
+  minutes: boolean
 }
 
 // ── 时段选项 ──────────────────────────────────────────
@@ -311,10 +366,11 @@ export type ExportModule =
   | 'service-quality'
   | 'product-issues'
   | 'customer-volume'
+  | 'minutes'
 
-/** 月报支持的导出栏目子集（无 LLM 栏目） */
+/** 月报支持的导出栏目子集（无 LLM 栏目；纪要为纯算法解析条目，月报同样支持） */
 export const MONTHLY_EXPORT_MODULES: ExportModule[] = [
-  'all', 'overview', 'staff-timeliness', 'group-reply-stats', 'timeout', 'behavior', 'customer-volume',
+  'all', 'overview', 'staff-timeliness', 'group-reply-stats', 'timeout', 'behavior', 'customer-volume', 'minutes',
 ]
 
 export interface ReportExportParams {
@@ -384,6 +440,9 @@ export function getServiceQuality(report_date: string, time_slot: TimeSlot): Pro
 }
 export function getProductIssues(report_date: string, time_slot: TimeSlot): Promise<ProductIssuesData> {
   return request.post('/chat-analysis/product-issues', { report_date, time_slot }) as unknown as Promise<ProductIssuesData>
+}
+export function getMinutes(report_date: string, time_slot: TimeSlot): Promise<MinutesData> {
+  return request.post('/chat-analysis/minutes', { report_date, time_slot }) as unknown as Promise<MinutesData>
 }
 export function getTimeoutConversations(requestData: {
   report_date: string

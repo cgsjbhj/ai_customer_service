@@ -85,6 +85,7 @@ const menuOptions: MenuOption[] = [
     children: [
       { label: '用户管理', key: 'users', icon: renderIcon(TeamOutlined) },
       { label: '部门管理', key: 'departments', icon: renderIcon(ApartmentOutlined) },
+      { label: '实施组管理', key: 'implementation-groups', icon: renderIcon(ApartmentOutlined) },
       { label: '员工管理', key: 'staff', icon: renderIcon(UserOutlined) },
       { label: '群绑定管理', key: 'rooms', icon: renderIcon(WechatOutlined) },
       { label: '控制中心', key: 'console', icon: renderIcon(ControlOutlined) },

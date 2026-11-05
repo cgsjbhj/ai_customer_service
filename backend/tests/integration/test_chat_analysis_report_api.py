@@ -7,6 +7,7 @@
 # @Desc: 聊天分析报告端点集成测试（双轨员工时效 + 模块状态）
 
 from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict
 from unittest.mock import AsyncMock, patch
 
 from httpx import AsyncClient
@@ -205,6 +206,155 @@ async def test_module_status_demand_false_when_payload_empty(
     )
     assert resp.status_code == 200
     assert resp.json()["data"]["demand"] is False
+
+
+def _minutes_payload() -> Dict[str, Any]:
+    """构造完整纪要栏目 payload（一组一成员两条目：实施含点评、回访无点评）。"""
+    return {
+        "stats": {
+            "impl_count": 1,
+            "visit_count": 1,
+            "member_count": 1,
+            "zero_submission_members": [
+                {"group_id": 1, "group_name": "实施一组", "staff_name": "李四", "wx_user_id": "wx_lisi"}
+            ],
+        },
+        "groups": [
+            {
+                "group_id": 1,
+                "group_name": "实施一组",
+                "members": [
+                    {
+                        "staff_name": "孟然",
+                        "wx_user_id": "wx_member",
+                        "items": [
+                            {
+                                "type": "implementation",
+                                "type_label": "实施纪要",
+                                "source": "wecom_group",
+                                "base_info": "客户名：太原嘉多悦\n实施时间：2026年10月27日 第一天",
+                                "today_work": "项目启动会；系统初始化配置培训",
+                                "issues": "周转物货款合并结算问题",
+                                "tomorrow_plan": "录入正式业务基础数据",
+                                "comment": {
+                                    "msgid": "m1",
+                                    "problem_solution": "筐子款与货款两套账分开管理",
+                                    "today_work": "完成启动会与初始化培训",
+                                    "boss_view": "老板关注减员增效",
+                                    "anomaly": "",
+                                    "tip": "跟进历史测试数据清理",
+                                },
+                                "room_name": "观麦实施服务群",
+                                "msgtime": 1_780_000_000_000,
+                                "staff_name": "孟然",
+                                "dedup": True,
+                            },
+                            {
+                                "type": "visit",
+                                "type_label": "回访纪要",
+                                "source": "wecom_group",
+                                "base_info": "客户名：海南鸿骏食品有限公司",
+                                "today_work": "称重入库复秤数据问题排查",
+                                "issues": "",
+                                "tomorrow_plan": "",
+                                "comment": None,
+                                "room_name": "观麦实施服务群",
+                                "msgtime": 1_780_003_600_000,
+                                "staff_name": "孟然",
+                                "dedup": False,
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+async def test_minutes_endpoint_and_module_status(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """
+    /chat-analysis/minutes 返回按实施组分块的条目与五段点评；module-status 新增 minutes 信号。
+    """
+    report_date = date(2026, 11, 4)
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=report_date,
+            time_slot="day",
+            status="succeeded",
+            source_fingerprint="m" * 64,
+            scan_window_start=datetime(2026, 11, 4, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 11, 5, tzinfo=timezone.utc),
+            minutes_json=_minutes_payload(),
+        )
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post(
+        "/chat-analysis/minutes",
+        json={"report_date": report_date.isoformat(), "time_slot": "day"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["stats"]["impl_count"] == 1 and data["stats"]["visit_count"] == 1
+    assert data["stats"]["zero_submission_members"][0]["staff_name"] == "李四"
+    group = data["groups"][0]
+    assert group["group_name"] == "实施一组"
+    member = group["members"][0]
+    assert member["staff_name"] == "孟然"
+    impl_item = member["items"][0]
+    assert impl_item["type"] == "implementation" and impl_item["type_label"] == "实施纪要"
+    assert impl_item["comment"]["boss_view"] == "老板关注减员增效"
+    assert impl_item["dedup"] is True
+    assert member["items"][1]["comment"] is None  # 点评缺失降级为 None
+
+    # module-status：minutes 非空 → True
+    resp_status = await auth_client.post(
+        "/chat-analysis/module-status",
+        json={"report_date": report_date.isoformat(), "time_slot": "day"},
+    )
+    assert resp_status.status_code == 200
+    assert resp_status.json()["data"]["minutes"] is True
+
+
+async def test_minutes_endpoint_empty_and_missing(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """
+    evening/night 槽不承载纪要（minutes_json 空 → module-status False、端点返回空结构）；报告不存在 404。
+    """
+    report_date = date(2026, 11, 3)
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=report_date,
+            time_slot="evening",
+            status="succeeded",
+            source_fingerprint="n" * 64,
+            scan_window_start=datetime(2026, 11, 3, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 11, 4, tzinfo=timezone.utc),
+        )
+    )
+    await db_session.commit()
+
+    resp_status = await auth_client.post(
+        "/chat-analysis/module-status",
+        json={"report_date": report_date.isoformat(), "time_slot": "evening"},
+    )
+    assert resp_status.status_code == 200
+    assert resp_status.json()["data"]["minutes"] is False
+
+    resp = await auth_client.post(
+        "/chat-analysis/minutes",
+        json={"report_date": report_date.isoformat(), "time_slot": "evening"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["data"] == {
+        "stats": {"impl_count": 0, "visit_count": 0, "member_count": 0, "zero_submission_members": []},
+        "groups": [],
+    }
+
+    resp_missing = await auth_client.post(
+        "/chat-analysis/minutes",
+        json={"report_date": "2026-11-02", "time_slot": "day"},
+    )
+    assert resp_missing.status_code == 404
 
 
 async def test_requirements_endpoint(auth_client: AsyncClient, db_session: AsyncSession) -> None:
@@ -888,6 +1038,99 @@ async def test_export_daily_requirement_with_filters(auth_client: AsyncClient, d
         )
     )
     assert len(rows_p1) == 3  # 表头 + 2 条 P1（跨组）
+
+
+async def test_export_minutes_daily_rows_and_comment_column(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """日报 module=minutes：行与条目一致、五段点评合并为一列、all 全量导出含该 sheet。"""
+    import base64
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    report_date = date(2026, 11, 4)
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=report_date,
+            time_slot="day",
+            status="succeeded",
+            source_fingerprint="k" * 64,
+            scan_window_start=datetime(2026, 11, 4, tzinfo=timezone.utc),
+            scan_window_end=datetime(2026, 11, 5, tzinfo=timezone.utc),
+            minutes_json=_minutes_payload(),
+        )
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post(
+        "/chat-analysis/export",
+        json={"report_date": report_date.isoformat(), "time_slot": "day", "module": "minutes"},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()["data"]
+    assert payload["filename"] == "chat_report_2026-11-04_白天_实施回访纪要.xlsx"
+    rows = list(load_workbook(BytesIO(base64.b64decode(payload["content_base64"]))).active.iter_rows(values_only=True))
+    assert rows[0] == (
+        "组",
+        "姓名",
+        "纪要类型",
+        "基本信息",
+        "今日重点工作内容",
+        "客户问题及方案",
+        "明日计划",
+        "五段点评",
+        "原文摘要",
+    )
+    assert len(rows) == 3  # 表头 + 两条目
+    impl_row, visit_row = rows[1], rows[2]
+    assert impl_row[0] == "实施一组" and impl_row[1] == "孟然" and impl_row[2] == "实施纪要"
+    assert "问题/方案：" in impl_row[7] and "老板视角：" in impl_row[7]  # 点评合并列
+    assert visit_row[2] == "回访纪要" and visit_row[7] in ("", None)  # 无点评条目点评列为空
+
+    # all 全量导出含纪要 sheet
+    resp_all = await auth_client.post(
+        "/chat-analysis/export",
+        json={"report_date": report_date.isoformat(), "time_slot": "day", "module": "all"},
+    )
+    workbook_all = load_workbook(BytesIO(base64.b64decode(resp_all.json()["data"]["content_base64"])))
+    assert "实施回访纪要" in workbook_all.sheetnames
+
+
+async def test_export_minutes_monthly_empty_comment(auth_client: AsyncClient, db_session: AsyncSession) -> None:
+    """月报 minutes 可导出（月报子集支持）且点评列为空（月报不生成点评）。"""
+    import base64
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    cst = timezone(timedelta(hours=8))
+    monthly_payload = _minutes_payload()
+    for group in monthly_payload["groups"]:
+        for member in group["members"]:
+            for item in member["items"]:
+                item["comment"] = None
+    db_session.add(
+        ChatAnalysisReport(
+            report_date=date(2026, 11, 30),
+            time_slot="month",
+            status="succeeded",
+            source_fingerprint="l" * 64,
+            scan_window_start=datetime(2026, 11, 1, tzinfo=cst),
+            scan_window_end=datetime(2026, 12, 1, tzinfo=cst),
+            prompt_version="monthly",
+            minutes_json=monthly_payload,
+        )
+    )
+    await db_session.commit()
+
+    resp = await auth_client.post("/chat-analysis/export", json={"report_month": "2026-11", "module": "minutes"})
+    assert resp.status_code == 200
+    rows = list(
+        load_workbook(BytesIO(base64.b64decode(resp.json()["data"]["content_base64"]))).active.iter_rows(
+            values_only=True
+        )
+    )
+    assert len(rows) == 3  # 表头 + 两条目
+    assert all(row[7] in ("", None) for row in rows[1:])  # 月报点评列为空
 
 
 async def test_export_no_content_returns_business_error(auth_client: AsyncClient, db_session: AsyncSession) -> None:

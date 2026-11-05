@@ -21,9 +21,10 @@ export type SectionKey =
   | 'service'
   | 'product'
   | 'timeout'
+  | 'minutes'
 
 export const SECTION_KEYS: SectionKey[] = [
-  'overview', 'behavior', 'staff', 'groupReply', 'volume', 'requirement', 'demand', 'service', 'product', 'timeout',
+  'overview', 'behavior', 'staff', 'groupReply', 'volume', 'requirement', 'demand', 'service', 'product', 'timeout', 'minutes',
 ]
 
 const DEFAULT_SECTION: SectionKey = 'overview'
@@ -39,6 +40,7 @@ const STATUS_KEY_OF: Partial<Record<SectionKey, keyof ModuleStatusData>> = {
   service: 'service_quality',
   product: 'product_issues',
   timeout: 'timeout',
+  minutes: 'minutes',
 }
 
 function blankRecord(): Record<SectionKey, boolean> {

@@ -48,6 +48,7 @@ MODULE_TITLES: Dict[str, str] = {
     "service-quality": "服务效果分析",
     "product-issues": "产品活动问题",
     "customer-volume": "客户咨询量TOP",
+    "minutes": "实施回访纪要",
 }
 
 # 日报全部可导出栏目（顺序即 sheet 顺序）；月报子集在 schemas.MONTHLY_EXPORT_MODULES 定义
@@ -62,6 +63,7 @@ DAILY_EXPORT_MODULE_ORDER: Tuple[str, ...] = (
     "service-quality",
     "product-issues",
     "customer-volume",
+    "minutes",
 )
 
 _BUCKET_LABELS: Dict[str, str] = {
@@ -605,6 +607,77 @@ def _build_customer_volume_sheet(ctx: ExportContext) -> Optional[SheetDef]:
     return SheetDef(title=MODULE_TITLES["customer-volume"], headers=["排名", "客户", "咨询量(回合数)"], rows=rows)
 
 
+def _build_minutes_sheet(ctx: ExportContext) -> Optional[SheetDef]:
+    """
+    实施/回访纪要扁平表（组 | 姓名 | 类型 | 四节 | 五段点评合并列 | 原文摘要）。
+
+    点评列把五段合并为一列（月报条目无点评，列为空）；text 筛选匹配组/姓名/基本信息。
+    """
+    payload = ctx.report.minutes_json or {}
+    f = ctx.filters
+    rows: List[List[Any]] = []
+    for group in payload.get("groups") or []:
+        group_name = str(group.get("group_name") or "-")
+        for member in group.get("members") or []:
+            staff_name = str(member.get("staff_name") or "-")
+            for item in member.get("items") or []:
+                if not _match_text(f.text, group_name, staff_name, item.get("base_info")):
+                    continue
+                comment = item.get("comment") if isinstance(item.get("comment"), dict) else None
+                comment_parts = []
+                if comment:
+                    for key, label in (
+                        ("problem_solution", "问题/方案"),
+                        ("today_work", "当日工作"),
+                        ("boss_view", "老板视角"),
+                        ("anomaly", "异常"),
+                        ("tip", "提示"),
+                    ):
+                        text = str(comment.get(key) or "").strip()
+                        if text:
+                            comment_parts.append(f"{label}：{text}")
+                original = "\n".join(
+                    part
+                    for part in (
+                        str(item.get("base_info") or "").strip(),
+                        str(item.get("today_work") or "").strip(),
+                        str(item.get("issues") or "").strip(),
+                        str(item.get("tomorrow_plan") or "").strip(),
+                    )
+                    if part
+                )
+                rows.append(
+                    [
+                        group_name,
+                        staff_name,
+                        str(item.get("type_label") or item.get("type") or "-"),
+                        _sanitize_cell_text(item.get("base_info")),
+                        _sanitize_cell_text(item.get("today_work")),
+                        _sanitize_cell_text(item.get("issues")),
+                        _sanitize_cell_text(item.get("tomorrow_plan")),
+                        _sanitize_cell_text("\n".join(comment_parts)),
+                        _sanitize_cell_text(original[:200] + ("…" if len(original) > 200 else "")),
+                    ]
+                )
+    if not rows:
+        return None
+    return SheetDef(
+        title=MODULE_TITLES["minutes"],
+        headers=[
+            "组",
+            "姓名",
+            "纪要类型",
+            "基本信息",
+            "今日重点工作内容",
+            "客户问题及方案",
+            "明日计划",
+            "五段点评",
+            "原文摘要",
+        ],
+        rows=rows,
+    )
+
+
 async def _build_module_sheet(ctx: ExportContext, module: str) -> Optional[SheetDef]:
     """
     构建单个栏目的工作表定义（无数据返回 None，由调用方跳过）。
@@ -627,6 +700,7 @@ async def _build_module_sheet(ctx: ExportContext, module: str) -> Optional[Sheet
         "service-quality": _build_service_quality_sheet,
         "product-issues": _build_product_issues_sheet,
         "customer-volume": _build_customer_volume_sheet,
+        "minutes": _build_minutes_sheet,
     }
     builder = builders.get(module)
     if builder is None:

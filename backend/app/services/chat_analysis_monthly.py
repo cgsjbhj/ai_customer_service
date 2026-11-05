@@ -160,15 +160,20 @@ class ChatAnalysisMonthlyService:
             # 4. 行为数据：整月原始消息全日口径（与日报行为数据同算法）
             behavior = self.report_service._compute_behavior_analysis(month_groups)
 
-            # 5. 对应性核对：重放消息量 vs 当月日报存量统计求和，不一致仅告警
+            # 5. 实施/回访纪要：整月窗口复用来源适配与解析（skip_llm=True，纯算法零 LLM、无点评；
+            #    spec: report-minutes「月报整月聚合」「月报不生成点评」）
+            minutes_payload, _ = await self.report_service._compute_minutes(month_groups, skip_llm=True)
+
+            # 6. 对应性核对：重放消息量 vs 当月日报存量统计求和，不一致仅告警
             await self._check_daily_correspondence(month_days, bound_counts, all_counts)
 
-            # 6. 写回 JSON 字段（LLM 栏目留空，月报不调用大模型）
+            # 7. 写回 JSON 字段（LLM 栏目留空，月报不调用大模型）
             report.overview_json = overview
             report.staff_snapshot_json = staff_snapshot
             report.group_reply_stats_json = group_reply_stats
             report.customer_volume_json = {"items": customer_volume}
             report.behavior_analysis_json = behavior
+            report.minutes_json = minutes_payload
             report.status = "succeeded"
             report.generated_at = datetime.now(timezone.utc)
             await self.db.commit()

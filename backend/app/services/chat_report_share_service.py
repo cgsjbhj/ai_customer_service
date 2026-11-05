@@ -74,7 +74,7 @@ def _timeout_event_dict(e: Any) -> Dict[str, Any]:
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 8  # v8: 恢复诉求内容分析栏目（组别分组 + 组别/诉求分类筛选），旧链接自动失效重渲染
+_RENDER_VERSION = 9  # v9: 新增「实施/回访纪要」栏目（指标卡+汇总条+卡片流），旧链接自动失效重渲染
 
 
 def _extract_cos_key(access_url: str) -> str:
@@ -192,6 +192,7 @@ class ChatReportShareService:
                 "service": report.service_quality_json or None,
                 "product": report.product_issues_json or None,
                 "volume": volume_items or None,
+                "minutes": report.minutes_json or None,
             },
         }
 

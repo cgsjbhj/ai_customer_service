@@ -71,6 +71,8 @@ def _make_service() -> Tuple[ChatAnalysisMonthlyService, MagicMock]:
     )
     service.report_service._aggregate_group_reply_stats = AsyncMock(return_value={"items": []})
     service.report_service._compute_behavior_analysis = MagicMock(return_value={})
+    # 默认无实施组配置（纪要零条目、不触 repo）；整月纪要用例按需恢复真实实现
+    service.report_service._collect_minutes_entries = AsyncMock(return_value=([], []))
     return service, db
 
 
@@ -120,6 +122,67 @@ class TestProcessMonth:
         assert report.requirement_analysis_json is None
         assert report.product_issues_json is None
         assert report.service_quality_json is None
+
+    async def test_minutes_monthly_aggregation_no_llm(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """
+        整月纪要聚合：跨日多条按实施组分块、条目无点评（comment=None）、全程零 LLM 调用。
+        """
+        service, db = _make_service()
+        # 恢复真实纪要识别（_make_service 默认打桩为空实施组）
+        service.report_service._collect_minutes_entries = ChatAnalysisReportService._collect_minutes_entries.__get__(
+            service.report_service
+        )
+        ig_repo_cls = MagicMock()
+        ig_repo_cls.return_value.list_active_with_members = AsyncMock(
+            return_value=[
+                (
+                    SimpleNamespace(id=1, name="实施一组"),
+                    [SimpleNamespace(id=9, name="孟然", wx_user_id="wx_member", department_id=None)],
+                )
+            ]
+        )
+        staff_repo_cls = MagicMock()
+        staff_repo_cls.return_value.map_active_by_wx_user_ids = AsyncMock(
+            return_value={"wx_member": SimpleNamespace(id=9, name="孟然", department_id=None)}
+        )
+        monkeypatch.setattr("app.services.chat_analysis_report.ImplementationGroupRepository", ig_repo_cls)
+        monkeypatch.setattr("app.services.chat_analysis_report.StaffRepository", staff_repo_cls)
+        map_invoke_mock = AsyncMock(side_effect=AssertionError("月报不得发起点评 LLM 调用"))
+        monkeypatch.setattr("app.services.chat_analysis_report.map_invoke", map_invoke_mock)
+
+        def _msg(msgid: str, day: int, content: str) -> Dict[str, Any]:
+            return {
+                "msgid": msgid,
+                "sender_type": 2,
+                "from_user": "wx_member",
+                "from_user_name": "孟然",
+                "msgtime": int(datetime(2026, 8, day, 10, 0, tzinfo=CST).timestamp() * 1000),
+                "content": content,
+            }
+
+        month_groups: List[Tuple[str, str, List[Dict[str, Any]]]] = [
+            (
+                "wr_1",
+                "实施服务群",
+                [
+                    _msg("m0810", 10, "【##实施纪要##】一、基本信息\n客户名：太原嘉多悦"),
+                    _msg("m0820a", 20, "【##实施纪要##】一、基本信息\n客户名：武汉华杨"),
+                    _msg("m0820b", 20, "【##回访纪要##】一、基本信息\n客户名：海南鸿骏"),
+                ],
+            )
+        ]
+        service._replay_month_message_counts = AsyncMock(return_value=({}, {}, month_groups))
+
+        result = await service.process_month(date(2026, 8, 1))
+
+        assert result == "succeeded"
+        report = db.add.call_args[0][0]
+        minutes = report.minutes_json
+        items = minutes["groups"][0]["members"][0]["items"]
+        assert minutes["stats"]["impl_count"] == 2 and minutes["stats"]["visit_count"] == 1
+        assert [i["type"] for i in items] == ["implementation", "implementation", "visit"]  # 跨日多条
+        assert all(i["comment"] is None for i in items)  # 月报无点评字段
+        map_invoke_mock.assert_not_awaited()  # 全程零 LLM
 
     async def test_replay_receives_month_days_and_events(self) -> None:
         """重放函数收到当月全部日期与月度事件。"""
@@ -262,6 +325,8 @@ class TestProcessMonth:
         real_report_service._aggregate_staff_timeliness = AsyncMock(  # type: ignore[method-assign]
             return_value={"exclusive": {}, "shared": {}, "unmatched_responders": []}
         )
+        # 无实施组配置（纪要零条目，不触 repo），与 _make_service 默认口径一致
+        real_report_service._collect_minutes_entries = AsyncMock(return_value=([], []))
         service.report_service = real_report_service
 
         result = await service.process_month(date(2026, 8, 1))

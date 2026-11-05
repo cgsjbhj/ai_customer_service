@@ -20,7 +20,7 @@ vi.mock('@/api/modules/chat-analysis-report', () => ({
   getMonthlyReportDates: vi.fn().mockResolvedValue([]),
   getModuleStatus: vi.fn().mockResolvedValue({
     overview: true, behavior: true, staff_timeliness: true, customer_volume: true, requirement: true,
-    demand: false, service_quality: false, product_issues: false, timeout: true,
+    demand: false, service_quality: false, product_issues: false, timeout: true, minutes: false,
   }),
   getOverview: vi.fn().mockResolvedValue({
     total_turns: 9, avg_reply_seconds: 120, answered_count: 7, timeout_count: 2, timeout_rate: 0.25,
@@ -33,6 +33,7 @@ vi.mock('@/api/modules/chat-analysis-report', () => ({
   getDemand: vi.fn().mockResolvedValue(null),
   getServiceQuality: vi.fn().mockResolvedValue(null),
   getProductIssues: vi.fn().mockResolvedValue(null),
+  getMinutes: vi.fn().mockResolvedValue(null),
   getTimeoutConversations: vi.fn().mockResolvedValue({ items: [], page: 1, page_size: 10, total: 0 }),
   getMonthlyTimeoutConversations: vi.fn().mockResolvedValue({ items: [], page: 1, page_size: 10, total: 0 }),
   exportReportModule: vi.fn().mockResolvedValue({ filename: 'chat_report_x.xlsx', content_base64: 'aGk=' }),
@@ -176,12 +177,13 @@ describe('ChatAnalysisView left-nav sections + lazy load', () => {
     expect(api.getOverview).toHaveBeenCalledTimes(1)
     expect(staffTimeliness).not.toHaveBeenCalled()
     expect(api.getBehavior).not.toHaveBeenCalled()
-    // 左导航渲染十栏；无数据栏目（demand/service/product）带角标
-    expect(wrapper.findAll('.nav-item').length).toBe(10)
-    expect(wrapper.findAll('.nav-empty-badge').length).toBe(3)
+    // 左导航渲染十一栏；无数据栏目（demand/service/product/minutes）带角标
+    expect(wrapper.findAll('.nav-item').length).toBe(11)
+    expect(wrapper.findAll('.nav-empty-badge').length).toBe(4)
     expect(wrapper.text()).toContain('一、一览图 KPI')
     expect(wrapper.text()).toContain('六、需求分析清单')
     expect(wrapper.text()).toContain('七、诉求内容分析')
+    expect(wrapper.text()).toContain('十一、实施 / 回访纪要')
     // 内容区仅一览图可见
     expect(paneOf(wrapper, 'overview').style.display).not.toBe('none')
     expect(paneOf(wrapper, 'staff').style.display).toBe('none')
@@ -532,12 +534,13 @@ describe('ChatAnalysisView left-nav sections + lazy load', () => {
     // 切到员工时效栏目（懒加载）→ 月报口径列标题渲染
     await clickNav(wrapper, '员工时效分布')
 
-    // 月报左导航六栏；LLM 栏目（需求清单/服务效果/产品问题）不出现
+    // 月报左导航七栏；LLM 栏目（需求清单/服务效果/产品问题）不出现
     const navText = wrapper.find('.section-nav').text()
-    expect(wrapper.findAll('.nav-item').length).toBe(6)
+    expect(wrapper.findAll('.nav-item').length).toBe(7)
     expect(navText).toContain('一、一览图 KPI')
     expect(navText).toContain('四、超时会话清单（白天）')
     expect(navText).toContain('六、客户咨询量 TOP')
+    expect(navText).toContain('七、实施 / 回访纪要')
     expect(navText).not.toContain('需求分析清单')
     expect(navText).not.toContain('服务效果分析')
     expect(navText).not.toContain('产品 / 活动问题')

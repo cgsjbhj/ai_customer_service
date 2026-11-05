@@ -61,6 +61,12 @@ const router = createRouter({
           component: () => import('@/views/departments/DepartmentView.vue'),
         },
         {
+          path: 'implementation-groups',
+          name: 'implementation-groups',
+          meta: { title: '实施组管理' },
+          component: () => import('@/views/implementation-groups/ImplementationGroupView.vue'),
+        },
+        {
           path: 'staff',
           name: 'staff',
           meta: { title: '员工管理' },

@@ -111,6 +111,11 @@ class ChatAnalysisReport(Base):
     intent_classification_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
         JSON, nullable=True, comment="客户消息意图分类结果（收尾话术过滤用）"
     )
+    minutes_json: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON,
+        nullable=True,
+        comment="实施/回访纪要（按实施组分块的条目+五段点评+零提交统计，day 槽承载；spec: report-minutes）",
+    )
     report_markdown: Mapped[Optional[str]] = mapped_column(Text, nullable=True, comment="报告 Markdown 全文（供下载）")
     model_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, comment="实际模型名")
     prompt_version: Mapped[str] = mapped_column(String(32), nullable=False, default="v1", comment="提示词版本")

@@ -28,6 +28,7 @@ from app.agents.chat_analysis_report.prompts import (
     CONSOLIDATION_PROMPT,
     INTENT_CLASSIFY_PROMPT,
     ISSUE_VIEW_BATCH_PROMPT,
+    MINUTES_COMMENT_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
     build_customer_view_batch_prompt,
@@ -41,6 +42,8 @@ from app.agents.chat_analysis_report.schemas import (
     DemandTopic,
     IntentClassificationResult,
     IssueViewBatchResult,
+    MinutesCommentItem,
+    MinutesCommentResult,
     ProductIssuesResult,
     RequirementAnalysisResult,
     RequirementCustomerRef,
@@ -57,6 +60,7 @@ from app.repositories.chat_analysis_report import (
 )
 from app.repositories.chat_record import ChatRecordRepository
 from app.repositories.department import DepartmentRepository
+from app.repositories.implementation_group import ImplementationGroupRepository
 from app.repositories.room import RoomRepository
 from app.repositories.staff import StaffRepository
 from app.repositories.wecom_user import WecomExternalUserRepository
@@ -68,6 +72,12 @@ from app.services.attribution_strategy import (
 )
 from app.services.chat_analysis_pairing import PairingEvent, ReplyPairingService
 from app.services.message_filters import drop_notice_messages, is_notice_message
+from app.services.minutes_parser import MINUTES_TYPE_IMPLEMENTATION, split_sections
+from app.services.minutes_source import (
+    MINUTES_TYPE_LABELS,
+    RawMinutesEntry,
+    collect_wecom_group_minutes,
+)
 from app.services.room_service import map_roomid_to_bound_responders
 from app.services.timeout_specification import TimeoutSpecification
 from utils.logger_setup import logger
@@ -1031,6 +1041,185 @@ class ChatAnalysisReportService:
 
     # ---------------- 配对 → 事件 ----------------
 
+    # ── 实施纪要（spec: report-minutes-sections）──────────────────
+    # 纪要点评单 chunk 最多条目数（控制单次输出体量，对齐意图分类按条切分经验）
+    MINUTES_COMMENT_CHUNK_SIZE = 8
+
+    async def _collect_minutes_entries(
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]]
+    ) -> Tuple[List[RawMinutesEntry], List[Tuple[Any, List[Any]]]]:
+        """
+        识别当日纪要原始条目（群聊来源，发送人限实施组成员并集）。
+
+        :param groups: 报告窗口内群消息 [(roomid, room_name, messages)]
+        :return: (条目列表（msgtime 升序、同日同内容已合并）, [(实施组, 成员列表)]（启用组）)
+        :rtype: Tuple[List[RawMinutesEntry], List[Tuple[Any, List[Any]]]]
+        """
+        active_groups = await ImplementationGroupRepository(self.db).list_active_with_members()
+        if not active_groups:
+            return [], []
+        member_wx = {s.wx_user_id for _, members in active_groups for s in members if s.wx_user_id}
+        return collect_wecom_group_minutes(groups, member_wx), active_groups
+
+    @staticmethod
+    def _pack_minutes_chunk(entries: List[RawMinutesEntry]) -> str:
+        """
+        将一批纪要条目打包为点评 chunk 文本（[msgid] 标识 + 类型 + 四节原文）。
+
+        :param entries: 条目列表（≤ MINUTES_COMMENT_CHUNK_SIZE）
+        :return: chunk 文本
+        :rtype: str
+        """
+        blocks: List[str] = []
+        for entry in entries:
+            sections = split_sections(entry.body)
+            blocks.append(
+                "\n".join(
+                    [
+                        f"[{entry.msgid}] 类型：{MINUTES_TYPE_LABELS.get(entry.minutes_type, entry.minutes_type)}",
+                        f"【基本信息】{sections['base_info'] or '（空）'}",
+                        f"【今日工作】{sections['today_work'] or '（空）'}",
+                        f"【客户问题及方案】{sections['issues'] or '（空）'}",
+                        f"【明日计划】{sections['tomorrow_plan'] or '（空）'}",
+                    ]
+                )
+            )
+        return "\n\n".join(blocks)
+
+    async def _comment_minutes(self, entries: List[RawMinutesEntry]) -> Dict[str, MinutesCommentItem]:
+        """
+        date 级批量五段式点评（每 chunk ≤8 条，逐 chunk map_invoke 后按 msgid 合并）。
+
+        点评失败降级为无点评（返回空映射）并记告警，MUST NOT 阻断报告生成。
+
+        :param entries: 纪要条目列表
+        :return: msgid → 五段式点评
+        :rtype: Dict[str, MinutesCommentItem]
+        """
+        if not entries:
+            return {}
+        chunks = [
+            entries[i : i + self.MINUTES_COMMENT_CHUNK_SIZE]
+            for i in range(0, len(entries), self.MINUTES_COMMENT_CHUNK_SIZE)
+        ]
+        try:
+            results = await map_invoke(
+                MINUTES_COMMENT_PROMPT,
+                MinutesCommentResult,
+                [self._pack_minutes_chunk(chunk) for chunk in chunks],
+                "MinutesCommentResult",
+                report_date=self._report_date,
+                time_slot=self._time_slot,
+                usage_tracker=self._usage_tracker,
+            )
+        except Exception as exc:  # noqa: BLE001 — 点评降级不阻断
+            logger.opt(exception=True).warning(
+                "纪要点评批量调用失败，本日条目降级为无点评: error_type={} error={}",
+                type(exc).__name__,
+                str(exc),
+            )
+            return {}
+        comments: Dict[str, MinutesCommentItem] = {}
+        for result in results:
+            for item in result.items:
+                comments[item.msgid] = item
+        return comments
+
+    async def _compute_minutes(
+        self, groups: List[Tuple[str, str, List[Dict[str, Any]]]], skip_llm: bool
+    ) -> Tuple[Optional[Dict[str, Any]], Set[str]]:
+        """
+        组装纪要栏目 payload（day 槽承载）：来源识别 → 分节 → 五段点评合并 → 按实施组分块与零提交统计。
+
+        :param groups: 报告窗口内群消息
+        :param skip_llm: True 时跳过点评（月报/翻新通道零费用）
+        :return: (payload（无条目时 None）, 纪要消息 msgid 集合（供配对与 LLM 输入排除）)
+        :rtype: Tuple[Optional[Dict[str, Any]], Set[str]]
+        """
+        entries, active_groups = await self._collect_minutes_entries(groups)
+        if not entries:
+            return None, set()
+        comments: Dict[str, MinutesCommentItem] = {} if skip_llm else await self._comment_minutes(entries)
+        sender_wxs = sorted({e.sender_wx for e in entries})
+        staff_map = await StaffRepository(self.db).map_active_by_wx_user_ids(sender_wxs)
+
+        def _item(entry: RawMinutesEntry) -> Dict[str, Any]:
+            sections = split_sections(entry.body)
+            staff = staff_map.get(entry.sender_wx)
+            comment = comments.get(entry.msgid)
+            return {
+                "type": entry.minutes_type,
+                "type_label": MINUTES_TYPE_LABELS.get(entry.minutes_type, entry.minutes_type),
+                "source": entry.source,
+                "base_info": sections["base_info"],
+                "today_work": sections["today_work"],
+                "issues": sections["issues"],
+                "tomorrow_plan": sections["tomorrow_plan"],
+                "comment": comment.model_dump() if comment is not None else None,
+                "room_name": entry.room_name,
+                "msgtime": entry.msgtime,
+                "staff_name": (getattr(staff, "name", None) or entry.sender_name or "-"),
+                "dedup": entry.dedup,
+            }
+
+        groups_payload: List[Dict[str, Any]] = []
+        zero_submission: List[Dict[str, Any]] = []
+        entries_by_sender: Dict[str, List[RawMinutesEntry]] = {}
+        for entry in entries:
+            entries_by_sender.setdefault(entry.sender_wx, []).append(entry)
+        for group, members in active_groups:
+            member_payload: List[Dict[str, Any]] = []
+            for staff in members:
+                staff_entries = entries_by_sender.get(staff.wx_user_id) or []
+                if not staff_entries:
+                    zero_submission.append(
+                        {
+                            "group_id": group.id,
+                            "group_name": group.name,
+                            "staff_name": getattr(staff, "name", None) or staff.wx_user_id,
+                            "wx_user_id": staff.wx_user_id,
+                        }
+                    )
+                    continue
+                member_payload.append(
+                    {
+                        "staff_name": getattr(staff, "name", None) or staff.wx_user_id,
+                        "wx_user_id": staff.wx_user_id,
+                        "items": [_item(e) for e in staff_entries],
+                    }
+                )
+            if member_payload:
+                groups_payload.append({"group_id": group.id, "group_name": group.name, "members": member_payload})
+        payload: Dict[str, Any] = {
+            "stats": {
+                "impl_count": sum(1 for e in entries if e.minutes_type == MINUTES_TYPE_IMPLEMENTATION),
+                "visit_count": sum(1 for e in entries if e.minutes_type != MINUTES_TYPE_IMPLEMENTATION),
+                "member_count": len(entries_by_sender),
+                "zero_submission_members": zero_submission,
+            },
+            "groups": groups_payload,
+        }
+        return payload, {e.msgid for e in entries}
+
+    @staticmethod
+    def _drop_minutes_messages(
+        groups: List[Tuple[str, str, List[Dict[str, Any]]]], minutes_msgids: Set[str]
+    ) -> List[Tuple[str, str, List[Dict[str, Any]]]]:
+        """
+        从群消息中剔除纪要消息（LLM 维度输入专用：纪要不进其他 LLM 栏目）。
+
+        :param groups: 群消息
+        :param minutes_msgids: 纪要消息 msgid 集合
+        :return: 剔除后的群消息
+        :rtype: List[Tuple[str, str, List[Dict[str, Any]]]]
+        """
+        if not minutes_msgids:
+            return groups
+        return [
+            (roomid, room_name, [m for m in msgs if m.get("msgid") not in minutes_msgids])
+            for roomid, room_name, msgs in groups
+        ]
+
     async def _build_events(
         self,
         report_date: date,
@@ -1274,7 +1463,17 @@ class ChatAnalysisReportService:
                 self.db, [(r.roomid, r.room_name or "") for r in records], time_slot
             )
 
-            # 1. 配对 → 事件落库（排除收尾话术 + slot 窗口 + 绑定过滤）
+            # 0.2 实施纪要（day 槽承载当日全部条目；evening/night 不产出 payload）：
+            # 纪要消息不作为配对有效回复（并入排除集）、不进其他 LLM 栏目输入（见 3）
+            minutes_payload: Optional[Dict[str, Any]] = None
+            if time_slot == "day":
+                minutes_payload, _minutes_msgids = await self._compute_minutes(groups_raw, skip_llm=skip_llm)
+            else:
+                _light_entries, _ = await self._collect_minutes_entries(groups_raw)
+                _minutes_msgids = {e.msgid for e in _light_entries}
+            exclude_msgids |= _minutes_msgids
+
+            # 1. 配对 → 事件落库（排除收尾话术 + slot 窗口 + 任一员工终点）
             events, intent_summary = await self._build_events(
                 report_date,
                 time_slot,
@@ -1302,7 +1501,8 @@ class ChatAnalysisReportService:
             elif skip_llm:
                 logger.info("已跳过 LLM 分析（skip_llm=True）slot={}", time_slot)
             else:
-                groups_for_llm = groups_raw
+                # 纪要消息不进其他 LLM 栏目输入（口径保护）
+                groups_for_llm = self._drop_minutes_messages(groups_raw, _minutes_msgids)
                 if max_llm_rooms is not None:
                     groups_for_llm = sorted(groups_raw, key=lambda g: len(g[2]), reverse=True)[:max_llm_rooms]
                     logger.info(
@@ -1376,6 +1576,9 @@ class ChatAnalysisReportService:
             report.unbound_rooms_json = {"items": unbound_rooms}
             report.behavior_analysis_json = behavior
             report.intent_classification_json = intent_summary
+            # skip_llm 翻新重跑：minutes_json 含 LLM 点评，与 LLM 栏目同语义保留既有值（无值才落新）
+            if not skip_llm or not report.minutes_json:
+                report.minutes_json = minutes_payload
             if not skip_llm:
                 # skip_llm 翻新重跑（仅刷新配对/KPI/时效）时保留既有 LLM 栏目，不清空
                 report.requirement_analysis_json = self._build_requirement_payload(requirement_result)
@@ -1540,7 +1743,10 @@ class ChatAnalysisReportService:
         self._report_date = report_date
         self._time_slot = None
         self._usage_tracker = UsageTracker()
-        codec = self._build_transcript_codec(groups_raw)
+        # 纪要消息不进其他 LLM 栏目输入（口径保护）；指纹仍按原始 groups 计算，不受过滤影响
+        _minutes_entries, _ = await self._collect_minutes_entries(groups_raw)
+        groups_llm_input = self._drop_minutes_messages(groups_raw, {e.msgid for e in _minutes_entries})
+        codec = self._build_transcript_codec(groups_llm_input)
         last_error: Optional[str] = None
         exclude_msgids: Set[str] = self._deterministic_ending_msgids(groups_raw)
         intent_summary: Dict[str, Any] = {
@@ -1565,9 +1771,9 @@ class ChatAnalysisReportService:
         service_result = ServiceQualityResult()
         product_result = ProductIssuesResult()
         try:
-            groups_for_llm = groups_raw
+            groups_for_llm = groups_llm_input
             if max_llm_rooms is not None:
-                groups_for_llm = sorted(groups_raw, key=lambda g: len(g[2]), reverse=True)[:max_llm_rooms]
+                groups_for_llm = sorted(groups_llm_input, key=lambda g: len(g[2]), reverse=True)[:max_llm_rooms]
                 logger.info(
                     "LLM 分析限定为消息最多的 {} 个群（共 {} 群）",
                     len(groups_for_llm),

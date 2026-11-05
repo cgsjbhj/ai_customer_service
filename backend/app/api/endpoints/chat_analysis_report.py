@@ -29,6 +29,8 @@ from app.schemas.chat_analysis_report import (
     DemandListResponse,
     GroupReplyStatsRequest,
     GroupReplyStatsResponse,
+    MinutesRequest,
+    MinutesResponse,
     ModuleStatusRequest,
     ModuleStatusResponse,
     MonthlyTimeoutConversationsRequest,
@@ -179,6 +181,7 @@ async def get_module_status(
             service_quality=_ne(report.service_quality_json),
             product_issues=_ne(report.product_issues_json),
             timeout=has_timeout,
+            minutes=_ne(report.minutes_json),
         )
     )
 
@@ -327,6 +330,19 @@ async def get_product_issues(req: ReportDateRequest, db: AsyncSession = Depends(
         req.time_slot,
     )
     return success(data=report.product_issues_json or {})
+
+
+@router.post("/chat-analysis/minutes")
+async def get_minutes(req: MinutesRequest, db: AsyncSession = Depends(get_db)) -> ApiResponse[MinutesResponse]:
+    """实施/回访纪要（指标卡统计 + 按实施组分块的条目卡片流 + 五段式点评；day 槽承载，月报为整月条目无点评）。"""
+    target = date.fromisoformat(req.report_date)
+    report = _require_succeeded(
+        await ChatAnalysisReportRepository(db).get_by_date_and_slot(target, req.time_slot),
+        target,
+        req.time_slot,
+    )
+    payload = report.minutes_json or {}
+    return success(data=MinutesResponse.model_validate(payload))
 
 
 @router.post("/chat-analysis/group-reply-stats")

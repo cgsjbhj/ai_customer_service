@@ -14,6 +14,7 @@ from app.api.endpoints import (
     chat_analysis_report,
     chat_record,
     departments,
+    implementation_groups,
     knowledge,
     registration_codes,
     reply_timeout_events,
@@ -34,6 +35,7 @@ router.include_router(binding_sync.router)
 router.include_router(chat_analysis_report.router)
 router.include_router(chat_record.router)
 router.include_router(departments.router)
+router.include_router(implementation_groups.router)
 router.include_router(knowledge.router)
 router.include_router(registration_codes.router)
 router.include_router(reply_timeout_events.router)

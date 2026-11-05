@@ -139,7 +139,25 @@ class ProductIssuesResult(CSTBaseModel):
     items: List[ProductIssue] = Field(default_factory=list)
 
 
-# ── 5. 合并批输出（两批，共用同一份 transcript 切块）─────────
+# ── 5. 实施纪要五段式点评（spec: report-minutes；date 级批量，失败降级）─────────
+class MinutesCommentItem(CSTBaseModel):
+    """单条纪要的五段式点评。"""
+
+    msgid: str = Field(..., description="来源消息 ID，原样返回输入编号")
+    problem_solution: str = Field(default="", description="问题/方案：本条纪要反映的问题与给出的方案要点")
+    today_work: str = Field(default="", description="当日工作：当日实际完成事项的概括")
+    boss_view: str = Field(default="", description="老板视角：客户老板/决策者关心什么、态度如何")
+    anomaly: str = Field(default="", description="异常：风险点、异常信号或需上级关注的事项")
+    tip: str = Field(default="", description="提示：给实施/CSM 的下一步行动建议")
+
+
+class MinutesCommentResult(CSTBaseModel):
+    """纪要点评批量输出（单 chunk 一份，跨 chunk 合并）。"""
+
+    items: List[MinutesCommentItem] = Field(default_factory=list)
+
+
+# ── 合并批输出（两批，共用同一份 transcript 切块）─────────
 class CustomerViewBatchResult(CSTBaseModel):
     """客户视角批：需求分析清单 + 诉求内容分析，单次调用合并输出。"""
 

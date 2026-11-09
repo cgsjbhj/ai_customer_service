@@ -71,6 +71,36 @@ class TestDetectMinutes:
         result = detect_minutes("【#回访纪要#】" + _VISIT_SAMPLE)
         assert result is not None and result[0] == MINUTES_TYPE_VISIT
 
+    def test_canonical_without_brackets(self) -> None:
+        """标准口径 #实施纪要# / #回访纪要#（无【】括号）识别。"""
+        result = detect_minutes("#实施纪要#" + _IMPL_SAMPLE)
+        assert result is not None
+        assert result[0] == MINUTES_TYPE_IMPLEMENTATION
+        assert result[1].startswith("一、基本信息")
+
+    def test_double_hash_without_brackets(self) -> None:
+        """无括号 ## 变体（生产实证：汪洋 ##回访纪要##）识别。"""
+        result = detect_minutes("##回访纪要##\n一、基本信息\n1、客户名：成都吉蓉老兵餐饮")
+        assert result is not None and result[0] == MINUTES_TYPE_VISIT
+        assert result[1].startswith("一、基本信息")
+
+    def test_space_between_hashes_variant(self) -> None:
+        """## 误敲为 # #（生产实证：张嘟 【##实施纪要# #】）识别。"""
+        result = detect_minutes("【##实施纪要# #】\n基本信息\n客户名：高新区富德食品")
+        assert result is not None and result[0] == MINUTES_TYPE_IMPLEMENTATION
+        assert result[1].startswith("基本信息")
+
+    def test_mixed_hash_counts(self) -> None:
+        """两侧各自 #/## 可混用。"""
+        result = detect_minutes("##实施纪要#" + _IMPL_SAMPLE)
+        assert result is not None and result[0] == MINUTES_TYPE_IMPLEMENTATION
+        result2 = detect_minutes("#回访纪要##" + _VISIT_SAMPLE)
+        assert result2 is not None and result2[0] == MINUTES_TYPE_VISIT
+
+    def test_space_between_hash_and_word_not_matched(self) -> None:
+        """# 与词之间的空白不在宽容范围，不识别。"""
+        assert detect_minutes("# 实施纪要 #\n一、基本信息") is None
+
     def test_marker_must_be_at_line_start(self) -> None:
         """标记不在行首（如引用他人纪要）不识别。"""
         assert detect_minutes("收到，补充：【##实施纪要##】" + _IMPL_SAMPLE) is None

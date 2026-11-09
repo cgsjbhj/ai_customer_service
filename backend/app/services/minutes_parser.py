@@ -5,7 +5,7 @@
 # @Author: AI
 # @Date: 2026/11/4
 # @Desc: 纪要标记识别与分节解析（纯函数，无 DB）— spec: report-minutes
-#        标记：【##实施纪要##】/【##回访纪要##】开头（宽容兼容【#xx纪要#】等 #/## 变体，须在行首）；
+#        标记：#实施纪要#/#回访纪要#（行首；#与##两侧各自合法可混用、【】括号可省略、容忍##误敲为# #）；
 #        分节：一、基本信息 / 二、今日(重点)工作(内容) / 三、客户问题及方案 / 四、明日计划(变体)；
 #        解析失败整段原文兜底入"今日工作"，逐字摘录不改写。
 
@@ -16,8 +16,8 @@ from typing import Dict, Optional, Tuple
 MINUTES_TYPE_IMPLEMENTATION = "implementation"
 MINUTES_TYPE_VISIT = "visit"
 
-# 标记（行首，宽容 #/## 变体；NFKC 归一后匹配）
-_MARKER_RE = re.compile(r"^【#{1,2}(实施纪要|回访纪要)#{1,2}】")
+# 标记（行首；两侧各自 #/##/# #（# 间空白）变体、【】括号可省略；NFKC 归一后匹配）
+_MARKER_RE = re.compile(r"^【?(?:#[ \t]*#?)(实施纪要|回访纪要)(?:#[ \t]*#?)】?")
 
 # 分节标题（行首；宽容"今日工作/今日重点工作内容"、"明日计划/需要提前安排事项"等变体）
 _SECTION_BASE_INFO = re.compile(r"^一[、.．]\s*基本信息")
@@ -30,7 +30,8 @@ SECTION_KEYS = ("base_info", "today_work", "issues", "tomorrow_plan")
 
 def detect_minutes(content: str) -> Optional[Tuple[str, str]]:
     """
-    识别纪要标记：正文 NFKC 归一、去首尾空白后以【#/##实施纪要#/##】或【#/##回访纪要#/##】开头才算纪要。
+    识别纪要标记：正文 NFKC 归一、去首尾空白后行首即标记才算纪要。
+    标准形态 #实施纪要#/#回访纪要#，#与##两侧各自合法（可混用）、外层【】括号可省略、容忍##误敲为# #。
 
     :param content: 消息正文原文
     :type content: str

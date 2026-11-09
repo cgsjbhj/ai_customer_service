@@ -105,6 +105,38 @@ def test_empty_member_set_returns_empty() -> None:
     assert collect_wecom_group_minutes(_GROUPS, set()) == []
 
 
+def test_marker_without_brackets_full_chain() -> None:
+    """无括号/空格变体标记经来源适配器全链路命中（spec: #/## 各侧自选、【】可省略）。"""
+    groups: List[Tuple[str, str, List[Dict[str, Any]]]] = [
+        (
+            "wr_3",
+            "观麦实施服务群3",
+            [
+                {
+                    "msgid": "nb1",
+                    "sender_type": 2,
+                    "from_user": "wx_member",
+                    "from_user_name": "汪洋",
+                    "msgtime": 700,
+                    "content": "##回访纪要##\n一、基本信息\n1、客户名：成都吉蓉老兵餐饮",
+                },
+                {
+                    "msgid": "nb2",
+                    "sender_type": 2,
+                    "from_user": "wx_member",
+                    "from_user_name": "张嘟",
+                    "msgtime": 800,
+                    "content": "【##实施纪要# #】\n基本信息\n客户名：高新区富德食品",
+                },
+            ],
+        )
+    ]
+    entries = collect_wecom_group_minutes(groups, {"wx_member"})
+    assert [(e.msgid, e.minutes_type) for e in entries] == [("nb1", "visit"), ("nb2", "implementation")]
+    assert entries[0].body.startswith("一、基本信息")
+    assert entries[1].body.startswith("基本信息")
+
+
 def test_same_content_different_days_kept_both() -> None:
     """跨日窗口（月报）：同人同正文但不同日不合并，各计 1 条。"""
     day_ms = 1_781_184_000_000  # 2026-06-12 00:00 CST（任一整点基准）

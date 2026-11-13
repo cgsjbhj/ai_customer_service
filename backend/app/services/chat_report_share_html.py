@@ -223,6 +223,17 @@ body { margin: 0; background: #f5f7f9; color: #1f2937;
   border-radius: 4px; font-size: 13px; color: #1a4b8c; line-height: 1.9; }
 .minutes-summary .ms-title { font-weight: 600; }
 .minutes-summary .ms-zero { color: #d03050; }
+/* 纪要按组折叠块：组头（组名+组内统计）+ 组内卡片网格；默认仅首组展开 */
+.min-group { margin-top: 10px; border: 1px solid #ececf0; border-radius: 6px; background: #fff; }
+.min-group > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 9px 12px; cursor: pointer; list-style: none; user-select: none; }
+.min-group > summary::-webkit-details-marker { display: none; }
+.min-group > summary::before { content: "▸"; color: #9ca3af; transition: transform .2s; }
+.min-group[open] > summary::before { transform: rotate(90deg); }
+.mg-name { font-size: 13.5px; font-weight: 600; color: #374151; }
+.mg-meta { font-size: 12px; color: #6b7280; }
+.mg-zero { color: #d03050; }
+.min-group .minutes-cards { margin: 0; padding: 0 12px 12px; }
 .minutes-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 10px; }
 .min-card { border: 1px solid #ececf0; border-radius: 6px; padding: 10px 12px; background: #fafbfc; }
 .min-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -312,7 +323,7 @@ function toast(msg) {
 
 /* ---------- 通用筛选控制器：chips/下拉（data-dim）+ 搜索 + 计数 + 客户端分页 ---------- */
 function makeCtrl(section) {
-  var rows = Array.prototype.slice.call(section.querySelectorAll('table.tbl tbody tr'));
+  var rows = Array.prototype.slice.call(section.querySelectorAll('table.tbl tbody tr, .min-card'));
   var st = { q: '', vals: {}, page: 1, size: parseInt(section.getAttribute('data-page-size'), 10) || 0 };
   section.querySelectorAll('[data-dim]').forEach(function (ctrl) {
     var dim = ctrl.getAttribute('data-dim');
@@ -393,6 +404,17 @@ function makeCtrl(section) {
       if (prev && (prev.classList.contains('dept-title') || prev.classList.contains('track-title')
         || prev.classList.contains('sub-title'))) prev.classList.toggle('hidden', !any);
     });
+    /* 纪要组块（details.min-group）：无命中卡片整块隐藏；筛选生效自动展开命中组，
+       清空筛选恢复默认折叠态（仅首组展开，与服务端初始标记一致） */
+    var minGroups = Array.prototype.slice.call(section.querySelectorAll('details.min-group'));
+    if (minGroups.length) {
+      var filterActive = !!st.q || Object.keys(st.vals).some(function (k) { return st.vals[k] !== '__ALL__'; });
+      minGroups.forEach(function (g, gi) {
+        var any = g.querySelectorAll('.min-card:not(.hidden)').length > 0;
+        g.classList.toggle('hidden', !any);
+        if (any) g.open = filterActive || gi === 0;
+      });
+    }
     if (countEl) countEl.textContent = '筛选结果 ' + shown.length + ' 条';
   }
 
@@ -1643,12 +1665,12 @@ def _minutes_card(group: Dict[str, Any], member: Dict[str, Any], item: Dict[str,
     :rtype: str
     """
     type_label = item.get("type_label") or item.get("type") or "-"
-    type_kind = "tag-success" if item.get("type") == "visit" else "tag-info"
+    type_kind = "success" if item.get("type") == "visit" else "info"
     staff_name = member.get("staff_name") or item.get("staff_name") or "-"
     group_name = group.get("group_name") or "-"
     dedup_tag = '<span class="min-dedup">当日重复，已合并</span>' if item.get("dedup") else ""
     parts = [
-        '<div class="min-card">',
+        f'<div class="min-card" data-type="{_esc_attr(item.get("type") or "")}">',
         '<div class="min-head">',
         _tag(type_label, type_kind),
         f'<span class="min-name">{_esc(staff_name)}（{_esc(group_name)}）</span>',
@@ -1679,9 +1701,46 @@ def _minutes_card(group: Dict[str, Any], member: Dict[str, Any], item: Dict[str,
     return "".join(parts)
 
 
+def _minutes_group_block(group: Dict[str, Any], zero_members: List[Dict[str, Any]], first: bool) -> str:
+    """
+    渲染单个实施组折叠块：组头（组名 + 组内提交/条数/未提交统计）+ 组内纪要卡片网格。
+
+    仅首组默认展开（open），其余折叠，点击组头切换（详见页面 JS 筛选联动）。
+
+    :param group: 实施组分块（group_id/group_name/members）
+    :type group: Dict[str, Any]
+    :param zero_members: 全栏目零纪要成员清单（按组归属过滤）
+    :type zero_members: List[Dict[str, Any]]
+    :param first: 是否第一个组块（默认展开）
+    :type first: bool
+    :return: 组块 HTML
+    :rtype: str
+    """
+    members = group.get("members") or []
+    items = [item for member in members for item in (member.get("items") or [])]
+    impl_count = sum(1 for item in items if item.get("type") != "visit")
+    visit_count = sum(1 for item in items if item.get("type") == "visit")
+    group_id = group.get("group_id")
+    if group_id is not None:
+        group_zeros = [z for z in zero_members if z.get("group_id") == group_id]
+    else:
+        group_zeros = [z for z in zero_members if z.get("group_name") == group.get("group_name")]
+    zero_part = f' · <span class="mg-zero">未提交 {len(group_zeros)} 人</span>' if group_zeros else ""
+    cards = [_minutes_card(group, member, item) for member in members for item in (member.get("items") or [])]
+    open_attr = " open" if first else ""
+    return (
+        f'<details class="min-group"{open_attr}><summary>'
+        f'<span class="mg-name">{_esc(group.get("group_name") or "-")}</span>'
+        f'<span class="mg-meta">提交 {len(members)} 人 · 实施 {impl_count} 条 · 回访 {visit_count} 条{zero_part}</span>'
+        "</summary>"
+        '<div class="minutes-cards">' + "".join(cards) + "</div></details>"
+    )
+
+
 def _section_minutes(data: Dict[str, Any], monthly: bool = False) -> str:
     """
-    实施/回访纪要：指标卡（实施数/回访数/参与人数/零纪要人数）+ 蓝底提交情况汇总条 + 纪要卡片流。
+    实施/回访纪要：指标卡（实施数/回访数/参与人数/零纪要人数）+ 蓝底提交情况汇总条
+    + 类型/关键字筛选工具条 + 按实施组折叠的纪要卡片流（默认仅首组展开）。
 
     月报条目无点评（数据侧 comment=None，渲染自动省略点评块）。
 
@@ -1718,14 +1777,27 @@ def _section_minutes(data: Dict[str, Any], monthly: bool = False) -> str:
             f'<span class="ms-zero">未提交 {len(zero_members)} 人：{names}</span>'
             "</div>"
         )
-    cards = [
-        _minutes_card(group, member, item)
-        for group in data.get("groups") or []
-        for member in group.get("members") or []
-        for item in member.get("items") or []
-    ]
-    if cards:
-        parts.append('<div class="minutes-cards">' + "".join(cards) + "</div>")
+    parts.append(
+        _toolbar_html(
+            "minutes",
+            [
+                {
+                    "label": "类型",
+                    "dim": "type",
+                    "style": "chips",
+                    "options": [("实施纪要", "implementation"), ("回访纪要", "visit")],
+                }
+            ],
+            "搜索姓名 / 客户 / 正文…",
+        )
+    )
+    groups_with_cards = [g for g in (data.get("groups") or []) if g.get("members")]
+    if groups_with_cards:
+        parts.append(
+            "".join(
+                _minutes_group_block(group, zero_members, first=(i == 0)) for i, group in enumerate(groups_with_cards)
+            )
+        )
     return "".join(parts)
 
 

@@ -6,6 +6,7 @@
 # @Date: 2026/8/26
 # @Desc: 分享页 HTML 渲染单测 — 九模块渲染、空模块省略、头部对齐页面、XSS 转义、自包含单文件
 
+import copy
 from typing import Any, Dict, List
 
 from app.services.chat_report_share_html import render_share_html
@@ -537,7 +538,7 @@ class TestRenderShareHtml:
 
 
 class TestMinutesSection:
-    """实施/回访纪要栏目：指标卡 / 蓝底汇总条 / 卡片流 / 折叠原文 / 月报无点评 / 转义。"""
+    """实施/回访纪要栏目：指标卡 / 蓝底汇总条 / 类型筛选 / 组块折叠卡片流 / 折叠原文 / 月报无点评 / 转义。"""
 
     def test_section_rendered_with_stats_summary_and_cards(self):
         doc = render_share_html(_full_context())
@@ -546,14 +547,50 @@ class TestMinutesSection:
         assert "当日零纪要人数" in doc
         assert 'class="minutes-summary"' in doc
         assert "李四（实施一组）" in doc
-        # 卡片流：类型标签 + 姓名（组）+ 基本信息要点 + 折叠原文
-        assert 'class="min-card"' in doc
+        # 组块：组头（组名 + 组内统计）+ 首组默认展开 + 卡片带类型筛选维度
+        assert '<details class="min-group" open>' in doc
+        assert "提交 1 人 · 实施 1 条 · 回访 1 条" in doc
+        assert '<span class="mg-zero">未提交 1 人</span>' in doc
+        assert 'class="min-card" data-type="implementation"' in doc
+        assert 'class="min-card" data-type="visit"' in doc
+        # 类型标签配色（_tag 前缀拼接：info=实施 / success=回访）
+        assert '<span class="tag tag-info">实施纪要</span>' in doc
+        assert '<span class="tag tag-success">回访纪要</span>' in doc
+        # 卡片：类型标签 + 姓名（组）+ 基本信息要点 + 折叠原文
         assert "孟然（实施一组）" in doc
         assert "客户名：太原嘉多悦" in doc
         assert 'data-target="minutes"' in doc
         sec = doc[doc.index('id="sec-minutes"') :]
         assert '<details class="min-original">' in sec
         assert "一、基本信息" in sec and "三、客户问题及方案" in sec  # 原文重组含节标题
+
+    def test_multi_group_first_open_second_collapsed(self):
+        context = _full_context()
+        payload = context["modules"]["minutes"]
+        second = copy.deepcopy(payload["groups"][0])
+        second["group_id"] = 2
+        second["group_name"] = "实施二组"
+        second["members"][0]["staff_name"] = "王五"
+        second["members"][0]["items"] = [second["members"][0]["items"][1]]  # 仅回访条目
+        payload["groups"].append(second)
+        doc = render_share_html(context)
+        # 首组展开、第二组折叠（无 open 标记）
+        assert doc.index('<details class="min-group" open>') < doc.index("实施二组")
+        assert '<details class="min-group"><summary>' in doc
+        # 第二组组头统计按组内数据计算（1 人 1 回访，零纪要李四属一组不计入）
+        sec = doc[doc.index("实施二组") :]
+        assert "提交 1 人 · 实施 0 条 · 回访 1 条" in sec
+        # 类型筛选 chips（全部/实施/回访）+ 搜索框 + 计数
+        assert 'data-dim="type"' in doc
+        assert 'data-val="implementation"' in doc and 'data-val="visit"' in doc
+        assert 'data-count="minutes"' in doc
+
+    def test_filter_controller_extended_for_cards(self):
+        doc = render_share_html(_full_context())
+        # 通用筛选控制器行选择器覆盖纪要卡片 + 组块联动隐藏/展开恢复逻辑
+        assert "table.tbl tbody tr, .min-card" in doc
+        assert "details.min-group" in doc
+        assert "filterActive" in doc
 
     def test_comment_blocks_and_dedup_tag(self):
         doc = render_share_html(_full_context())

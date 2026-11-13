@@ -306,8 +306,9 @@ class TestBuildMonthContext:
 
 def test_render_version_bumped_for_leftnav_redesign():
     """渲染版本随分享页重设计升版（旧分享链接自动失效重渲染）：
-    v9=新增「实施/回访纪要」栏目（指标卡+提交情况汇总条+卡片流）。"""
-    assert _RENDER_VERSION == 9
+    v9=新增「实施/回访纪要」栏目（指标卡+提交情况汇总条+卡片流）；
+    v10=纪要栏目按实施组分块折叠（默认首组展开）+ 类型/关键字筛选。"""
+    assert _RENDER_VERSION == 10
 
 
 class TestCreateOrReuse:

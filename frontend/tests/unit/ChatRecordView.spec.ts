@@ -32,8 +32,10 @@ vi.mock('@/api/modules/chat-record', () => ({
 }))
 
 // 组件依赖 useRoute（applySummaryDeepLink / watch 读取 route.query），无 router 注入时 setup 抛错
+// query 经可变 holder 注入, 供深链/锚点用例按需设置
+const routeState = vi.hoisted(() => ({ query: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: routeState.query }),
 }))
 
 import ChatRecordView from '@/views/chat-records/ChatRecordView.vue'
@@ -161,6 +163,89 @@ describe('ChatRecordView 图片消息渲染', () => {
     const groupIds = new Set(imgs.map((img) => img.getAttribute('data-group-id')))
     expect(groupIds.size).toBe(1)
     expect(groupIds.has('')).toBe(false)
+
+    wrapper.unmount()
+  })
+})
+
+describe('ChatRecordView 超时事件深链锚点（spec: timeout-message-context）', () => {
+  beforeEach(() => {
+    routeState.query = {}
+    chatRecordApi.mockListAvailableDates.mockResolvedValue([])
+    chatRecordApi.mockListGroups.mockResolvedValue({
+      items: [],
+      page: 1,
+      page_size: 20,
+      total: 0,
+    })
+  })
+  afterEach(() => {
+    document.body.replaceChildren()
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+  })
+
+  const ANCHOR_MS = new Date('2026-08-01T10:30:00+08:00').getTime()
+
+  it('深链带 t 锚点 → 弹窗消息从锚点消息开始（之前的历史消息被切片）', async () => {
+    routeState.query = {
+      collect_date: '2026-08-01',
+      roomid: 'room1',
+      t: String(ANCHOR_MS),
+    }
+    chatRecordApi.mockListMessages.mockResolvedValue({
+      messages: [
+        imageMsg({ msgid: 'before-1', msgtime: '2026-08-01 10:00:00', content: '早前消息' }),
+        imageMsg({ msgid: 'anchor', msgtime: '2026-08-01 10:30:00', content: '锚点消息' }),
+        imageMsg({ msgid: 'after-1', msgtime: '2026-08-01 10:31:00', content: '后续消息' }),
+      ],
+      page: 1,
+      page_size: 50,
+    })
+
+    const { wrapper, setup } = await mountView()
+
+    expect(setup.showModal).toBe(true)
+    const msgids = (setup.modalMessages as ChatMessageItem[]).map((m) => m.msgid)
+    expect(msgids).toEqual(['anchor', 'after-1']) // 锚点之前的历史被切掉
+
+    wrapper.unmount()
+  })
+
+  it('锚点前含解析失败时间的消息：不可定位的消息不阻断切片, 从首个可解析锚点起展示', async () => {
+    const { wrapper, setup } = await mountView()
+    chatRecordApi.mockListMessages.mockResolvedValue({
+      messages: [
+        imageMsg({ msgid: 'bad', msgtime: '无法解析', content: '坏时间' }),
+        imageMsg({ msgid: 'ok', msgtime: '2026-08-01 10:30:00', content: '锚点' }),
+      ],
+      page: 1,
+      page_size: 50,
+    })
+    setup.selectedDate = Date.now()
+    await setup.openMessageModal('room1', '群', ANCHOR_MS)
+    await flushPromises()
+
+    expect((setup.modalMessages as ChatMessageItem[]).map((m) => m.msgid)).toEqual(['ok'])
+
+    wrapper.unmount()
+  })
+
+  it('全部消息时间解析失败：定位降级为不切片（完整展示）', async () => {
+    const { wrapper, setup } = await mountView()
+    chatRecordApi.mockListMessages.mockResolvedValue({
+      messages: [
+        imageMsg({ msgid: 'bad-1', msgtime: '??', content: '坏时间1' }),
+        imageMsg({ msgid: 'bad-2', msgtime: '??', content: '坏时间2' }),
+      ],
+      page: 1,
+      page_size: 50,
+    })
+    setup.selectedDate = Date.now()
+    await setup.openMessageModal('room1', '群', ANCHOR_MS)
+    await flushPromises()
+
+    expect((setup.modalMessages as ChatMessageItem[]).map((m) => m.msgid)).toEqual(['bad-1', 'bad-2'])
 
     wrapper.unmount()
   })

@@ -13,9 +13,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import get_current_user, get_db
 from app.models.reply_timeout_event import ReplyTimeoutEvent
+from app.models.user import User
 from app.schemas.common import ApiResponse, success
+from app.services.system_config_service import SystemConfigService
 
 router = APIRouter(tags=["reply-timeout"])
 
@@ -98,3 +100,38 @@ async def list_events(
             ).model_dump()
         )
     return success(TimeoutEventListResponse(items=items, page=req.page, page_size=req.page_size, total=int(total)))
+
+
+class FilterWordRequest(BaseModel):
+    """过滤词条请求。"""
+
+    word: str = Field(default="", description="词条（超时事件首条客户消息内容）")
+
+
+@router.post("/reply-timeout/filter-word/list")
+async def list_filter_words(db: AsyncSession = Depends(get_db)) -> ApiResponse[dict]:
+    """过滤词库全量查询（预置词库 + 自定义词条, spec: timeout-filter-pool）。"""
+    data = await SystemConfigService(db).list_filter_words()
+    return success(data)
+
+
+@router.post("/reply-timeout/filter-word/add")
+async def add_filter_word(
+    req: FilterWordRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """勾选入池：词条以完全匹配模式进入过滤词库（幂等, 非文本占位拒绝）。"""
+    data = await SystemConfigService(db).append_filter_word(req.word, updated_by=user.username)
+    return success(data)
+
+
+@router.post("/reply-timeout/filter-word/remove")
+async def remove_filter_word(
+    req: FilterWordRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """删除自定义过滤词条（预置词库只读）。"""
+    data = await SystemConfigService(db).remove_filter_word(req.word, updated_by=user.username)
+    return success(data)

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.room_binding import RoomBindingRepository
 from app.services.reply_timeout_rules import is_whitelisted
-from app.services.reply_timeout_state import ReplyTimeoutState
+from app.services.reply_timeout_state import ReplyTimeoutState, is_placeholder_excerpt
 
 # sender_type 语义（fetcher 侧已标注）：1=机器人 2=员工 3=客户 4=未知（视同客户侧）
 SENDER_ROBOT = 1
@@ -77,13 +77,15 @@ class ReplyTimeoutProcessor:
                 if is_whitelisted(content, self.custom_whitelist):
                     summary["skipped"] += 1
                     continue  # 结束语白名单: 不开回合（spec: reply-timeout-rules）
-                excerpt = content or f"[{msg.get('msgtype', 'msg')}]"
+                msgtype = str(msg.get("msgtype") or "")
+                excerpt = content or f"[{msgtype or 'msg'}]"
                 await self.state.on_customer_message(
                     roomid=roomid,
                     turn_id=str(msg["msgid"]),
                     first_at=int(msg["msgtime"]),
                     excerpt=excerpt,
                     room_name=room_name,
+                    is_placeholder=is_placeholder_excerpt(content, msgtype),
                 )
                 summary["customer"] += 1
             elif sender_type in (SENDER_ROBOT, SENDER_STAFF):

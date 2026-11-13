@@ -16,6 +16,8 @@ from app.core.config import settings
 from app.core.exceptions import AppException
 from app.repositories.staff import StaffRepository
 from app.repositories.system_config import SystemConfigRepository
+from app.services.reply_timeout_rules import PRESET_WHITELIST_WORDS
+from app.services.reply_timeout_state import is_placeholder_excerpt
 
 # ── 超时提醒配置键（spec: system-config「超时配置项」） ──
 KEY_ENABLED = "reply_timeout.enabled"
@@ -182,6 +184,9 @@ class SystemConfigService:
         """
         all_wx: List[str] = []
         for rule in rules:
+            rtype = rule.get("type") or "normal"
+            if rtype not in ("normal", "duty"):
+                raise AppException(code=400, message=f"非法规则类型: {rule.get('name')}", status_code=400)
             threshold = rule.get("threshold_seconds")
             if (
                 not isinstance(rule.get("name"), str)
@@ -195,6 +200,40 @@ class SystemConfigService:
                     message=f"非法规则（名称必填/阈值 60-3600 秒即 1-60 分钟）: {rule.get('name')}",
                     status_code=400,
                 )
+            schedule = rule.get("schedule")
+            if schedule is not None:
+                weekdays = schedule.get("weekdays")
+                if (
+                    not isinstance(weekdays, list)
+                    or not weekdays
+                    or not all(isinstance(w, int) and not isinstance(w, bool) and 1 <= w <= 7 for w in weekdays)
+                ):
+                    raise AppException(
+                        code=400, message=f"规则 {rule['name']} 生效时段星期非法（1-7 多选）", status_code=400
+                    )
+                start = str(schedule.get("start", "") or "")
+                end = str(schedule.get("end", "") or "")
+                if bool(start) != bool(end):
+                    raise AppException(code=400, message=f"规则 {rule['name']} 起止时间需成对配置", status_code=400)
+                for text in (start, end):
+                    parts = text.split(":")
+                    ok = len(parts) == 2 and all(p.isdigit() for p in parts)
+                    if ok:
+                        ok = int(parts[0]) <= 23 and int(parts[1]) <= 59
+                    if text and not ok:
+                        raise AppException(
+                            code=400, message=f"规则 {rule['name']} 起止时间需为合法 HH:MM", status_code=400
+                        )
+            if rtype == "duty":
+                notify = rule.get("notify_wx_ids")
+                if (
+                    not isinstance(notify, list)
+                    or not notify
+                    or not all(isinstance(x, str) and x.strip() for x in notify)
+                ):
+                    raise AppException(code=400, message=f"值班规则 {rule['name']} 值班对象集合必填", status_code=400)
+                all_wx.extend(notify)
+                continue
             staff = rule.get("staff_wx_ids")
             if not isinstance(staff, list) or not staff or not all(isinstance(x, str) and x.strip() for x in staff):
                 raise AppException(code=400, message=f"规则 {rule['name']} 负责人集合非法", status_code=400)
@@ -226,6 +265,68 @@ class SystemConfigService:
         await self.repo.upsert(KEY_TIMEOUT_RULES, rules, updated_by)
         await self.repo.upsert(KEY_TIMEOUT_WHITELIST, whitelist, updated_by)
         return rules, whitelist
+
+    async def append_filter_word(self, word: str, updated_by: Optional[str] = None) -> Dict[str, Any]:
+        """
+        追加过滤词条（spec: timeout-filter-pool「超时记录过滤池」）。
+
+        以完全匹配模式进入自定义白名单（与控制中心同池同生效路径）；
+        幂等：词条已存在（预置或自定义）跳过不重复录入。
+
+        :param word: 词条（通常为超时事件首条客户消息内容）
+        :type word: str
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: {word, added}（added=False 表示词条已存在）
+        :rtype: Dict[str, Any]
+        :raises AppException: 空内容 / 非文本占位（如【图片】/[image]）被拒绝
+        """
+        cleaned = (word or "").strip()
+        is_bracket_placeholder = (cleaned.startswith("【") and cleaned.endswith("】")) or (
+            cleaned.startswith("[") and cleaned.endswith("]")
+        )
+        if not cleaned or is_placeholder_excerpt(cleaned, None) or is_bracket_placeholder:
+            raise AppException(code=400, message="仅支持文本内容入池（空/非文本占位被拒绝）", status_code=400)
+        _, whitelist = await self.get_timeout_rules()
+        if cleaned in PRESET_WHITELIST_WORDS or any(
+            str(e.get("word", "")).strip() == cleaned for e in whitelist if isinstance(e, dict)
+        ):
+            return {"word": cleaned, "added": False}
+        whitelist = list(whitelist) + [{"word": cleaned, "mode": "exact", "source": "timeout_record"}]
+        await self.repo.upsert(KEY_TIMEOUT_WHITELIST, whitelist, updated_by)
+        return {"word": cleaned, "added": True}
+
+    async def list_filter_words(self) -> Dict[str, Any]:
+        """
+        过滤词库全量查询（预置词库 + 自定义词条）。
+
+        :return: {preset: [词], custom: [{word, mode, source?}]}
+        :rtype: Dict[str, Any]
+        """
+        _, whitelist = await self.get_timeout_rules()
+        return {"preset": sorted(PRESET_WHITELIST_WORDS), "custom": whitelist}
+
+    async def remove_filter_word(self, word: str, updated_by: Optional[str] = None) -> Dict[str, Any]:
+        """
+        删除自定义过滤词条（预置词库只读不可删）。
+
+        :param word: 词条
+        :type word: str
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: {word, removed}（removed=False 表示词条不存在）
+        :rtype: Dict[str, Any]
+        :raises AppException: 词条属预置词库时拒绝
+        """
+        cleaned = (word or "").strip()
+        if cleaned in PRESET_WHITELIST_WORDS:
+            raise AppException(code=400, message="预置词库只读，不可删除", status_code=400)
+        _, whitelist = await self.get_timeout_rules()
+        remaining = [e for e in whitelist if not (isinstance(e, dict) and str(e.get("word", "")).strip() == cleaned)]
+        if len(remaining) == len(whitelist):
+            return {"word": cleaned, "removed": False}
+        await self.repo.upsert(KEY_TIMEOUT_WHITELIST, remaining, updated_by)
+        return {"word": cleaned, "removed": True}
 
     async def get_report_push_config(self) -> "ReportPushConfig":
         """

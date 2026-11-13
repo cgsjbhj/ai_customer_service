@@ -8,8 +8,11 @@
 #        规则 = {名称, 负责人集合, 阈值秒, 可选群名关键词, 可选生效时段, 可选通知对象}；
 #        每人取适用规则最小阈值，无命中回落全局默认；含结束语白名单判定（纯函数）。
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+BEIJING_TZ = ZoneInfo("Asia/Shanghai")
 
 # ── 结束语预置词库（与报告收尾话术口径对齐, 控制中心可再补充自定义） ──
 PRESET_WHITELIST_WORDS: Tuple[str, ...] = (
@@ -47,13 +50,52 @@ def parse_weekday(now: datetime) -> int:
     return now.isoweekday()
 
 
+def _beijing(now: datetime) -> datetime:
+    """
+    任意时区时间转北京时间（生效时段判定统一 Asia/Shanghai, 与部署时区无关）。
+
+    :param now: 当前时间（任意时区）
+    :type now: datetime
+    :return: 北京时间
+    :rtype: datetime
+    """
+    if now.tzinfo is None:
+        now = now.astimezone()  # naive 视为本机时区
+    return now.astimezone(BEIJING_TZ)
+
+
+def _hhmm_to_minutes(text: str) -> Optional[int]:
+    """
+    HH:MM 转当日分钟数（非法格式返回 None, 由保存校验层拦截）。
+
+    :param text: HH:MM 字符串
+    :type text: str
+    :return: 分钟数（0-1439）
+    :rtype: Optional[int]
+    """
+    parts = text.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
 def _in_schedule(rule: Dict[str, Any], now: datetime) -> bool:
     """
     判定当前是否在规则生效时段内（无 schedule 视为全天候）。
 
+    时段 = 星期多选 + 起止 HH:MM（闭区间）；跨零点（起>止）时区间视为自起始日跨至次日，
+    星期按窗口**起始日**归属（如 周一~周五 18:30-09:00 的周五窗口覆盖至周六 09:00）。
+    判定一律按北京时间（spec: reply-timeout-duty-rule「生效时段判定」）。
+
     :param rule: 规则字典
     :type rule: Dict[str, Any]
-    :param now: 当前时间
+    :param now: 当前时间（任意时区, 内部转北京）
     :type now: datetime
     :return: 是否生效
     :rtype: bool
@@ -61,16 +103,29 @@ def _in_schedule(rule: Dict[str, Any], now: datetime) -> bool:
     schedule = rule.get("schedule")
     if not schedule:
         return True
+    bj = _beijing(now)
     weekdays = schedule.get("weekdays")
-    if isinstance(weekdays, list) and weekdays and parse_weekday(now) not in weekdays:
-        return False
+    has_weekdays = isinstance(weekdays, list) and bool(weekdays)
     start = str(schedule.get("start", "") or "")
     end = str(schedule.get("end", "") or "")
-    if start and end:
-        hhmm = now.strftime("%H:%M")
-        if not (start <= hhmm <= end):
-            return False
-    return True
+    if not (start and end):
+        return parse_weekday(bj) in weekdays if has_weekdays else True
+    start_m = _hhmm_to_minutes(start)
+    end_m = _hhmm_to_minutes(end)
+    if start_m is None or end_m is None:
+        return True  # 非法格式不在此拦截（保存校验整体拒绝）, 视为无时间区间
+    minute = bj.hour * 60 + bj.minute
+    today = parse_weekday(bj)
+    if start_m <= end_m:
+        in_window = start_m <= minute <= end_m
+        return in_window and (today in weekdays) if has_weekdays else in_window
+    # 跨零点：今日起始段（今日在星期集内且已到 start）或 昨日跨来的尾段（昨日为窗口起始日）
+    if has_weekdays:
+        if today in weekdays and minute >= start_m:
+            return True
+        yesterday = parse_weekday(bj - timedelta(days=1))
+        return yesterday in weekdays and minute <= end_m
+    return minute >= start_m or minute <= end_m
 
 
 def resolve_tiers(
@@ -102,6 +157,8 @@ def resolve_tiers(
         best: Optional[Tuple[int, str, Optional[List[str]]]] = None
         keyword = ""
         for rule in rules:
+            if rule.get("type") == "duty":
+                continue  # 值班规则不参与绑定人档位（spec: reply-timeout-duty-rule）
             staff = rule.get("staff_wx_ids") or []
             if wx not in staff:
                 continue
@@ -124,6 +181,45 @@ def resolve_tiers(
             _ = keyword
             result[wx] = best
     return result
+
+
+def resolve_duty(
+    room_name: str,
+    rules: List[Dict[str, Any]],
+    now: datetime,
+) -> List[Tuple[int, str, List[str]]]:
+    """
+    解析当前生效的值班规则列表（spec: reply-timeout-duty-rule「值班规则判定」）。
+
+    值班规则（type=duty）按群独立于绑定人：群名关键词命中（留空=全部）且生效时段内
+    的规则返回 (阈值秒, 规则名, 值班对象 wx 列表)；提醒对象不受群绑定并集约束。
+
+    :param room_name: 群名（关键词匹配用）
+    :type room_name: str
+    :param rules: 规则集
+    :type rules: List[Dict[str, Any]]
+    :param now: 当前时间（任意时区, 内部转北京）
+    :type now: datetime
+    :return: 生效值班规则 [(threshold_seconds, rule_name, notify_wx_ids), ...]
+    :rtype: List[Tuple[int, str, List[str]]]
+    """
+    duty: List[Tuple[int, str, List[str]]] = []
+    for rule in rules:
+        if rule.get("type") != "duty":
+            continue
+        kw = str(rule.get("room_keyword", "") or "")
+        if kw and kw not in room_name:
+            continue
+        if not _in_schedule(rule, now):
+            continue
+        threshold = rule.get("threshold_seconds")
+        if not isinstance(threshold, int) or isinstance(threshold, bool):
+            continue
+        notify = rule.get("notify_wx_ids")
+        if not (isinstance(notify, list) and notify):
+            continue
+        duty.append((threshold, str(rule.get("name") or "值班规则"), [str(x) for x in notify]))
+    return duty
 
 
 def is_whitelisted(content: str, custom_whitelist: Optional[List[Dict[str, Any]]]) -> bool:

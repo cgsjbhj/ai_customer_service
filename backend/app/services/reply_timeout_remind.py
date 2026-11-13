@@ -193,10 +193,11 @@ async def route_and_push_v2(
     :return: {turns, reminded, events_created, pushed, failed, unbound_rooms}
     :rtype: Dict[str, Any]
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
 
     from app.models.reply_timeout_event import ReplyTimeoutEvent
-    from app.services.reply_timeout_rules import resolve_tiers
+    from app.services.reply_timeout_rules import BEIJING_TZ, resolve_duty, resolve_tiers
 
     if state is None:
         from app.services.reply_timeout_state import ReplyTimeoutStateV2
@@ -221,7 +222,7 @@ async def route_and_push_v2(
     events: List[ReplyTimeoutEvent] = []
     reminded_pairs = 0
     unbound = 0
-    now_dt = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc)
+    now_dt = datetime.fromtimestamp(now_ms / 1000, tz=BEIJING_TZ)
     for turn in turns:
         resolution = resolutions.get(turn.roomid)
         if resolution is None or not resolution.responder_wx_user_ids:
@@ -268,6 +269,43 @@ async def route_and_push_v2(
                 )
             await state.mark_person_reminded(turn.roomid, wx)
             reminded_pairs += 1
+        # ── 值班规则路由（spec: reply-timeout-duty-rule）：提醒对象不受绑定并集约束 ──
+        duty_tiers = resolve_duty(turn.room_name or turn.roomid, rules, now_dt)
+        for threshold_s, rule_name, duty_targets in duty_tiers:
+            for wx in duty_targets:
+                if wx in turn.reminded_wx:
+                    continue  # 该值班对象本回合已提醒
+                waited_s = max(0, (now_ms - turn.first_at) // 1000)
+                if waited_s < threshold_s:
+                    all_done = False  # 值班对象未到点, 回合仍需保留
+                    continue
+                item = {
+                    "roomid": turn.roomid,
+                    "room_name": turn.room_name,
+                    "waited_seconds": waited_s,
+                    "excerpt": turn.excerpt,
+                    "rule_name": rule_name,
+                    "notify_for": [wx],
+                    "push_admin_group": False,
+                }
+                rooms_by_notify.setdefault(wx, []).append(item)
+                events.append(
+                    ReplyTimeoutEvent(
+                        roomid=turn.roomid,
+                        room_name=turn.room_name,
+                        first_msgid=f"{turn.first_at}",
+                        first_at=turn.first_at,
+                        excerpt=turn.excerpt,
+                        staff_wx_id=wx,
+                        staff_name=(staff_name_by_wx or {}).get(wx),
+                        rule_name=rule_name,
+                        threshold_seconds=threshold_s,
+                        reminded_at=now_dt,
+                        status="pending_reply",
+                    )
+                )
+                await state.mark_person_reminded(turn.roomid, wx)
+                reminded_pairs += 1
         if all_done:
             await state.mark_all_reminded(turn.roomid)
 

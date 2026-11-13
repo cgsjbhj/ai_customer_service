@@ -41,6 +41,9 @@ async def binding_sync_check(ctx: TaskContext) -> None:
     :rtype: None
     """
     summary = await BindingSyncService(ctx.db).sync_all()
+    await (
+        ctx.db.commit()
+    )  # runner 的 async with 只 close 不提交, 不 commit 则提案整轮回滚（2026-11-13 生产事故：10-30 后夜间比对零产出）
     loggable = {k: v for k, v in summary.items() if k != "unknown"}
     logger.bind(**loggable).info("绑定全量比对完成")
 

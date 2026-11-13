@@ -96,7 +96,7 @@ async function loadGroups() {
   }
 }
 
-async function openMessageModal(roomid: string, room_name: string | null | undefined) {
+async function openMessageModal(roomid: string, room_name: string | null | undefined, anchorMs?: number) {
   if (!selectedDate.value) return
   const dateStr = getDateString(selectedDate.value)
   modalLoading.value = true
@@ -105,12 +105,28 @@ async function openMessageModal(roomid: string, room_name: string | null | undef
   try {
     const resp = await listMessages(dateStr, roomid, 1, 0)
     modalMessages.value = resp.messages ?? []
+    // 锚点定位（spec: timeout-message-context）：消息从首条超时消息附近开始展示
+    if (anchorMs) modalMessages.value = sliceFromAnchor(modalMessages.value, anchorMs)
   } catch (e: any) {
     message.error('加载消息失败: ' + (e.message ?? e))
     modalMessages.value = []
   } finally {
     modalLoading.value = false
   }
+}
+
+// msgtime 为 "YYYY-MM-DD HH:MM:SS"（北京时间）；解析失败返回 null（定位降级为不切片）
+function parseMsgMs(msgtime: string): number | null {
+  const ts = Date.parse(`${msgtime.replace(' ', 'T')}+08:00`)
+  return Number.isNaN(ts) ? null : ts
+}
+
+function sliceFromAnchor(list: ChatMessageItem[], anchorMs: number): ChatMessageItem[] {
+  const idx = list.findIndex((m) => {
+    const ms = parseMsgMs(m.msgtime)
+    return ms !== null && ms >= anchorMs - 2000
+  })
+  return idx > 0 ? list.slice(idx) : list
 }
 
 function closeModal() {
@@ -283,14 +299,17 @@ async function applySummaryDeepLink(): Promise<boolean> {
   if (!collectDate || !roomid || !/^\d{4}-\d{2}-\d{2}$/.test(collectDate)) return false
   const timestamp = new Date(`${collectDate}T00:00:00`).getTime()
   if (Number.isNaN(timestamp)) return false
+  // 时间锚点（spec: timeout-message-context）：超时事件首条消息毫秒时间戳, 弹窗从该消息附近开始
+  const anchorRaw = typeof route.query.t === 'string' ? Number(route.query.t) : NaN
+  const anchorMs = Number.isFinite(anchorRaw) && anchorRaw > 0 ? anchorRaw : undefined
   selectedDate.value = timestamp
   await loadGroups()
-  await openMessageModal(roomid, groups.value.find((item) => item.roomid === roomid)?.room_name)
+  await openMessageModal(roomid, groups.value.find((item) => item.roomid === roomid)?.room_name, anchorMs)
   return true
 }
 
 watch(
-  () => [route.query.collect_date, route.query.roomid],
+  () => [route.query.collect_date, route.query.roomid, route.query.t],
   () => {
     void applySummaryDeepLink()
   },

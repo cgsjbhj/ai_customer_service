@@ -98,4 +98,19 @@ describe('BindingSyncReviewView', () => {
 
     expect(syncApi.mockDecide).toHaveBeenCalledWith(7, 'reject')
   })
+
+  it('单击「同意」直接调用 decideProposal(approve)，无确认气泡（spec: binding-review-direct-apply）', async () => {
+    syncApi.mockDecide.mockResolvedValueOnce({ ...PROPOSALS.items[0], status: 'approved' })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const approveBtn = wrapper.findAll('button').find((b) => b.text() === '同意')
+    expect(approveBtn).toBeTruthy()
+    await approveBtn!.trigger('click')
+    await flushPromises()
+
+    // 直接调用：不出现 popconfirm 确认文案
+    expect(wrapper.text()).not.toContain('确认？')
+    expect(syncApi.mockDecide).toHaveBeenCalledWith(7, 'approve')
+  })
 })

@@ -160,3 +160,80 @@ describe('ConsoleView', () => {
   })
 })
 
+
+describe('ConsoleView 值班规则编辑器（spec: reply-timeout-duty-rule）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    configApi.mockGet.mockResolvedValue({ enabled: false, threshold_seconds: 900 })
+    configApi.mockGetPush.mockResolvedValue({ enabled: false, receivers: [] })
+    staffApi.mockList.mockResolvedValue({ items: [], page: 1, page_size: 1000, total: 0 })
+    syncApi.mockStatus.mockResolvedValue({ mode: 'review', pending_count: 0, is_default_rules: true })
+    trApi.mockGet.mockResolvedValue({ rules: [], whitelist: [] })
+    agApi.mockGet.mockResolvedValue({ enabled: false, webhook_url: '' })
+  })
+
+  async function setup() {
+    const wrapper = mountView()
+    await flushPromises()
+    const view = wrapper.findComponent(ConsoleView)
+    return { wrapper, s: view.vm.$.setupState as SetupState }
+  }
+
+  it('类型切换值班：负责人清空、值班对象初始化；切回普通：值班对象清空', async () => {
+    const { wrapper, s } = await setup()
+    const rule = { name: '值班规则', type: 'normal' as const, staff_wx_ids: ['a', 'b'], threshold_seconds: 1200 }
+
+    s.onRuleTypeChange(rule, 'duty')
+    expect(rule.type).toBe('duty')
+    expect(rule.staff_wx_ids).toEqual([])
+    expect(rule.notify_wx_ids).toEqual([])
+
+    s.onRuleTypeChange(rule, 'normal')
+    expect(rule.notify_wx_ids).toBeUndefined()
+
+    wrapper.unmount()
+  })
+
+  it('限时开关默认工作日 18:30-09:00（跨零点标识）；快捷键周末/每天生效', async () => {
+    const { wrapper, s } = await setup()
+    const rule: Record<string, unknown> = { name: 'R', type: 'normal', staff_wx_ids: [], threshold_seconds: 300 }
+
+    s.toggleSchedule(rule as never)
+    expect(rule.schedule).toEqual({ weekdays: [1, 2, 3, 4, 5], start: '18:30', end: '09:00' })
+    expect(s.isCrossMidnight(rule as never)).toBe(true)
+
+    s.applyWeekdayPreset(rule as never, 'weekend')
+    expect((rule.schedule as { weekdays: number[] }).weekdays).toEqual([6, 7])
+    s.applyWeekdayPreset(rule as never, 'all')
+    expect((rule.schedule as { weekdays: number[] }).weekdays).toEqual([1, 2, 3, 4, 5, 6, 7])
+
+    s.toggleSchedule(rule as never)
+    expect(rule.schedule).toBeUndefined()
+
+    wrapper.unmount()
+  })
+
+  it('值班对象未填保存被拦截（不发请求）；填齐后正常提交', async () => {
+    const { wrapper, s } = await setup()
+    trApi.mockSave.mockResolvedValue({ rules: [], whitelist: [] })
+    s.trRules = [
+      { name: '夜间值班', type: 'duty', staff_wx_ids: [], threshold_seconds: 1200, notify_wx_ids: [] },
+      { name: '普通', staff_wx_ids: ['a'], threshold_seconds: 300 },
+    ]
+    s.trWhitelist = []
+
+    await s.onSaveTr()
+    await flushPromises()
+    expect(trApi.mockSave).not.toHaveBeenCalled()
+
+    s.trRules[0].notify_wx_ids = ['GuanMaiKeFu3']
+    await s.onSaveTr()
+    await flushPromises()
+    expect(trApi.mockSave).toHaveBeenCalledTimes(1)
+    const payload = trApi.mockSave.mock.calls[0][0]
+    expect(payload.rules[0].type).toBe('duty')
+    expect(payload.rules[0].notify_wx_ids).toEqual(['GuanMaiKeFu3'])
+
+    wrapper.unmount()
+  })
+})

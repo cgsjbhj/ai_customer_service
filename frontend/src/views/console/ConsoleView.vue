@@ -6,6 +6,7 @@ import {
   NButton,
   NCard,
   NCheckbox,
+  NCheckboxGroup,
   NDrawer,
   NDrawerContent,
   NDynamicInput,
@@ -18,7 +19,6 @@ import {
   NSwitch,
   NTag,
   NText,
-  NTimePicker,
 } from 'naive-ui'
 import type { SelectOption } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
@@ -177,6 +177,19 @@ const weekdayOptions = [1, 2, 3, 4, 5, 6, 7].map((d) => ({
   label: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'][d - 1],
   value: d,
 }))
+
+// 起止时间候选（HH:mm, 5 分钟步进, 可输入过滤）：下拉直选替代时间面板, 移动/批量配置更快
+const timeOptions = (() => {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const list: { label: string; value: string }[] = []
+  for (let h = 0; h < 24; h++) {
+    for (let m = 0; m < 60; m += 5) {
+      const text = `${pad(h)}:${pad(m)}`
+      list.push({ label: text, value: text })
+    }
+  }
+  return list
+})()
 
 function onRuleTypeChange(rule: TimeoutRule, value: string): void {
   rule.type = value as TimeoutRule['type']
@@ -515,87 +528,91 @@ onMounted(() => {
             白名单 = 客户消息命中后不开回合（预置"好的/OK/收到"等, 此处补充自定义）。
           </n-text>
           <n-text strong>分档规则</n-text>
-          <div v-for="(rule, i) in trRules" :key="i" class="tr-rule-row">
-            <n-input v-model:value="rule.name" size="small" placeholder="规则名（如 陆羽-5分钟）" style="width: 130px" />
-            <n-select
-              :value="rule.type ?? 'normal'"
-              size="small"
-              :options="trRuleTypeOptions"
-              style="width: 84px"
-              @update:value="(v: string) => onRuleTypeChange(rule, v)"
-            />
-            <!-- 类型条件渲染：普通=负责人多选；值班=值班对象多选（不受群绑定约束） -->
-            <n-select
-              v-if="(rule.type ?? 'normal') === 'normal'"
-              v-model:value="rule.staff_wx_ids"
-              multiple
-              filterable
-              size="small"
-              placeholder="负责人（多选）"
-              :options="staffOptions"
-            />
-            <n-select
-              v-else
-              v-model:value="rule.notify_wx_ids"
-              multiple
-              filterable
-              size="small"
-              placeholder="值班对象（多选, 必填）"
-              :options="staffOptions"
-            />
-            <!-- 规则阈值分钟录入：对象契约仍存 threshold_seconds，输入层 ×60 换算 -->
-            <n-input-number
-              :value="rule.threshold_seconds ? Math.round(rule.threshold_seconds / 60) : 5"
-              size="small"
-              :min="1"
-              :max="60"
-              :step="1"
-              :precision="0"
-              style="width: 96px"
-              @update:value="(v: number | null) => (rule.threshold_seconds = (v ?? 5) * 60)"
-            />
-            <n-auto-complete
-              :value="rule.room_keyword || ''"
-              size="small"
-              placeholder="群名关键词(可选, 如 央厨)"
-              style="width: 150px"
-              :options="roomNameSuggest(rule.room_keyword || '')"
-              @update:value="(v: string) => (rule.room_keyword = v)"
-            />
-            <n-checkbox size="small" :checked="!!rule.schedule" @update:checked="() => toggleSchedule(rule)">限时</n-checkbox>
-            <n-button size="small" quaternary type="error" @click="trRules.splice(i, 1)">删</n-button>
-            <!-- 生效时段编辑（spec: reply-timeout-duty-rule）：星期多选 + 起止时间（支持跨零点） -->
-            <template v-if="rule.schedule">
+          <!-- 卡片式规则编辑：一行一职责（类型/名称 → 人员/阈值/关键词 → 时段）, 选择器随抽屉宽度自适应拉伸 -->
+          <div v-for="(rule, i) in trRules" :key="i" class="tr-rule-card">
+            <div class="tr-rule-line">
               <n-select
-                v-model:value="rule.schedule.weekdays"
-                multiple
+                :value="rule.type ?? 'normal'"
                 size="small"
-                placeholder="星期（多选）"
-                :options="weekdayOptions"
-                style="width: 220px"
+                :options="trRuleTypeOptions"
+                style="width: 86px"
+                @update:value="(v: string) => onRuleTypeChange(rule, v)"
               />
+              <n-input v-model:value="rule.name" class="grow" size="small" placeholder="规则名（如 陆羽-5分钟 / 夜间值班）" />
+              <n-checkbox size="small" :checked="!!rule.schedule" @update:checked="() => toggleSchedule(rule)">限时生效</n-checkbox>
+              <n-button size="small" quaternary type="error" @click="trRules.splice(i, 1)">删</n-button>
+            </div>
+            <div class="tr-rule-line">
+              <!-- 类型条件渲染：普通=负责人多选；值班=值班对象多选（不受群绑定约束） -->
+              <n-select
+                v-if="(rule.type ?? 'normal') === 'normal'"
+                v-model:value="rule.staff_wx_ids"
+                class="grow"
+                multiple
+                filterable
+                size="small"
+                placeholder="负责人（多选）"
+                :options="staffOptions"
+              />
+              <n-select
+                v-else
+                v-model:value="rule.notify_wx_ids"
+                class="grow"
+                multiple
+                filterable
+                size="small"
+                placeholder="值班对象（多选, 必填）"
+                :options="staffOptions"
+              />
+              <!-- 规则阈值分钟录入：对象契约仍存 threshold_seconds，输入层 ×60 换算 -->
+              <n-input-number
+                :value="rule.threshold_seconds ? Math.round(rule.threshold_seconds / 60) : 5"
+                size="small"
+                :min="1"
+                :max="60"
+                :step="1"
+                :precision="0"
+                style="width: 96px"
+                @update:value="(v: number | null) => (rule.threshold_seconds = (v ?? 5) * 60)"
+              />
+              <n-auto-complete
+                :value="rule.room_keyword || ''"
+                class="grow"
+                size="small"
+                placeholder="群名关键词(可选, 如 央厨)"
+                :options="roomNameSuggest(rule.room_keyword || '')"
+                @update:value="(v: string) => (rule.room_keyword = v)"
+              />
+            </div>
+            <!-- 生效时段（spec: reply-timeout-duty-rule）：星期复选组 + 快捷键 + 起止时间下拉（支持跨零点） -->
+            <div v-if="rule.schedule" class="tr-rule-line">
+              <n-checkbox-group v-model:value="rule.schedule.weekdays">
+                <n-checkbox v-for="d in weekdayOptions" :key="d.value" :value="d.value" size="small">
+                  {{ d.label }}
+                </n-checkbox>
+              </n-checkbox-group>
               <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'workday')">工作日</n-button>
               <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'weekend')">周末</n-button>
               <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'all')">每天</n-button>
-              <n-time-picker
-                :formatted-value="rule.schedule.start ?? null"
-                format="HH:mm"
-                value-format="HH:mm"
+              <n-select
+                v-model:value="rule.schedule.start"
                 size="small"
-                style="width: 100px"
-                @update:formatted-value="(v: string | null) => (rule.schedule!.start = v ?? '00:00')"
+                filterable
+                :options="timeOptions"
+                style="width: 96px"
+                placeholder="开始"
               />
               <n-text depth="3">→</n-text>
-              <n-time-picker
-                :formatted-value="rule.schedule.end ?? null"
-                format="HH:mm"
-                value-format="HH:mm"
+              <n-select
+                v-model:value="rule.schedule.end"
                 size="small"
-                style="width: 100px"
-                @update:formatted-value="(v: string | null) => (rule.schedule!.end = v ?? '00:00')"
+                filterable
+                :options="timeOptions"
+                style="width: 96px"
+                placeholder="结束"
               />
               <n-tag v-if="isCrossMidnight(rule)" size="small" type="warning" :bordered="false">跨至次日</n-tag>
-            </template>
+            </div>
           </div>
           <n-space>
             <n-button size="small" @click="addTrRule">添加规则</n-button>
@@ -637,11 +654,26 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
-.tr-rule-row {
-  display: grid;
-  grid-template-columns: 130px 1fr 100px 150px auto;
-  gap: 6px;
+.tr-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  border-radius: 6px;
+}
+
+.tr-rule-line {
+  display: flex;
+  gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
+}
+
+/* 选择器随抽屉宽度自适应拉伸（有最小宽防挤压, 允许收窄换行） */
+.grow {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .tr-wl-row {

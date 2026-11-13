@@ -18,7 +18,7 @@
 
 ## 4. 集成验证
 
-- [ ] 4.1 后端全量 `cd backend && .venv/bin/python -m pytest`（Windows 用 `.venv/Scripts/python.exe`）全部通过；前端 `cd frontend && npx vitest run` 全部通过
+- [x] 4.1 后端全量 `cd backend && .venv/bin/python -m pytest`（Windows 用 `.venv/Scripts/python.exe`）全部通过；前端 `cd frontend && npx vitest run` 全部通过
 - [ ] 4.2 本地起后端+前端，控制中心配置一条值班规则（工作日 00:00–23:59 当天即时段内、阈值 1 分钟、值班对象=测试号），配合调试手段触发一个超时回合，验证企微推送文案含规则名且事件落库；验证普通规则与全局开关行为不回归
 
 ## Workflow follow-up

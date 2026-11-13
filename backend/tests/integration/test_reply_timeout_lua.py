@@ -76,6 +76,7 @@ class TestTurnStateMachine:
             "excerpt": "何时发货？",
             "room_name": "测试群A",
             "reminded": "0",
+            "exc_ph": "0",
         }
         assert roomid in await get_open_turn_roomids()
         client = await get_redis_client()
@@ -156,6 +157,84 @@ class TestTurnStateMachine:
         assert turn is not None
         assert "\x1f" not in turn["excerpt"] and "\n" not in turn["excerpt"]
         assert "\x1f" not in turn["room_name"]
+
+
+class TestExcerptBackfill:
+    """摘要补位（spec: timeout-message-context）：占位开回合 → 回合内首条文本单向补位。"""
+
+    async def test_placeholder_turn_backfilled_by_text(self, turn_env: Tuple[str, str]) -> None:
+        """图片开回合（占位摘要）→ 后续文本消息归入并补位摘要, first_at/turn_id 不变。"""
+        roomid, msgid = turn_env
+        state = ReplyTimeoutState()
+
+        opened = await state.on_customer_message(
+            roomid, msgid, 1700000000000, "【图片】", "测试群A", is_placeholder=True
+        )
+        joined = await state.on_customer_message(
+            roomid, f"{msgid}-text", 1700000060000, "订单不显示更新变动商品", "测试群A", is_placeholder=False
+        )
+
+        assert opened is True and joined is False
+        turn = await read_turn(roomid)
+        assert turn is not None
+        assert turn["excerpt"] == "订单不显示更新变动商品"
+        assert turn["exc_ph"] == "0"
+        assert turn["first_at"] == "1700000000000"  # 首条时间不刷新
+        assert turn["turn_id"] == msgid
+
+    async def test_text_turn_not_overwritten(self, turn_env: Tuple[str, str]) -> None:
+        """文本开回合：后续消息（含占位）均不覆盖摘要。"""
+        roomid, msgid = turn_env
+        state = ReplyTimeoutState()
+        await state.on_customer_message(roomid, msgid, 1700000000000, "何时发货？", "测试群A", is_placeholder=False)
+
+        await state.on_customer_message(
+            roomid, f"{msgid}-img", 1700000060000, "【图片】", "测试群A", is_placeholder=True
+        )
+        await state.on_customer_message(
+            roomid, f"{msgid}-txt", 1700000070000, "补充说明", "测试群A", is_placeholder=False
+        )
+
+        turn = await read_turn(roomid)
+        assert turn is not None and turn["excerpt"] == "何时发货？"
+
+    async def test_backfill_once_then_stable(self, turn_env: Tuple[str, str]) -> None:
+        """补位后摘要固化：重投同文本/再发新文本均不再次覆盖。"""
+        roomid, msgid = turn_env
+        state = ReplyTimeoutState()
+        await state.on_customer_message(roomid, msgid, 1700000000000, "[image]", "测试群A", is_placeholder=True)
+        await state.on_customer_message(
+            roomid, "m-first-text", 1700000060000, "第一条文本", "测试群A", is_placeholder=False
+        )
+        await state.on_customer_message(
+            roomid, "m-second-text", 1700000070000, "第二条文本", "测试群A", is_placeholder=False
+        )
+        await state.on_customer_message(
+            roomid, "m-first-text", 1700000060000, "第一条文本", "测试群A", is_placeholder=False
+        )
+
+        turn = await read_turn(roomid)
+        assert turn is not None and turn["excerpt"] == "第一条文本"
+
+    async def test_close_after_backfill_unaffected(self, turn_env: Tuple[str, str]) -> None:
+        """补位回合照常闭合（墓碑防重开, 闭合后新回合重新计占位标记）。"""
+        roomid, msgid = turn_env
+        state = ReplyTimeoutState()
+        await state.on_customer_message(roomid, msgid, 1700000000000, "【图片】", "测试群A", is_placeholder=True)
+        await state.on_customer_message(roomid, "m-text", 1700000060000, "文本问题", "测试群A", is_placeholder=False)
+
+        assert await state.on_valid_reply(roomid) is True
+        reopened = await state.on_customer_message(
+            roomid, msgid, 1700000000000, "【图片】", "测试群A", is_placeholder=True
+        )
+        assert reopened is False
+
+        opened = await state.on_customer_message(
+            roomid, "m-new", 1700000120000, "【图片】", "测试群A", is_placeholder=True
+        )
+        assert opened is True
+        turn = await read_turn(roomid)
+        assert turn is not None and turn["exc_ph"] == "1" and turn["excerpt"] == "【图片】"
 
 
 class TestTimedOutScan:

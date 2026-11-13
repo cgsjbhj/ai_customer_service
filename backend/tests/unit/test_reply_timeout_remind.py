@@ -214,6 +214,31 @@ class TestScanTask:
 
         push.assert_not_called()
 
+    async def test_min_threshold_includes_duty_rules(self) -> None:
+        """扫描取回合窗口取全体规则最小阈值：值班规则 300s < 全局 600s → min_ms=300_000（design D4）。"""
+        cfg_service = MagicMock()
+        cfg_service.get_reply_timeout_config = AsyncMock(return_value=MagicMock(enabled=True, threshold_seconds=600))
+        cfg_service.get_timeout_rules = AsyncMock(
+            return_value=(
+                [
+                    {"type": "duty", "name": "值班", "threshold_seconds": 300, "notify_wx_ids": ["d"]},
+                    {"name": "普通", "staff_wx_ids": ["a"], "threshold_seconds": 900},
+                ],
+                [],
+            )
+        )
+        cfg_service.get_admin_group_config = AsyncMock(return_value={"enabled": False, "webhook_url": ""})
+        state = MagicMock()
+        state.scan_timed_out_v2 = AsyncMock(return_value=[])
+        with (
+            patch("scheduler.reply_timeout.scan_task.SystemConfigService", return_value=cfg_service),
+            patch("scheduler.reply_timeout.scan_task.ReplyTimeoutStateV2", return_value=state),
+        ):
+            await reply_timeout_scan(TaskContext(db=MagicMock()))
+
+        state.scan_timed_out_v2.assert_awaited_once()
+        assert state.scan_timed_out_v2.await_args.args[1] == 300_000
+
 
 class TestRouteAndPushV2:
     """v2 按人判档：分档先后提醒 / 已提醒人跳过 / 事件成对落库 / 全员完标记。"""

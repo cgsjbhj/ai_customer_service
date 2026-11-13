@@ -130,3 +130,25 @@ class TestSyncAll:
         summary = await BindingSyncService(db_session).sync_all()
 
         assert summary == {"mode": "off", "proposals": 0, "auto_applied": 0, "unchanged": 0, "unknown": {}}
+
+
+class TestBindingSyncCheckTask:
+    """任务级回归（2026-11-13 生产事故）：runner 的 async with 只 close 不提交，
+    任务体必须显式 commit，否则夜间全量比对产出的提案整夜回滚（10-30 后零产出根因）。"""
+
+    async def test_task_commits_after_sync_all(self) -> None:
+        """binding_sync_check 在 sync_all 后必须 await db.commit()。"""
+        from unittest.mock import AsyncMock, patch
+
+        from scheduler.binding_sync.sync_task import binding_sync_check
+        from scheduler.runner import TaskContext
+
+        db = AsyncMock()
+        with patch("scheduler.binding_sync.sync_task.BindingSyncService") as svc_cls:
+            svc_cls.return_value.sync_all = AsyncMock(
+                return_value={"mode": "review", "proposals": 2, "auto_applied": 0, "unchanged": 5, "unknown": {}}
+            )
+            await binding_sync_check(TaskContext(db=db))
+
+        svc_cls.return_value.sync_all.assert_awaited_once()
+        db.commit.assert_awaited_once()

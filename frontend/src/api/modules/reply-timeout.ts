@@ -5,9 +5,12 @@ import request from '@/api/request'
 
 export interface TimeoutRule {
   name: string
+  /** 规则类型：normal=普通分档（负责人档位, 缺省兼容旧数据）；duty=值班规则（提醒对象不受绑定约束） */
+  type?: 'normal' | 'duty'
   staff_wx_ids: string[]
   threshold_seconds: number
   room_keyword?: string
+  /** 生效时段：星期多选（1-7）+ 起止 HH:mm；start > end 表示跨零点（自起始日跨至次日）；缺省=全天候 */
   schedule?: { weekdays?: number[]; start?: string; end?: string }
   notify_wx_ids?: string[]
 }
@@ -15,6 +18,12 @@ export interface TimeoutRule {
 export interface WhitelistEntry {
   word: string
   mode: 'contains' | 'exact'
+  source?: string
+}
+
+export interface FilterWordsData {
+  preset: string[]
+  custom: WhitelistEntry[]
 }
 
 export interface TimeoutRulesData {
@@ -61,6 +70,26 @@ export function listTimeoutEvents(params: {
   page_size?: number
 }): Promise<TimeoutEventListData> {
   return request.post('/reply-timeout/events', params) as unknown as Promise<TimeoutEventListData>
+}
+
+// ── 过滤词池（spec: timeout-filter-pool）：勾选入池 / 词库全量 / 删除自定义 ──
+
+export function addFilterWord(word: string): Promise<{ word: string; added: boolean }> {
+  return request.post('/reply-timeout/filter-word/add', { word }) as unknown as Promise<{
+    word: string
+    added: boolean
+  }>
+}
+
+export function listFilterWords(): Promise<FilterWordsData> {
+  return request.post('/reply-timeout/filter-word/list', {}) as unknown as Promise<FilterWordsData>
+}
+
+export function removeFilterWord(word: string): Promise<{ word: string; removed: boolean }> {
+  return request.post('/reply-timeout/filter-word/remove', { word }) as unknown as Promise<{
+    word: string
+    removed: boolean
+  }>
 }
 
 export interface AdminGroupConfig {

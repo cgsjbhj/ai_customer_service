@@ -147,3 +147,28 @@ class TestTimeoutRulesApi:
         )
         assert resp.status_code == 400
         assert "__nope__" in resp.json()["msg"]
+
+
+class TestFilterWordApi:
+    """过滤词池端点（spec: timeout-filter-pool）：入池 → 词库 → 幂等 → 删除 → 预置保护。"""
+
+    async def test_add_list_remove_flow(self, auth_client: AsyncClient) -> None:
+        word = f"是{__name__.split('.')[-1][-4:]}"  # 用例内唯一词, 避免并发残留
+        resp = await auth_client.post("/reply-timeout/filter-word/add", json={"word": word})
+        assert resp.json()["code"] == 0 and resp.json()["data"]["added"] is True
+
+        resp = await auth_client.post("/reply-timeout/filter-word/add", json={"word": word})
+        assert resp.json()["data"]["added"] is False  # 幂等
+
+        listed = (await auth_client.post("/reply-timeout/filter-word/list")).json()["data"]
+        assert any(e.get("word") == word for e in listed["custom"])
+
+        resp = await auth_client.post("/reply-timeout/filter-word/remove", json={"word": word})
+        assert resp.json()["data"]["removed"] is True
+
+    async def test_placeholder_rejected_and_preset_protected(self, auth_client: AsyncClient) -> None:
+        resp = await auth_client.post("/reply-timeout/filter-word/add", json={"word": "【图片】"})
+        assert resp.json()["code"] != 0
+
+        resp = await auth_client.post("/reply-timeout/filter-word/remove", json={"word": "好的"})
+        assert resp.json()["code"] != 0

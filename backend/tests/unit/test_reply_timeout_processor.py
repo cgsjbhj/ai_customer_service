@@ -12,17 +12,26 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.repositories.room_binding import ResponderResolution
 from app.services.reply_timeout_processor import ReplyTimeoutProcessor
+from app.services.reply_timeout_state import is_placeholder_excerpt
 
 
 class FakeState:
-    """记录调用的状态机替身。"""
+    """记录调用的状态机替身（签名与 ReplyTimeoutState.on_customer_message 一致, 含占位标记）。"""
 
     def __init__(self) -> None:
-        self.customer_calls: List[Tuple[str, str, int, str]] = []
+        self.customer_calls: List[Tuple[str, str, int, str, bool]] = []
         self.close_calls: List[str] = []
 
-    async def on_customer_message(self, roomid: str, turn_id: str, first_at: int, excerpt: str, room_name: str) -> bool:
-        self.customer_calls.append((roomid, turn_id, first_at, excerpt))
+    async def on_customer_message(
+        self,
+        roomid: str,
+        turn_id: str,
+        first_at: int,
+        excerpt: str,
+        room_name: str,
+        is_placeholder: bool = False,
+    ) -> bool:
+        self.customer_calls.append((roomid, turn_id, first_at, excerpt, is_placeholder))
         return True
 
     async def on_valid_reply(self, roomid: str) -> bool:
@@ -77,9 +86,29 @@ class TestClassification:
         """客户消息（类型3）：开回合（msgid 作幂等键, content 作摘要）。"""
         state, summary = await _run([_msg("m1", 3, "ext_a", 1760000000000, "何时发货？")], {})
 
-        assert state.customer_calls == [("wr_1", "m1", 1760000000000, "何时发货？")]
+        assert state.customer_calls == [("wr_1", "m1", 1760000000000, "何时发货？", False)]
         assert state.close_calls == []
         assert summary["customer"] == 1
+
+    async def test_image_message_flags_placeholder(self) -> None:
+        """图片消息（content 为占位标签）：开回合且 is_placeholder=True（spec: timeout-message-context）。"""
+        image_msg = _msg("m1", 3, "ext_a", 1760000000000, content="【图片】")
+        image_msg["msgtype"] = "image"
+        state, _ = await _run([image_msg], {})
+
+        assert state.customer_calls == [("wr_1", "m1", 1760000000000, "【图片】", True)]
+
+    async def test_text_then_placeholder_backfill_flags(self) -> None:
+        """图片开回合 + 文本归入：第二次调用 is_placeholder=False（触发 Lua 补位）。"""
+        image_msg = _msg("m1", 3, "ext_a", 1760000000000, content="【图片】")
+        image_msg["msgtype"] = "image"
+        state, _ = await _run(
+            [image_msg, _msg("m2", 3, "ext_a", 1760000060000, "订单不显示更新变动商品")],
+            {},
+        )
+
+        assert [c[4] for c in state.customer_calls] == [True, False]
+        assert [c[3] for c in state.customer_calls] == ["【图片】", "订单不显示更新变动商品"]
 
     async def test_unknown_sender_treated_as_customer(self) -> None:
         """未知类型（4）：视同客户侧开回合。"""
@@ -205,3 +234,28 @@ class TestOrderingAndIdempotency:
         state, _ = await _run([_msg("m1", 3, "ext_a", 1760000000000, content="")], {})
 
         assert state.customer_calls[0][3] == "[text]"
+
+
+class TestIsPlaceholderExcerpt:
+    """占位摘要判定纯函数（spec: timeout-message-context）。"""
+
+    def test_empty_content_is_placeholder(self) -> None:
+        """空内容（含纯空白）视为占位。"""
+        assert is_placeholder_excerpt("", "image") is True
+        assert is_placeholder_excerpt("   ", "voice") is True
+
+    def test_normalized_labels_are_placeholders(self) -> None:
+        """采集侧规范化占位标签命中集合。"""
+        for label in ("【图片】", "【语音】", "【视频】", "【文件】"):
+            assert is_placeholder_excerpt(label, "image") is True
+
+    def test_msgtype_fallback_forms_are_placeholders(self) -> None:
+        """【msgtype】/[msgtype] 兜底形态命中（未知类型兜底覆盖）。"""
+        assert is_placeholder_excerpt("【markdown】", "markdown") is True
+        assert is_placeholder_excerpt("[image]", "image") is True
+
+    def test_text_content_is_not_placeholder(self) -> None:
+        """正常文本内容不占位。"""
+        assert is_placeholder_excerpt("订单不显示更新变动商品", "text") is False
+        assert is_placeholder_excerpt("【重要】请尽快处理", "text") is False
+        assert is_placeholder_excerpt("是", "text") is False

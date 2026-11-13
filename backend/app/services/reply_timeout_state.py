@@ -26,6 +26,45 @@ _TURN_LUA = "reply_timeout_turn"
 _SCAN_LUA = "reply_timeout_scan"
 _SCAN_V2_LUA = "reply_timeout_scan_v2"
 
+# 非文本消息的规范化占位摘要（采集侧 content 规范化标签, spec: timeout-message-context）
+_PLACEHOLDER_EXCERPT_LABELS = frozenset(
+    {
+        "【图片】",
+        "【语音】",
+        "【视频】",
+        "【文件】",
+        "【位置】",
+        "【链接】",
+        "【表情】",
+        "【名片】",
+        "【小程序】",
+        "【合并消息】",
+        "【红包】",
+    }
+)
+
+
+def is_placeholder_excerpt(content: str, msgtype: Optional[str]) -> bool:
+    """
+    判定消息摘要是否为非文本占位（空内容 / 规范化占位标签 / msgtype 兜底形态）。
+
+    :param content: 消息文本内容（原始, 未 strip 亦可）
+    :type content: str
+    :param msgtype: 消息类型（image/voice/..., 可空）
+    :type msgtype: Optional[str]
+    :return: True=占位摘要（可被回合内首条文本补位）
+    :rtype: bool
+    """
+    text = (content or "").strip()
+    if not text:
+        return True
+    if text in _PLACEHOLDER_EXCERPT_LABELS:
+        return True
+    mt = str(msgtype or "").strip()
+    if not mt:
+        return False
+    return text in (f"【{mt}】", f"[{mt}]")
+
 
 @dataclass
 class TimedOutTurn:
@@ -67,9 +106,11 @@ class ReplyTimeoutState:
         first_at: int,
         excerpt: str,
         room_name: str,
+        is_placeholder: bool = False,
     ) -> bool:
         """
-        客户侧消息到达：无开放回合则开启新回合（幂等：墓碑/已开放均跳过）。
+        客户侧消息到达：无开放回合则开启新回合（幂等：墓碑/已开放均跳过）；
+        回合已开且既有摘要为占位时，本条文本消息原子补位摘要（spec: timeout-message-context）。
 
         :param roomid: 群 ID
         :type roomid: str
@@ -81,6 +122,8 @@ class ReplyTimeoutState:
         :type excerpt: str
         :param room_name: 群名
         :type room_name: str
+        :param is_placeholder: 本条摘要是否为非文本占位（占位→文本单向补位判定用）
+        :type is_placeholder: bool
         :return: 是否开新回合（False=归入既有回合或墓碑命中）
         :rtype: bool
         """
@@ -96,6 +139,7 @@ class ReplyTimeoutState:
             _sanitize(room_name)[:80],
             TURN_TTL_SECONDS,
             DONE_TTL_SECONDS,
+            "1" if is_placeholder else "0",
         )
         if result is False:
             raise RuntimeError("reply_timeout_turn.lua 执行失败(fail-loud, 禁止降级)")

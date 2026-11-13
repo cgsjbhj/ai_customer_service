@@ -92,3 +92,61 @@ class TestSystemConfigService:
         assert revived.id == row.id
         assert revived.is_deleted == 0
         assert await repo.get_value(KEY_ENABLED) is False
+
+
+class TestFilterPool:
+    """过滤词池（spec: timeout-filter-pool）：勾选入池幂等 / 占位拒绝 / 词库全量 / 删除边界。"""
+
+    async def test_append_list_remove_roundtrip(self, db_session: AsyncSession) -> None:
+        """入池 → 词库可见（含 source）→ 幂等 → 删除 → 词库同步移除。"""
+        service = SystemConfigService(db_session)
+
+        added = await service.append_filter_word("是", updated_by="op")
+        assert added == {"word": "是", "added": True}
+
+        words = await service.list_filter_words()
+        assert "是" == words["custom"][-1]["word"]
+        assert words["custom"][-1]["mode"] == "exact"
+        assert words["custom"][-1]["source"] == "timeout_record"
+        assert "好的" in words["preset"]
+
+        again = await service.append_filter_word("是", updated_by="op")
+        assert again == {"word": "是", "added": False}
+
+        removed = await service.remove_filter_word("是", updated_by="op")
+        assert removed == {"word": "是", "removed": True}
+        words = await service.list_filter_words()
+        assert all(e.get("word") != "是" for e in words["custom"])
+
+        again_rm = await service.remove_filter_word("是")
+        assert again_rm == {"word": "是", "removed": False}
+
+    async def test_preset_word_append_idempotent_and_remove_rejected(self, db_session: AsyncSession) -> None:
+        """预置词条：入池幂等不进 custom；删除被拒绝。"""
+        service = SystemConfigService(db_session)
+
+        added = await service.append_filter_word("好的")
+        assert added == {"word": "好的", "added": False}
+        words = await service.list_filter_words()
+        assert all(e.get("word") != "好的" for e in words["custom"])
+
+        with pytest.raises(AppException):
+            await service.remove_filter_word("好的")
+
+    async def test_placeholder_and_empty_rejected(self, db_session: AsyncSession) -> None:
+        """空内容与非文本占位（【图片】/[image]/【语音】）入池被拒。"""
+        service = SystemConfigService(db_session)
+        for bad in ("", "   ", "【图片】", "【语音】", "[image]", "【视频】"):
+            with pytest.raises(AppException):
+                await service.append_filter_word(bad)
+
+    async def test_pooled_word_blocks_turn_open_via_whitelist(self, db_session: AsyncSession) -> None:
+        """入池词条即时进入消费侧白名单口径（is_whitelisted 命中, 热生效）。"""
+        from app.services.reply_timeout_rules import is_whitelisted
+
+        service = SystemConfigService(db_session)
+        await service.append_filter_word("是")
+        _, whitelist = await service.get_timeout_rules()
+
+        assert is_whitelisted("是", whitelist) is True
+        assert is_whitelisted("是否发货", whitelist) is False  # exact 模式不误伤

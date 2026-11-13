@@ -56,7 +56,8 @@ const columns = computed<DataTableColumns<ProposalItem>>(() => [
       r.status === 'pending'
         ? h(NSpace, { size: 8 }, {
             default: () => [
-              h(NPopconfirm, { onPositiveClick: () => onDecide(r, 'approve') }, { default: () => '同意即在系统中更新该群绑定关系，确认？', trigger: () => h(NButton, { type: 'primary', size: 'small' }, { default: () => '同意' }) }),
+              // 同意即改绑，单击直达（spec: binding-review-direct-apply——审核决策已定, 免二次确认）
+              h(NButton, { type: 'primary', size: 'small', onClick: () => onDecide(r, 'approve') }, { default: () => '同意' }),
               h(NPopconfirm, { onPositiveClick: () => onDecide(r, 'reject') }, { default: () => '拒绝该提案？', trigger: () => h(NButton, { size: 'small', quaternary: true, type: 'error' }, { default: () => '拒绝' }) }),
             ],
           })

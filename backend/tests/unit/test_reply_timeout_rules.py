@@ -107,3 +107,118 @@ class TestWhitelist:
         assert is_whitelisted("收到", custom) is True
         assert is_whitelisted("收到谢谢", custom) is False  # exact 不命中
         assert is_whitelisted("请开发票给我", custom) is True  # contains 命中
+
+
+class TestScheduleWindow:
+    """生效时段判定（spec: reply-timeout-duty-rule「生效时段判定」）：北京时间 / 跨零点 / 星期按起始日。"""
+
+    @staticmethod
+    def _rule(schedule):
+        return {"name": "R", "staff_wx_ids": ["a"], "threshold_seconds": 300, "schedule": schedule}
+
+    @staticmethod
+    def _at(iso: str) -> datetime:
+        return datetime.fromisoformat(iso)
+
+    def test_cross_midnight_window_hits(self) -> None:
+        """周一~周五 18:30-09:00：周五晚与周六清晨（周五窗口尾段）均命中。"""
+        rule = self._rule({"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"})
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(rule, self._at("2026-11-13T20:00:00+08:00")) is True  # 周五晚
+        assert _in_schedule(rule, self._at("2026-11-14T08:00:00+08:00")) is True  # 周六清晨（周五窗口跨来）
+
+    def test_cross_midnight_window_misses(self) -> None:
+        """周六 10:00（周五窗口已结束且周六非起始日）与工作日午间不命中。"""
+        rule = self._rule({"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"})
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(rule, self._at("2026-11-14T10:00:00+08:00")) is False  # 周六白天
+        assert _in_schedule(rule, self._at("2026-11-13T12:00:00+08:00")) is False  # 周五午间
+
+    def test_weekend_all_day_rule(self) -> None:
+        """周末 00:00-23:59 全天规则：周六/周日全天命中, 工作日不命中。"""
+        rule = self._rule({"weekdays": [6, 7], "start": "00:00", "end": "23:59"})
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(rule, self._at("2026-11-14T10:00:00+08:00")) is True  # 周六
+        assert _in_schedule(rule, self._at("2026-11-15T23:00:00+08:00")) is True  # 周日
+        assert _in_schedule(rule, self._at("2026-11-16T10:00:00+08:00")) is False  # 周一
+
+    def test_utc_input_equivalent(self) -> None:
+        """UTC 入参与北京入参等价：北京时间 20:00 = UTC 12:00, 判定一致。"""
+        rule = self._rule({"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"})
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(rule, self._at("2026-11-13T12:00:00+00:00")) is True  # UTC=北京 20:00
+
+    def test_no_schedule_always_active(self) -> None:
+        """无 schedule 字段全天候生效。"""
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(self._rule(None), self._at("2026-11-14T03:00:00+08:00")) is True
+
+    def test_boundary_minutes_inclusive(self) -> None:
+        """闭区间边界：18:30 与 09:00 当分钟命中。"""
+        rule = self._rule({"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"})
+        from app.services.reply_timeout_rules import _in_schedule
+
+        assert _in_schedule(rule, self._at("2026-11-13T18:30:00+08:00")) is True
+        assert _in_schedule(rule, self._at("2026-11-14T09:00:00+08:00")) is True
+
+
+class TestResolveDuty:
+    """值班规则解析（spec: reply-timeout-duty-rule「值班规则判定」）。"""
+
+    NOW = datetime.fromisoformat("2026-11-13T20:00:00+08:00")  # 周五晚（下班窗口内）
+
+    def test_resolve_duty_filters(self) -> None:
+        """type/关键词/时段/值班对象四重过滤。"""
+        from app.services.reply_timeout_rules import resolve_duty
+
+        rules = [
+            {"name": "普通", "staff_wx_ids": ["a"], "threshold_seconds": 300},  # 非 duty 跳过
+            {
+                "type": "duty",
+                "name": "关键词不中",
+                "threshold_seconds": 300,
+                "room_keyword": "VIP",
+                "notify_wx_ids": ["d"],
+            },
+            {
+                "type": "duty",
+                "name": "时段外",
+                "threshold_seconds": 300,
+                "schedule": {"weekdays": [1, 2], "start": "18:00", "end": "22:00"},
+                "notify_wx_ids": ["d"],
+            },
+            {"type": "duty", "name": "对象空", "threshold_seconds": 300, "notify_wx_ids": []},
+            {
+                "type": "duty",
+                "name": "命中",
+                "threshold_seconds": 1200,
+                "schedule": {"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"},
+                "notify_wx_ids": ["duty_a", "duty_b"],
+            },
+        ]
+        duty = resolve_duty("客户群A", rules, self.NOW)
+        assert duty == [(1200, "命中", ["duty_a", "duty_b"])]
+
+    def test_resolve_tiers_skips_duty_rules(self) -> None:
+        """值班规则不参与绑定人档位解析（旧口径回归保护）。"""
+        from app.services.reply_timeout_rules import resolve_tiers
+
+        rules = [
+            {"type": "duty", "name": "值班", "threshold_seconds": 60, "notify_wx_ids": ["a"]},  # 阈值更低也不参与
+            {"name": "普通", "staff_wx_ids": ["a"], "threshold_seconds": 600},
+        ]
+        tiers = resolve_tiers("群", ["a"], rules, self.NOW, 900)
+        assert tiers["a"] == (600, "普通", None)
+
+    def test_legacy_rule_without_type_is_normal(self) -> None:
+        """旧规则无 type 字段按普通规则解析（兼容）。"""
+        from app.services.reply_timeout_rules import resolve_tiers
+
+        rules = [{"name": "旧", "staff_wx_ids": ["a"], "threshold_seconds": 300}]
+        tiers = resolve_tiers("群", ["a"], rules, self.NOW, 900)
+        assert tiers["a"][0] == 300

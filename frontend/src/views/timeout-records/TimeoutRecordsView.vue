@@ -1,9 +1,22 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref } from 'vue'
-import { NButton, NCard, NDataTable, NInput, NSelect, NSpace, NTag } from 'naive-ui'
+import { useRouter } from 'vue-router'
+import {
+  NButton,
+  NCard,
+  NCheckbox,
+  NDataTable,
+  NDrawer,
+  NDrawerContent,
+  NInput,
+  NSelect,
+  NSpace,
+  NTag,
+  useMessage,
+} from 'naive-ui'
 import type { DataTableColumns, SelectOption } from 'naive-ui'
-import { listTimeoutEvents } from '@/api/modules/reply-timeout'
-import type { TimeoutEventItem } from '@/api/modules/reply-timeout'
+import { addFilterWord, listFilterWords, listTimeoutEvents, removeFilterWord } from '@/api/modules/reply-timeout'
+import type { FilterWordsData, TimeoutEventItem, WhitelistEntry } from '@/api/modules/reply-timeout'
 import { listStaff } from '@/api/modules/staff'
 import type { StaffPublic } from '@/api/modules/staff'
 
@@ -17,6 +30,79 @@ const keyword = ref('')
 const staffFilter = ref<string | undefined>(undefined)
 const statusFilter = ref<string | undefined>(undefined)
 const staffList = ref<StaffPublic[]>([])
+const router = useRouter()
+
+// 首条消息毫秒时间戳 → 北京时间日期串（固定 +8 换算, 不依赖浏览器时区）
+function cstDateString(ms: number): string {
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+// 查看消息（spec: timeout-message-context）：跳转聊天记录页深链, 按群+首条消息日期+时间锚点定位
+function viewMessages(row: TimeoutEventItem): void {
+  void router.push({
+    name: 'chat-records',
+    query: {
+      collect_date: cstDateString(row.first_at),
+      roomid: row.roomid,
+      t: String(row.first_at),
+    },
+  })
+}
+
+// ── 过滤词池（spec: timeout-filter-pool）：勾选即入池, 无二级确认 ──
+
+const message = useMessage()
+const pooledWords = ref<Set<string>>(new Set())
+const showLibrary = ref(false)
+const library = ref<FilterWordsData>({ preset: [], custom: [] })
+const libraryLoading = ref(false)
+
+function isPooled(row: TimeoutEventItem): boolean {
+  return pooledWords.value.has((row.excerpt ?? '').trim())
+}
+
+// 非文本占位摘要（【图片】/[image] 等）不可入池
+function poolDisabled(row: TimeoutEventItem): boolean {
+  const excerpt = (row.excerpt ?? '').trim()
+  return !excerpt || /^【.*】$/.test(excerpt) || /^\[.*\]$/.test(excerpt)
+}
+
+async function togglePool(row: TimeoutEventItem, checked: boolean): Promise<void> {
+  if (!checked || poolDisabled(row)) return // 取消勾选不动作（词条经词库删除）
+  try {
+    const res = await addFilterWord(row.excerpt ?? '')
+    pooledWords.value.add(res.word)
+    if (res.added) message.success(`已加入过滤池：${res.word}`)
+    else message.warning(`词条已存在：${res.word}`)
+  } catch (e: any) {
+    message.error('入池失败: ' + (e?.message ?? e))
+  }
+}
+
+async function openLibrary(): Promise<void> {
+  showLibrary.value = true
+  libraryLoading.value = true
+  try {
+    library.value = await listFilterWords()
+  } catch (e: any) {
+    message.error('加载词库失败: ' + (e?.message ?? e))
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+async function onRemoveCustom(entry: WhitelistEntry): Promise<void> {
+  try {
+    const res = await removeFilterWord(entry.word)
+    if (res.removed) {
+      library.value.custom = library.value.custom.filter((c) => c.word !== entry.word)
+      pooledWords.value.delete(entry.word)
+      message.success(`已删除词条：${entry.word}`)
+    }
+  } catch (e: any) {
+    message.error('删除失败: ' + (e?.message ?? e))
+  }
+}
 
 const staffOptions = computed<SelectOption[]>(
   () => staffList.value.map((s) => ({ label: `${s.name} (${s.wx_user_id})`, value: s.wx_user_id })) as SelectOption[],
@@ -32,6 +118,18 @@ const pagination = reactive({
 })
 
 const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
+  {
+    title: '入池',
+    key: 'pool',
+    width: 60,
+    render: (r) =>
+      h(NCheckbox, {
+        checked: isPooled(r),
+        disabled: poolDisabled(r),
+        size: 'small',
+        'onUpdate:checked': (v: boolean) => void togglePool(r, v),
+      }),
+  },
   { title: '群名', key: 'room_name', width: 220, ellipsis: { tooltip: true }, render: (r) => r.room_name || r.roomid },
   { title: '问题摘要', key: 'excerpt', width: 200, ellipsis: { tooltip: true }, render: (r) => r.excerpt ?? '-' },
   {
@@ -58,6 +156,17 @@ const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
     key: 'replied_at',
     width: 160,
     render: (r) => (r.replied_at || '').replace('T', ' ').slice(0, 19) || '-',
+  },
+  {
+    title: '操作',
+    key: 'actions',
+    width: 90,
+    render: (r) =>
+      h(
+        NButton,
+        { size: 'small', type: 'primary', ghost: true, onClick: () => viewMessages(r) },
+        { default: () => '查看消息' },
+      ),
   },
 ])
 
@@ -100,7 +209,17 @@ function onPageSizeChange(size: number): void {
 onMounted(() => {
   void loadStaff()
   void load(true)
+  void loadPool()
 })
+
+async function loadPool(): Promise<void> {
+  try {
+    const words = await listFilterWords()
+    pooledWords.value = new Set([...words.preset, ...words.custom.map((c) => c.word)])
+  } catch {
+    pooledWords.value = new Set() // 词库加载失败不阻断列表, 勾选时后端幂等兜底
+  }
+}
 </script>
 
 <template>
@@ -120,6 +239,7 @@ onMounted(() => {
           />
           <n-select v-model:value="statusFilter" :options="statusOptions" placeholder="状态" style="width: 110px" @update:value="onSearch" />
           <n-button type="primary" ghost @click="onSearch">搜索</n-button>
+          <n-button quaternary @click="openLibrary">过滤词库</n-button>
         </n-space>
       </template>
       <transition name="motion-fade" mode="out-in">
@@ -144,6 +264,25 @@ onMounted(() => {
         />
       </transition>
     </n-card>
+
+    <!-- 过滤词库（spec: timeout-filter-pool）：预置只读 + 自定义可删 -->
+    <n-drawer v-model:show="showLibrary" :width="420">
+      <n-drawer-content title="过滤词库" closable>
+        <n-space vertical :size="12">
+          <div>
+            <n-tag v-for="w in library.preset" :key="w" size="small" round style="margin: 0 8px 8px 0">{{ w }}</n-tag>
+          </div>
+          <div v-if="libraryLoading">加载中…</div>
+          <div v-else-if="library.custom.length === 0" style="color: #999">暂无自定义词条（在列表勾选事件即可入池）</div>
+          <n-space v-else v-for="entry in library.custom" :key="entry.word" align="center" :size="8">
+            <n-tag size="small" :bordered="false">{{ entry.word }}</n-tag>
+            <n-tag size="small" type="info" :bordered="false">{{ entry.mode === 'exact' ? '完全匹配' : '包含' }}</n-tag>
+            <n-tag v-if="entry.source === 'timeout_record'" size="small" type="warning" :bordered="false">勾选沉淀</n-tag>
+            <n-button size="tiny" quaternary type="error" @click="onRemoveCustom(entry)">删除</n-button>
+          </n-space>
+        </n-space>
+      </n-drawer-content>
+    </n-drawer>
   </div>
 </template>
 

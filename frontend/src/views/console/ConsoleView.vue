@@ -466,7 +466,7 @@ onMounted(() => {
           <n-dynamic-input v-model:value="rules" :on-create="() => ({ type: 'code', pattern: '', staff: [] })">
             <template #default="{ value, index }">
               <div class="rule-row">
-                <n-select v-model:value="value.type" :options="trRuleTypeOptions" size="small" style="width: 110px" />
+                <n-select v-model:value="value.type" :options="ruleTypeOptions" size="small" style="width: 110px" />
                 <n-input v-model:value="value.pattern" size="small" placeholder="模式（如 乐 / 【央厨）" />
                 <n-select
                   v-model:value="value.staff"

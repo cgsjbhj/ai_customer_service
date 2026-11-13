@@ -74,7 +74,7 @@ def _timeout_event_dict(e: Any) -> Dict[str, Any]:
 
 # 分享 HTML 渲染器版本：渲染逻辑变更时递增（初版隐式为 1）。缓存版本落后时旧链接自动失效并重渲染，
 # 保证线上分享页展示与当前渲染器（及页面展示）一致
-_RENDER_VERSION = 9  # v9: 新增「实施/回访纪要」栏目（指标卡+汇总条+卡片流），旧链接自动失效重渲染
+_RENDER_VERSION = 10  # v10: 纪要栏目按实施组分块折叠（默认首组展开）+ 类型/关键字筛选，旧链接自动失效重渲染
 
 
 def _extract_cos_key(access_url: str) -> str:

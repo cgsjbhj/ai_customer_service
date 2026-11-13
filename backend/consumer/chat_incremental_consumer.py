@@ -88,7 +88,8 @@ class ChatIncrementalConsumer(BaseConsumer):
         """
         event: Dict[str, Any] = payload
         async with AsyncSessionLocal() as db:
-            summary = await self._build_processor(db).process_event(event)
+            processor = await self._build_processor(db)
+            summary = await processor.process_event(event)
             await self._backflow_room_name(db, event)
             await db.commit()
         logger.bind(

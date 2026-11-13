@@ -105,12 +105,20 @@ def _consumer_with_fake() -> Tuple[ChatIncrementalConsumer, _FakeProcessor]:
     """
     构造注入假处理器的消费者。
 
+    注入桩签名与生产实现一致（async def）——同步桩会掩盖调用处缺失 await 的缺陷
+    （2026-11-13 生产事故：_build_processor 改 async 后调用处未 await，
+    每条增量事件 AttributeError 重试，回合状态机 16 天零写入）。
+
     :return: (消费者, 假处理器)
     :rtype: Tuple[ChatIncrementalConsumer, _FakeProcessor]
     """
     consumer = ChatIncrementalConsumer()
     fake = _FakeProcessor()
-    consumer._build_processor = lambda db: fake  # noqa: E731  测试注入点
+
+    async def _build(db: Any) -> _FakeProcessor:
+        return fake
+
+    consumer._build_processor = _build  # noqa: E731  测试注入点
     return consumer, fake
 
 
@@ -142,6 +150,40 @@ class TestConsume:
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
         assert await consumer.consume(raw) is ConsumerResult.SUCCESS
         assert fake.calls == 2
+
+
+class TestAsyncBuilderRegression:
+    """回归 — 生产事故 2026-11-13：调用处对 async _build_processor 缺失 await。
+
+    事故链：_build_processor 改 async（2026-10-30）后 process_message 仍写
+    `self._build_processor(db).process_event(event)`，对协程对象取属性抛
+    AttributeError → 每条增量事件 RETRY → 回合状态机零写入 → 超时提醒零触发。
+    本组用例用与生产一致的 async 注入桩 + 假 DB 会话锁住该行为。
+    """
+
+    @staticmethod
+    def _event_no_room_name() -> Dict[str, Any]:
+        """空 room_name 事件（群名回流钩子直接跳过, 隔离 DB 依赖）。"""
+        return {
+            "collect_date": "2026-11-13",
+            "roomid": "wr_reg",
+            "room_name": "",
+            "messages": [{"msgid": "m1", "sender_type": 3, "msgtime": 1760000000000}],
+            "last_seq": 1,
+        }
+
+    async def test_process_message_awaits_async_builder(self) -> None:
+        """async 构造器被正确 await：处理器驱动一次, 消费 SUCCESS（修复前为 RETRY）"""
+        consumer, fake = _consumer_with_fake()
+        fake_db = AsyncMock()
+        session_ctx = AsyncMock()
+        session_ctx.__aenter__.return_value = fake_db
+        with patch("consumer.chat_incremental_consumer.AsyncSessionLocal", return_value=session_ctx):
+            result = await consumer.consume(_event_bytes(self._event_no_room_name()))
+
+        assert result is ConsumerResult.SUCCESS
+        assert fake.calls == 1
+        fake_db.commit.assert_awaited()
 
 
 class TestRoomNameBackflow:

@@ -37,6 +37,15 @@ function cstDateString(ms: number): string {
   return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10)
 }
 
+// 后端 UTC ISO 时间串 → 北京时间「YYYY-MM-DD HH:mm:ss」（固定 +8, 不依赖浏览器时区）
+// 后端 reminded_at/replied_at 均为 +00:00 偏移的 ISO 串, 直接字符串截断会把 UTC 当本地时间展示
+function cstDateTimeString(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso.replace('T', ' ').slice(0, 19)
+  return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ')
+}
+
 // 查看消息（spec: timeout-message-context）：跳转聊天记录页深链, 按群+首条消息日期+时间锚点定位
 function viewMessages(row: TimeoutEventItem): void {
   void router.push({
@@ -139,7 +148,7 @@ const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
     render: (r) => h(NTag, { type: 'info', size: 'small', round: true }, { default: () => r.staff_name || r.staff_wx_id }),
   },
   { title: '规则', key: 'rule_name', width: 130, render: (r) => `${r.rule_name}（${Math.ceil(r.threshold_seconds / 60)}分钟）` },
-  { title: '提醒时间', key: 'reminded_at', width: 160, render: (r) => (r.reminded_at || '').replace('T', ' ').slice(0, 19) },
+  { title: '提醒时间', key: 'reminded_at', width: 160, render: (r) => cstDateTimeString(r.reminded_at) },
   {
     title: '状态',
     key: 'status',
@@ -155,7 +164,7 @@ const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
     title: '回复时间',
     key: 'replied_at',
     width: 160,
-    render: (r) => (r.replied_at || '').replace('T', ' ').slice(0, 19) || '-',
+    render: (r) => cstDateTimeString(r.replied_at) || '-',
   },
   {
     title: '操作',

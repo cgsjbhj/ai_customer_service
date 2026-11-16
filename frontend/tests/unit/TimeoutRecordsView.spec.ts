@@ -122,6 +122,22 @@ describe('TimeoutRecordsView 查看消息入口', () => {
 
     wrapper.unmount()
   })
+
+  it('提醒时间/回复时间按北京时间展示（UTC ISO 固定 +8, 不显示 UTC 原值）', async () => {
+    // 生产事件 1443：接口返回 UTC 08:23:24/08:19:47, 北京时间应为 16:23:24/16:19:47（下午）
+    const { wrapper, setup } = await mountView()
+    const remindCol = setup.columns.find((c: Record<string, unknown>) => c.key === 'reminded_at')
+    const replyCol = setup.columns.find((c: Record<string, unknown>) => c.key === 'replied_at')
+
+    const reminded = remindCol.render({ reminded_at: '2026-11-16T08:23:24.669000+00:00' })
+    expect(reminded).toBe('2026-11-16 16:23:24')
+
+    const replied = replyCol.render({ replied_at: '2026-11-16T08:19:47.836000+00:00' })
+    expect(replied).toBe('2026-11-16 16:19:47')
+    expect(replyCol.render({ replied_at: null })).toBe('-')
+
+    wrapper.unmount()
+  })
 })
 
 describe('TimeoutRecordsView 过滤词池（spec: timeout-filter-pool）', () => {

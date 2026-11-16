@@ -13,7 +13,7 @@
 
 ## 3. 集成验证
 
-- [ ] 3.1 后端全量 pytest 通过（Windows: `.venv/Scripts/python.exe -m pytest`）+ 前端 `npx vitest run` 通过
+- [x] 3.1 后端全量 pytest 通过（Windows: `.venv/Scripts/python.exe -m pytest`）+ 前端 `npx vitest run` 通过
 - [ ] 3.2 本地起前后端：记录页勾选一条 excerpt="是" 的事件 → 词库出现该词条 → 控制中心白名单抽屉同步可见（同池验证）→ 删除词条后词库与抽屉同步移除
 
 ## Workflow follow-up

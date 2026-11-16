@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.wecom_app_client import get_wecom_client
 from app.core.wecom_webhook_client import send_group_markdown
 from app.repositories.room_binding import RoomBindingRepository
@@ -19,6 +20,24 @@ from app.services.reply_timeout_state import TimedOutTurn
 from utils.logger_setup import logger
 
 PushFunc = Callable[[List[str], str], Awaitable[Any]]
+
+
+def ingest_grace_seconds(override: Optional[int] = None) -> int:
+    """
+    提醒判定的采集缓冲秒数：默认取一个聊天记录采集周期（CHAT_SYNC_INTERVAL_MINUTES）。
+
+    回合状态由消费侧消息流驱动, 而增量采集存在周期延迟——阈值内已回复但尚未入库的回合
+    会被扫描轮误判超时（2026-11-16 生产事件 1443）。判定口径推迟一个采集周期,
+    保证「回复先于超时到达则不提醒」的 spec 场景在同步延迟内仍成立。
+
+    :param override: 显式覆盖值（测试注入; None=取配置派生值）
+    :type override: Optional[int]
+    :return: 缓冲秒数（≥0）
+    :rtype: int
+    """
+    if override is not None:
+        return max(0, override)
+    return max(0, settings.CHAT_SYNC_INTERVAL_MINUTES) * 60
 
 
 def _rule_flag(rules: List[Dict[str, Any]], wx: str, rule_name: str) -> bool:
@@ -169,9 +188,10 @@ async def route_and_push_v2(
     state: Optional[Any] = None,
     staff_name_by_wx: Optional[Dict[str, str]] = None,
     admin_config: Optional[Dict[str, Any]] = None,
+    ingest_grace_s: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    v2 按人判档路由：对每回合 resolve_tiers → 到点且未提醒者推送 → ru 标记 → 全员完 rall
+    v2 按人判档路由：对每回合 resolve_tiers → 到点（阈值+采集缓冲）且未提醒者推送 → ru 标记 → 全员完 rall
     → 事件落库（pending_reply）。按通知对象聚合（一人一条, 含多群）。
 
     :param db: 数据库会话
@@ -190,11 +210,14 @@ async def route_and_push_v2(
     :type state: Optional[Any]
     :param staff_name_by_wx: wx → 姓名映射（事件快照用, 可空）
     :type staff_name_by_wx: Optional[Dict[str, str]]
+    :param admin_config: 管理群 digest 配置（None=不发）
+    :type admin_config: Optional[Dict[str, Any]]
+    :param ingest_grace_s: 采集缓冲秒数覆盖（None=取 CHAT_SYNC_INTERVAL_MINUTES 派生）
+    :type ingest_grace_s: Optional[int]
     :return: {turns, reminded, events_created, pushed, failed, unbound_rooms}
     :rtype: Dict[str, Any]
     """
     from datetime import datetime
-    from zoneinfo import ZoneInfo
 
     from app.models.reply_timeout_event import ReplyTimeoutEvent
     from app.services.reply_timeout_rules import BEIJING_TZ, resolve_duty, resolve_tiers
@@ -203,6 +226,7 @@ async def route_and_push_v2(
         from app.services.reply_timeout_state import ReplyTimeoutStateV2
 
         state = ReplyTimeoutStateV2()
+    grace_s = ingest_grace_seconds(ingest_grace_s)
     roomids = [t.roomid for t in turns]
     resolutions = await RoomBindingRepository(db).resolve_responders(roomids) if roomids else {}
     # 群名实时化（spec 6.1）：推送展示以 rooms 主数据当前值为准, 回合 hash 名仅兜底
@@ -236,8 +260,8 @@ async def route_and_push_v2(
             if wx in turn.reminded_wx:
                 continue  # 该人已提醒过（本回合）
             waited_s = max(0, (now_ms - turn.first_at) // 1000)
-            if waited_s < threshold_s:
-                all_done = False  # 该人未到点, 回合仍需保留
+            if waited_s < threshold_s + grace_s:
+                all_done = False  # 该人未到点（含采集缓冲）, 回合仍需保留
                 continue
             targets = notify_to or [wx]
             item = {
@@ -276,8 +300,8 @@ async def route_and_push_v2(
                 if wx in turn.reminded_wx:
                     continue  # 该值班对象本回合已提醒
                 waited_s = max(0, (now_ms - turn.first_at) // 1000)
-                if waited_s < threshold_s:
-                    all_done = False  # 值班对象未到点, 回合仍需保留
+                if waited_s < threshold_s + grace_s:
+                    all_done = False  # 值班对象未到点（含采集缓冲）, 回合仍需保留
                     continue
                 item = {
                     "roomid": turn.roomid,

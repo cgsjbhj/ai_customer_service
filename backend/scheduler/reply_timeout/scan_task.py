@@ -9,13 +9,31 @@
 #        开关默认关闭（上线安全）; 扫描取出与置已提醒在同一 Lua 内原子完成（同回合只提醒一次）。
 
 import time
+from typing import Dict
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.staff import Staff
 from app.services.reply_timeout_remind import route_and_push_v2
 from app.services.reply_timeout_state import ReplyTimeoutStateV2
 from app.services.system_config_service import SystemConfigService
 from scheduler.registry import task
 from scheduler.runner import TaskContext
 from utils.logger_setup import logger
+
+
+async def _load_staff_name_by_wx(db: AsyncSession) -> Dict[str, str]:
+    """
+    在职员工 wx→姓名映射（事件快照 staff_name 用, 单查询全量）。
+
+    :param db: 数据库会话
+    :type db: AsyncSession
+    :return: {wx_user_id: name}
+    :rtype: Dict[str, str]
+    """
+    rows = (await db.execute(select(Staff.wx_user_id, Staff.name).where(Staff.is_active, Staff.is_deleted == 0))).all()
+    return dict(rows)
 
 
 @task(
@@ -54,6 +72,15 @@ async def reply_timeout_scan(ctx: TaskContext) -> None:
         return
 
     admin_config = await SystemConfigService(ctx.db).get_admin_group_config()
-    summary = await route_and_push_v2(ctx.db, turns, now_ms, rules, config.threshold_seconds, admin_config=admin_config)
+    staff_name_by_wx = await _load_staff_name_by_wx(ctx.db)
+    summary = await route_and_push_v2(
+        ctx.db,
+        turns,
+        now_ms,
+        rules,
+        config.threshold_seconds,
+        admin_config=admin_config,
+        staff_name_by_wx=staff_name_by_wx,
+    )
     await ctx.db.commit()
     logger.bind(threshold_seconds=config.threshold_seconds, **summary).info("超时提醒本轮完成(v2)")

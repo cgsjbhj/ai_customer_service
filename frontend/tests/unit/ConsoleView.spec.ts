@@ -236,4 +236,30 @@ describe('ConsoleView 值班规则编辑器（spec: reply-timeout-duty-rule）',
 
     wrapper.unmount()
   })
+
+  it('保存前重拉词库合并勾选沉淀词条（source=timeout_record 不被旧快照覆盖丢失）', async () => {
+    const { wrapper, s } = await setup()
+    trApi.mockSave.mockResolvedValue({ rules: [], whitelist: [] })
+    s.trRules = []
+    // 抽屉打开时的旧快照：仅一条页面编辑词条
+    s.trWhitelist = [{ word: '页面词', mode: 'exact' }]
+    // 保存瞬间服务器最新词库：页面打开期间由超时记录页勾选沉淀了一条
+    trApi.mockGet.mockResolvedValue({
+      rules: [],
+      whitelist: [
+        { word: '页面词', mode: 'exact' },
+        { word: '沉淀词', mode: 'exact', source: 'timeout_record' },
+      ],
+    })
+
+    await s.onSaveTr()
+    await flushPromises()
+    expect(trApi.mockSave).toHaveBeenCalledTimes(1)
+    const payload = trApi.mockSave.mock.calls[0][0]
+    const words = payload.whitelist.map((w: { word: string }) => w.word)
+    expect(words).toContain('沉淀词') // 沉淀词条被合并提交, 不丢失
+    expect(words.filter((w: string) => w === '页面词')).toHaveLength(1) // 页面编辑词不重复
+
+    wrapper.unmount()
+  })
 })

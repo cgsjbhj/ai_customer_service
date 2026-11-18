@@ -234,7 +234,14 @@ async function onSaveTr(): Promise<void> {
   }
   trSaving.value = true
   try {
-    const res = await saveTimeoutRules({ rules: trRules.value, whitelist: trWhitelist.value })
+    // 保存前重拉最新词库：保留抽屉打开期间由「超时记录页勾选沉淀」(source=timeout_record) 的新词条,
+    // 避免本页旧快照整体替换时把勾选入池的词条覆盖丢失（页面编辑项优先, 沉淀词仅增量合并）
+    const latest = await getTimeoutRules()
+    const editing = new Set(trWhitelist.value.map((w) => (w.word ?? '').trim()))
+    const missed = latest.whitelist.filter(
+      (w) => (w.source ?? '') === 'timeout_record' && !editing.has((w.word ?? '').trim()),
+    )
+    const res = await saveTimeoutRules({ rules: trRules.value, whitelist: [...trWhitelist.value, ...missed] })
     message.success(`超时规则已保存（${res.rules.length} 条规则 + ${res.whitelist.length} 条白名单），热生效`)
   } catch {
     /* 错误已由拦截器弹窗 */

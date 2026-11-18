@@ -172,3 +172,23 @@ class TestFilterWordApi:
 
         resp = await auth_client.post("/reply-timeout/filter-word/remove", json={"word": "好的"})
         assert resp.json()["code"] != 0
+
+    async def test_add_remove_commit_persisted(self, auth_client: AsyncClient, db_session: AsyncSession) -> None:
+        """入池/删词端点必须显式 commit（回归 2026-11-17 生产丢失）。
+
+        get_db 无自动提交; upsert 仅 flush——漏 commit 时请求 200 但请求结束回滚、
+        词条永不落库。同 session 的 list 用例（read-your-own-writes）掩盖过该缺陷,
+        此处以 commit spy 直接锁定端点行为。
+        """
+        from unittest.mock import patch
+
+        word = f"落库{__name__.split('.')[-1][-4:]}"
+        with patch.object(db_session, "commit", wraps=db_session.commit) as add_spy:
+            resp = await auth_client.post("/reply-timeout/filter-word/add", json={"word": word})
+            assert resp.json()["code"] == 0
+            add_spy.assert_called()
+
+        with patch.object(db_session, "commit", wraps=db_session.commit) as remove_spy:
+            resp = await auth_client.post("/reply-timeout/filter-word/remove", json={"word": word})
+            assert resp.json()["code"] == 0
+            remove_spy.assert_called()

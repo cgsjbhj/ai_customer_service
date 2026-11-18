@@ -46,6 +46,13 @@ function cstDateTimeString(iso: string | null | undefined): string {
   return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ')
 }
 
+// 首条客户消息毫秒时间戳 → 北京时间「YYYY-MM-DD HH:mm:ss」（固定 +8, 与本页时间口径一致）
+// 展示口径：超时判定起点 = 触发回合的首条客户消息（first_at）, 而非提醒/会话时间
+function cstMsDateTimeString(ms: number | null | undefined): string {
+  if (!ms) return ''
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ')
+}
+
 // 查看消息（spec: timeout-message-context）：跳转聊天记录页深链, 按群+首条消息日期+时间锚点定位
 function viewMessages(row: TimeoutEventItem): void {
   void router.push({
@@ -77,7 +84,24 @@ function poolDisabled(row: TimeoutEventItem): boolean {
 }
 
 async function togglePool(row: TimeoutEventItem, checked: boolean): Promise<void> {
-  if (!checked || poolDisabled(row)) return // 取消勾选不动作（词条经词库删除）
+  if (poolDisabled(row)) return
+  const word = (row.excerpt ?? '').trim()
+  if (!word) return
+  if (!checked) {
+    // 取消勾选 = 移出过滤池（预置词库只读, 后端拒绝并提示）
+    try {
+      const res = await removeFilterWord(word)
+      if (res.removed) {
+        pooledWords.value.delete(word)
+        message.success(`已移出过滤池：${word}`)
+      } else {
+        message.warning('词条不在过滤池中')
+      }
+    } catch (e: any) {
+      message.error('移出失败: ' + (e?.message ?? e))
+    }
+    return
+  }
   try {
     const res = await addFilterWord(row.excerpt ?? '')
     pooledWords.value.add(res.word)
@@ -148,6 +172,13 @@ const columns = computed<DataTableColumns<TimeoutEventItem>>(() => [
     render: (r) => h(NTag, { type: 'info', size: 'small', round: true }, { default: () => r.staff_name || r.staff_wx_id }),
   },
   { title: '规则', key: 'rule_name', width: 130, render: (r) => `${r.rule_name}（${Math.ceil(r.threshold_seconds / 60)}分钟）` },
+  {
+    // 提问时间 = 触发超时判定的首条客户消息时间（first_at）, 与提醒时间区分避免误读为会话开始
+    title: '提问时间',
+    key: 'first_at',
+    width: 160,
+    render: (r) => cstMsDateTimeString(r.first_at) || '-',
+  },
   { title: '提醒时间', key: 'reminded_at', width: 160, render: (r) => cstDateTimeString(r.reminded_at) },
   {
     title: '状态',

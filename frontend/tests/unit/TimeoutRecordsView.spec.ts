@@ -138,6 +138,19 @@ describe('TimeoutRecordsView 查看消息入口', () => {
 
     wrapper.unmount()
   })
+
+  it('提问时间列展示首条客户消息（first_at 毫秒）的北京时间, 空值兜底「-」', async () => {
+    // 生产事件 1902：first_at=1794884872244（2026-11-17 11:07:52 北京）——与提醒时间分列, 消除"会话开始"误读
+    const { wrapper, setup } = await mountView()
+    const col = setup.columns.find((c: Record<string, unknown>) => c.key === 'first_at')
+    expect(col, '应存在「提问时间」列').toBeTruthy()
+
+    expect(col.render({ first_at: 1794884872244 })).toBe('2026-11-17 11:07:52')
+    expect(col.render({ first_at: 0 })).toBe('-')
+    expect(col.render({})).toBe('-')
+
+    wrapper.unmount()
+  })
 })
 
 describe('TimeoutRecordsView 过滤词池（spec: timeout-filter-pool）', () => {
@@ -175,6 +188,35 @@ describe('TimeoutRecordsView 过滤词池（spec: timeout-filter-pool）', () =>
 
     expect(replyTimeoutApi.mockAddFilterWord).toHaveBeenCalledTimes(1)
     expect(setup.pooledWords.has('是')).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('取消勾选调 removeFilterWord 并移出过滤池（removed=true 时勾选态同步清除）', async () => {
+    replyTimeoutApi.mockRemoveFilterWord.mockResolvedValue({ word: '是', removed: true })
+    const { wrapper, setup } = await mountView()
+    setup.pooledWords.add('是')
+
+    await setup.togglePool(eventItem(), false)
+    await flushPromises()
+
+    expect(replyTimeoutApi.mockRemoveFilterWord).toHaveBeenCalledWith('是')
+    expect(setup.pooledWords.has('是')).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('取消勾选词条不在池（removed=false）仅提示, 不误删其它勾选态', async () => {
+    replyTimeoutApi.mockRemoveFilterWord.mockResolvedValue({ word: '是', removed: false })
+    const { wrapper, setup } = await mountView()
+    setup.pooledWords.add('是')
+    setup.pooledWords.add('好的')
+
+    await setup.togglePool(eventItem(), false)
+    await flushPromises()
+
+    expect(setup.pooledWords.has('是')).toBe(true) // 未移除
+    expect(setup.pooledWords.has('好的')).toBe(true)
 
     wrapper.unmount()
   })

@@ -123,6 +123,7 @@ async def add_filter_word(
 ) -> ApiResponse[dict]:
     """勾选入池：词条以完全匹配模式进入过滤词库（幂等, 非文本占位拒绝）。"""
     data = await SystemConfigService(db).append_filter_word(req.word, updated_by=user.username)
+    await db.commit()  # get_db 不自动提交, 漏 commit 时 upsert 仅 flush 会在请求结束回滚（2026-11-17 生产入池丢失）
     return success(data)
 
 
@@ -134,4 +135,5 @@ async def remove_filter_word(
 ) -> ApiResponse[dict]:
     """删除自定义过滤词条（预置词库只读）。"""
     data = await SystemConfigService(db).remove_filter_word(req.word, updated_by=user.username)
+    await db.commit()  # 同 add：upsert 仅 flush, 需显式提交（否则删词同样不落库）
     return success(data)

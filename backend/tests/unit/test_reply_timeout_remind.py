@@ -145,7 +145,7 @@ class TestRemindContent:
 
         assert content.startswith("**超时未回复提醒**")
         assert "【客户群A】已等待 16 分钟：何时发货？" in content
-        assert "【wr_2】已等待 2 分钟：[image]" in content  # 90s 向上取整到 2 分钟
+        assert "【wr_2】已等待 1 分钟：[image]" in content  # 90s 向下截断到 1 分钟（不虚报）
 
 
 class TestScanTask:
@@ -280,9 +280,9 @@ class TestRouteAndPushV2:
         ]
         from app.services.reply_timeout_remind import route_and_push_v2
 
-        # 等待 11 分钟: 5 分钟档已过 阈值300+缓冲300, 10 分钟档(600+300=900s)未到点
-        waited_11min_first = NOW_MS - 11 * 60 * 1000
-        turn = self._v2_turn("wr_t", waited_11min_first, [])
+        # 等待 6 分钟: 5 分钟档(300s)已到点, 10 分钟档(600s)未到点（无缓冲直接判阈值）
+        waited_6min_first = NOW_MS - 6 * 60 * 1000
+        turn = self._v2_turn("wr_t", waited_6min_first, [])
         with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
             summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)
 
@@ -315,7 +315,7 @@ class TestRouteAndPushV2:
         ]
         from app.services.reply_timeout_remind import route_and_push_v2
 
-        turn = self._v2_turn("wr_t", NOW_MS - 16 * 60 * 1000, ["fast_a"])  # 甲已提醒; 16 分钟过乙档 600+缓冲300
+        turn = self._v2_turn("wr_t", NOW_MS - 16 * 60 * 1000, ["fast_a"])  # 甲已提醒; 16 分钟过乙档 600
         with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
             summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)
 
@@ -358,7 +358,7 @@ class TestFreshRoomName:
         marks.mark_all_reminded = AsyncMock()
         turn = TimedOutTurn(
             roomid="wr_fresh",
-            first_at=NOW_MS - 1300 * 1000,  # 1300s 过默认档 900+缓冲300（同步周期 5 分钟）
+            first_at=NOW_MS - 1300 * 1000,  # 1300s 过默认档 900
             excerpt="何时发货？",
             room_name="Z（贝）旧名群",
             reminded_wx=[],
@@ -382,19 +382,19 @@ class TestFreshRoomName:
         assert events and events[0].room_name == "1Z（高）新名群"
 
 
-class TestIngestGrace:
-    """采集缓冲（防误报）：判定需超过 阈值+一个采集周期, 容忍增量同步延迟内的回复仍能拦下提醒。
+class TestDirectThresholdRemind:
+    """到点即提醒（2026-11-19 决策移除采集缓冲）：等待 ≥ 阈值即提醒, 无缓冲窗口。
 
-    背景（2026-11-16 生产事件 1443）：回复在阈值内发出但采集周期(5min)未覆盖,
-    扫描轮先于回复入库触发提醒 → 误报。缓冲=CHAT_SYNC_INTERVAL_MINUTES。
+    原缓冲（2026-11-16 生产事件 1443 防误报, 判定推迟一个采集周期）被裁定移除：
+    缓冲导致提醒迟发与「已等待」虚高（实际等待 13min 被统计成 16min）。
     """
 
     @staticmethod
-    def _grace_turn(first_at: int) -> TimedOutTurn:
+    def _due_turn(first_at: int) -> TimedOutTurn:
         return TimedOutTurn(roomid="wr_g", first_at=first_at, excerpt="何时发货？", room_name="客户群A", reminded_wx=[])
 
     @staticmethod
-    def _grace_deps() -> Tuple[Any, Any, Any]:
+    def _deps() -> Tuple[Any, Any, Any]:
         responders = {
             "wr_g": ResponderResolution(responder_wx_user_ids={"staff_a"}, mode="exclusive", responder_staff_ids={1})
         }
@@ -406,13 +406,13 @@ class TestIngestGrace:
         marks.mark_all_reminded = AsyncMock()
         return repo_cls, recorder, marks
 
-    async def test_within_grace_not_reminded(self, db_session) -> None:
-        """到阈值但未过缓冲（300s 档等到 6 分钟）：不提醒不落事件, 回合保留。"""
+    async def test_below_threshold_not_reminded(self, db_session) -> None:
+        """未到阈值（300s 档等到 299s）：不提醒不落事件, 回合保留。"""
         from app.services.reply_timeout_remind import route_and_push_v2
 
-        repo_cls, recorder, marks = self._grace_deps()
+        repo_cls, recorder, marks = self._deps()
         rules = [{"name": "甲-5分钟", "staff_wx_ids": ["staff_a"], "threshold_seconds": 300}]
-        turn = self._grace_turn(NOW_MS - 6 * 60 * 1000)  # 360s: ≥300 但 <300+300
+        turn = self._due_turn(NOW_MS - 299 * 1000)  # 299s < 300
 
         with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
             summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)
@@ -421,16 +421,16 @@ class TestIngestGrace:
         assert recorder.calls == []
         marks.mark_all_reminded.assert_not_awaited()
 
-    async def test_past_grace_reminded(self, db_session) -> None:
-        """超过阈值+缓冲（300s 档等到 12 分钟）：正常提醒, 事件阈值仍记规则档 300s。"""
+    async def test_reached_threshold_reminded(self, db_session) -> None:
+        """到点即提醒（300s 档等到 6 分钟）：正常提醒, 事件阈值仍记规则档 300s。"""
         from sqlalchemy import select
 
         from app.models.reply_timeout_event import ReplyTimeoutEvent
         from app.services.reply_timeout_remind import route_and_push_v2
 
-        repo_cls, recorder, marks = self._grace_deps()
+        repo_cls, recorder, marks = self._deps()
         rules = [{"name": "甲-5分钟", "staff_wx_ids": ["staff_a"], "threshold_seconds": 300}]
-        turn = self._grace_turn(NOW_MS - 12 * 60 * 1000)  # 720s: ≥300+300
+        turn = self._due_turn(NOW_MS - 6 * 60 * 1000)  # 360s ≥ 300, 无缓冲直接到点
 
         with patch("app.services.reply_timeout_remind.RoomBindingRepository", repo_cls):
             summary = await route_and_push_v2(db_session, [turn], NOW_MS, rules, 900, push=recorder, state=marks)

@@ -170,9 +170,11 @@ class SystemConfigService:
         updated_by: Optional[str] = None,
     ) -> Tuple[List[Any], List[Any]]:
         """
-        保存超时规则集与白名单（整体替换；在职/阈值/mode 校验非法整体拒绝）。
+        保存超时规则集与白名单（整体替换；在职/阈值/mode/范围字段校验非法整体拒绝；
+        范围绑定归一——新旧关键词合并去空去重仅写 room_keywords, 并回写 legacy 首关键词）。
 
-        :param rules: 规则集 [{name, staff_wx_ids, threshold_seconds, room_keyword?, schedule?, notify_wx_ids?}]
+        :param rules: 规则集 [{name, staff_wx_ids, threshold_seconds, room_keywords?, room_keyword?,
+                               owner_wx_ids?, schedule?, notify_wx_ids?}]
         :type rules: List[Dict[str, Any]]
         :param whitelist: 自定义白名单 [{word, mode: contains|exact}]
         :type whitelist: List[Dict[str, Any]]
@@ -180,7 +182,7 @@ class SystemConfigService:
         :type updated_by: Optional[str]
         :return: (rules, whitelist)
         :rtype: Tuple[List[Any], List[Any]]
-        :raises AppException: 结构/在职/阈值/模式非法
+        :raises AppException: 结构/在职/阈值/模式/范围字段非法
         """
         all_wx: List[str] = []
         for rule in rules:
@@ -200,6 +202,24 @@ class SystemConfigService:
                     message=f"非法规则（名称必填/阈值 60-3600 秒即 1-60 分钟）: {rule.get('name')}",
                     status_code=400,
                 )
+            # ── 范围绑定校验（spec: reply-timeout-rules「范围字段保存校验」）──
+            room_keywords = rule.get("room_keywords")
+            if room_keywords is not None and (
+                not isinstance(room_keywords, list) or not all(isinstance(k, str) and k.strip() for k in room_keywords)
+            ):
+                raise AppException(
+                    code=400,
+                    message=f"规则 {rule['name']} 群名关键词非法（需非空字符串数组）",
+                    status_code=400,
+                )
+            legacy_keyword = rule.get("room_keyword")
+            if legacy_keyword is not None and not isinstance(legacy_keyword, str):
+                raise AppException(code=400, message=f"规则 {rule['name']} 群名关键词非法", status_code=400)
+            owners = rule.get("owner_wx_ids")
+            if owners is not None:
+                if not isinstance(owners, list) or not all(isinstance(x, str) and x.strip() for x in owners):
+                    raise AppException(code=400, message=f"规则 {rule['name']} 群负责人集合非法", status_code=400)
+                all_wx.extend(owners)
             schedule = rule.get("schedule")
             if schedule is not None:
                 weekdays = schedule.get("weekdays")
@@ -254,6 +274,21 @@ class SystemConfigService:
                 )
             ):
                 raise AppException(code=400, message=f"非法白名单条目: {entry.get('word')}", status_code=400)
+        # ── 范围绑定归一（spec: reply-timeout-rules「规则范围绑定存储契约」）：
+        #    新旧关键词合并 → strip 去空 → 保序去重 → 仅写 room_keywords,
+        #    并回写 legacy room_keyword=首关键词（旧版本引擎/前端回滚时按首关键词近似命中）──
+        normalized_rules: List[Dict[str, Any]] = []
+        for rule in rules:
+            merged = list(rule.get("room_keywords") or [])
+            legacy = str(rule.get("room_keyword", "") or "").strip()
+            if legacy:
+                merged.append(legacy)
+            keywords = [k for k in dict.fromkeys(str(x).strip() for x in merged) if k]
+            new_rule = dict(rule)
+            new_rule["room_keywords"] = keywords
+            new_rule["room_keyword"] = keywords[0] if keywords else ""
+            normalized_rules.append(new_rule)
+        rules = normalized_rules
         staff_map = await StaffRepository(self.repo.db).map_active_by_wx_user_ids(sorted(set(all_wx)))
         missing = [w for w in sorted(set(all_wx)) if w not in staff_map]
         if missing:

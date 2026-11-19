@@ -46,7 +46,9 @@ vi.mock('@/api/modules/binding-sync', () => ({
 const trApi = vi.hoisted(() => ({ mockGet: vi.fn(), mockSave: vi.fn() }))
 const agApi = vi.hoisted(() => ({ mockGet: vi.fn(), mockSave: vi.fn() }))
 
-vi.mock('@/api/modules/reply-timeout', () => ({
+vi.mock('@/api/modules/reply-timeout', async (importOriginal) => ({
+  // normalizeTimeoutRule 为纯函数直接用真实实现, 仅 mock 接口请求
+  ...(await importOriginal<typeof import('@/api/modules/reply-timeout')>()),
   getTimeoutRules: trApi.mockGet,
   saveTimeoutRules: trApi.mockSave,
   getAdminGroupConfig: agApi.mockGet,

@@ -5,7 +5,8 @@
 # @Author: 万思磊
 # @Date: 2026/10/30
 # @Desc: 超时提醒规则引擎 — 分人分档解析（spec: reply-timeout-reminder「超时判定」v2）：
-#        规则 = {名称, 负责人集合, 阈值秒, 可选群名关键词, 可选生效时段, 可选通知对象}；
+#        规则 = {名称, 负责人集合, 阈值秒, 可选范围绑定(群名关键词多选 ∪ 群负责人多选),
+#        可选生效时段, 可选通知对象}；
 #        每人取适用规则最小阈值，无命中回落全局默认；含结束语白名单判定（纯函数）。
 
 from datetime import datetime, timedelta
@@ -128,6 +129,47 @@ def _in_schedule(rule: Dict[str, Any], now: datetime) -> bool:
     return minute >= start_m or minute <= end_m
 
 
+def _rule_keywords(rule: Dict[str, Any]) -> List[str]:
+    """
+    规则生效关键词集合：多选 room_keywords ∪ 旧单值 room_keyword（读兼容, spec: reply-timeout-rules）。
+
+    :param rule: 规则字典
+    :type rule: Dict[str, Any]
+    :return: 去空去重（保序）后的关键词列表
+    :rtype: List[str]
+    """
+    raw = rule.get("room_keywords")
+    keywords = [str(k).strip() for k in raw if isinstance(k, str) and str(k).strip()] if isinstance(raw, list) else []
+    legacy = str(rule.get("room_keyword", "") or "").strip()
+    if legacy:
+        keywords.append(legacy)
+    return list(dict.fromkeys(keywords))
+
+
+def _scope_hit(rule: Dict[str, Any], room_name: str, bound_staff: List[str]) -> bool:
+    """
+    规则范围命中（spec: reply-timeout-rules「范围命中判定」）：
+    关键词命中（群名包含任一关键词）∪ 负责人命中（群绑定负责人含任一所选负责人）；
+    两者均缺省/为空 = 全部群。负责人命中依赖群绑定关系, 未绑定群仅可关键词命中。
+
+    :param rule: 规则字典
+    :type rule: Dict[str, Any]
+    :param room_name: 群名（关键词匹配用）
+    :type room_name: str
+    :param bound_staff: 该群绑定负责人 wx 列表
+    :type bound_staff: List[str]
+    :return: 是否命中
+    :rtype: bool
+    """
+    keywords = _rule_keywords(rule)
+    owners = rule.get("owner_wx_ids") or []
+    if not keywords and not owners:
+        return True
+    if any(kw in room_name for kw in keywords):
+        return True
+    return any(wx in bound_staff for wx in owners)
+
+
 def resolve_tiers(
     room_name: str,
     bound_staff: List[str],
@@ -155,15 +197,13 @@ def resolve_tiers(
     result: Dict[str, Tuple[int, str, Optional[List[str]]]] = {}
     for wx in bound_staff:
         best: Optional[Tuple[int, str, Optional[List[str]]]] = None
-        keyword = ""
         for rule in rules:
             if rule.get("type") == "duty":
                 continue  # 值班规则不参与绑定人档位（spec: reply-timeout-duty-rule）
             staff = rule.get("staff_wx_ids") or []
             if wx not in staff:
                 continue
-            kw = str(rule.get("room_keyword", "") or "")
-            if kw and kw not in room_name:
+            if not _scope_hit(rule, room_name, bound_staff):
                 continue
             if not _in_schedule(rule, now):
                 continue
@@ -174,28 +214,30 @@ def resolve_tiers(
                 notify = rule.get("notify_wx_ids")
                 notify_to = notify if isinstance(notify, list) and notify else None
                 best = (threshold, str(rule.get("name") or "规则"), notify_to)
-            keyword = kw
         if best is None:
             result[wx] = (default_threshold, "默认", None)
         else:
-            _ = keyword
             result[wx] = best
     return result
 
 
 def resolve_duty(
     room_name: str,
+    bound_staff: List[str],
     rules: List[Dict[str, Any]],
     now: datetime,
 ) -> List[Tuple[int, str, List[str]]]:
     """
     解析当前生效的值班规则列表（spec: reply-timeout-duty-rule「值班规则判定」）。
 
-    值班规则（type=duty）按群独立于绑定人：群名关键词命中（留空=全部）且生效时段内
+    值班规则（type=duty）按群独立于绑定人：范围命中（关键词多选 ∪ 群负责人多选,
+    均留空=全部群, spec: reply-timeout-rules「范围命中判定」）且生效时段内
     的规则返回 (阈值秒, 规则名, 值班对象 wx 列表)；提醒对象不受群绑定并集约束。
 
     :param room_name: 群名（关键词匹配用）
     :type room_name: str
+    :param bound_staff: 该群绑定负责人 wx 列表（负责人范围命中用）
+    :type bound_staff: List[str]
     :param rules: 规则集
     :type rules: List[Dict[str, Any]]
     :param now: 当前时间（任意时区, 内部转北京）
@@ -207,8 +249,7 @@ def resolve_duty(
     for rule in rules:
         if rule.get("type") != "duty":
             continue
-        kw = str(rule.get("room_keyword", "") or "")
-        if kw and kw not in room_name:
+        if not _scope_hit(rule, room_name, bound_staff):
             continue
         if not _in_schedule(rule, now):
             continue

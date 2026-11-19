@@ -294,7 +294,7 @@ async def route_and_push_v2(
             await state.mark_person_reminded(turn.roomid, wx)
             reminded_pairs += 1
         # ── 值班规则路由（spec: reply-timeout-duty-rule）：提醒对象不受绑定并集约束 ──
-        duty_tiers = resolve_duty(turn.room_name or turn.roomid, rules, now_dt)
+        duty_tiers = resolve_duty(turn.room_name or turn.roomid, bound, rules, now_dt)
         for threshold_s, rule_name, duty_targets in duty_tiers:
             for wx in duty_targets:
                 if wx in turn.reminded_wx:

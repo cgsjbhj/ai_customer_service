@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  NAutoComplete,
   NButton,
   NCard,
   NCheckbox,
@@ -30,7 +29,7 @@ import {
 } from '@/api/modules/system-config'
 import { getBindingRules, getBindingSyncStatus, saveBindingMode, saveBindingRules } from '@/api/modules/binding-sync'
 import type { BindingRule } from '@/api/modules/binding-sync'
-import { getAdminGroupConfig, getTimeoutRules, saveAdminGroupConfig, saveTimeoutRules } from '@/api/modules/reply-timeout'
+import { getAdminGroupConfig, getTimeoutRules, normalizeTimeoutRule, saveAdminGroupConfig, saveTimeoutRules } from '@/api/modules/reply-timeout'
 import type { TimeoutRule, WhitelistEntry } from '@/api/modules/reply-timeout'
 import { listStaff } from '@/api/modules/staff'
 import type { StaffPublic } from '@/api/modules/staff'
@@ -121,14 +120,10 @@ const drawerMaxWidth = computed(() => Math.min(1280, Math.floor(window.innerWidt
 const trDrawerShow = ref(false)
 const trDrawerWidth = ref(760)
 
-// 群名关键词候选（抽屉打开时拉取一次群名列表，输入时子串过滤；关键词语义=群名包含才命中）
+// 群名关键词候选（抽屉打开时拉取一次群名列表；关键词多选可搜候选也可自由输入, 语义=群名包含任一即命中）
 const roomNames = ref<string[]>([])
 
-function roomNameSuggest(value: string): { label: string; value: string }[] {
-  const kw = (value || '').trim()
-  const source = kw ? roomNames.value.filter((n) => n.includes(kw)) : roomNames.value
-  return source.slice(0, 20).map((n) => ({ label: n, value: n }))
-}
+const roomNameOptions = computed(() => roomNames.value.map((n) => ({ label: n, value: n })))
 
 async function loadRoomNames(): Promise<void> {
   if (roomNames.value.length) return
@@ -150,14 +145,8 @@ async function loadTr(): Promise<void> {
   trLoading.value = true
   try {
     const res = await getTimeoutRules()
-    // 类型归一（旧数据无 type 视为普通）+ 集合字段独立拷贝，避免编辑串引用
-    trRules.value = res.rules.map((r) => ({
-      ...r,
-      type: r.type ?? 'normal',
-      staff_wx_ids: [...(r.staff_wx_ids ?? [])],
-      notify_wx_ids: r.notify_wx_ids ? [...r.notify_wx_ids] : undefined,
-      schedule: r.schedule ? { ...r.schedule, weekdays: [...(r.schedule.weekdays ?? [])] } : undefined,
-    })) as TimeoutRule[]
+    // 类型/范围字段归一（旧数据无 type 视为普通, 旧单值关键词并入多选）+ 集合字段独立拷贝，避免编辑串引用
+    trRules.value = res.rules.map(normalizeTimeoutRule)
     trWhitelist.value = res.whitelist.map((w) => ({ ...w }))
   } finally {
     trLoading.value = false
@@ -165,7 +154,7 @@ async function loadTr(): Promise<void> {
 }
 
 function addTrRule(): void {
-  trRules.value.push({ name: '', type: 'normal', staff_wx_ids: [], threshold_seconds: 300 })
+  trRules.value.push({ name: '', type: 'normal', staff_wx_ids: [], threshold_seconds: 300, room_keywords: [], owner_wx_ids: [] })
 }
 
 // ── 规则类型 / 生效时段编辑（spec: reply-timeout-duty-rule） ──
@@ -528,10 +517,11 @@ onMounted(() => {
       <n-drawer-content title="超时分档规则与结束语白名单" closable>
         <n-space vertical :size="12">
           <n-text depth="3">
-            每条规则 = 类型 × 阈值（可选群名关键词/生效时段）：普通 = 负责人档位（每人取最小阈值, 无命中回落默认档）；
+            每条规则 = 类型 × 阈值（可选范围绑定/生效时段）：普通 = 负责人档位（每人取最小阈值, 无命中回落默认档）；
             值班 = 生效时段内绑定群超时即提醒所选值班对象（不受群绑定约束, 如下班后/周末提醒值班号）。
             时段起止允许起>止（如 18:30→09:00 自起始日跨至次日）, 全部按北京时间判定。
-            群名关键词 = 仅群名包含该词的群命中本规则, 留空 = 全部群（如填「央厨」命中所有群名含「央厨」的群, 输入时有群名候选）。
+            范围绑定 = 群名包含任一关键词、或为所选负责人绑定的群即命中（并集, 如关键词「央厨」+负责人「张三」= 央厨群和张三名下全部群）,
+            均留空 = 全部群；关键词可多选（有群名候选, 也可自由输入）。
             白名单 = 客户消息命中后不开回合（预置"好的/OK/收到"等, 此处补充自定义）。
           </n-text>
           <n-text strong>分档规则</n-text>
@@ -582,13 +572,27 @@ onMounted(() => {
                 style="width: 96px"
                 @update:value="(v: number | null) => (rule.threshold_seconds = (v ?? 5) * 60)"
               />
-              <n-auto-complete
-                :value="rule.room_keyword || ''"
+            </div>
+            <!-- 范围绑定（spec: reply-timeout-rules「范围命中判定」）：群名关键词多选 ∪ 群负责人多选（名下群全部命中） -->
+            <div class="tr-rule-line">
+              <n-select
+                v-model:value="rule.room_keywords"
                 class="grow"
+                multiple
+                filterable
+                tag
                 size="small"
-                placeholder="群名关键词(可选, 如 央厨)"
-                :options="roomNameSuggest(rule.room_keyword || '')"
-                @update:value="(v: string) => (rule.room_keyword = v)"
+                placeholder="群名关键词(多选可选, 如 央厨)"
+                :options="roomNameOptions"
+              />
+              <n-select
+                v-model:value="rule.owner_wx_ids"
+                class="grow"
+                multiple
+                filterable
+                size="small"
+                placeholder="群负责人(多选, 名下群全部命中)"
+                :options="staffOptions"
               />
             </div>
             <!-- 生效时段（spec: reply-timeout-duty-rule）：星期复选组 + 快捷键 + 起止时间下拉（支持跨零点） -->

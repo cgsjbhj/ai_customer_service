@@ -4,14 +4,15 @@
 # @File: test_system_config_service.py
 # @Author: 万思磊
 # @Date: 2026/10/27
-# @Desc: 动态配置服务单测 — 默认回落 / 写读往返 / 值域校验 / 软删行复活复用 key
-#        （spec: system-config「动态配置存取」「超时配置项」）
+# @Desc: 动态配置服务单测 — 默认回落 / 写读往返 / 值域校验 / 软删行复活复用 key / 超时规则范围字段校验与归一
+#        （spec: system-config「动态配置存取」「超时配置项」, spec: reply-timeout-rules「范围字段保存校验」）
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppException
+from app.models.staff import Staff
 from app.models.system_config import SystemConfig
 from app.repositories.system_config import SystemConfigRepository
 from app.services.system_config_service import (
@@ -105,7 +106,7 @@ class TestFilterPool:
         assert added == {"word": "是", "added": True}
 
         words = await service.list_filter_words()
-        assert "是" == words["custom"][-1]["word"]
+        assert words["custom"][-1]["word"] == "是"
         assert words["custom"][-1]["mode"] == "exact"
         assert words["custom"][-1]["source"] == "timeout_record"
         assert "好的" in words["preset"]
@@ -150,3 +151,102 @@ class TestFilterPool:
 
         assert is_whitelisted("是", whitelist) is True
         assert is_whitelisted("是否发货", whitelist) is False  # exact 模式不误伤
+
+
+class TestTimeoutRulesScopeSave:
+    """超时规则范围字段保存（spec: reply-timeout-rules「范围字段保存校验」「规则范围绑定存储契约」）。"""
+
+    async def test_scope_saved_and_normalized(self, db_session: AsyncSession) -> None:
+        """范围字段合法保存：关键词与旧值合并去重, 回写 legacy 首关键词, owner 原样入库。"""
+        db_session.add(Staff(wx_user_id="t_zhang", name="张三", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        rules, _ = await service.save_timeout_rules(
+            [
+                {
+                    "name": "范围档",
+                    "staff_wx_ids": ["t_zhang"],
+                    "threshold_seconds": 300,
+                    "room_keywords": ["央厨", "生鲜", "生鲜"],
+                    "room_keyword": "门店",
+                    "owner_wx_ids": ["t_zhang"],
+                }
+            ],
+            [],
+            updated_by="op",
+        )
+
+        assert rules[0]["room_keywords"] == ["央厨", "生鲜", "门店"]
+        assert rules[0]["room_keyword"] == "央厨"  # legacy 首关键词回写（回滚兜底）
+        assert rules[0]["owner_wx_ids"] == ["t_zhang"]
+        stored_rules, _ = await service.get_timeout_rules()
+        assert stored_rules[0]["room_keywords"] == ["央厨", "生鲜", "门店"]
+
+    async def test_legacy_only_rule_normalized(self, db_session: AsyncSession) -> None:
+        """旧格式规则（仅单值 room_keyword）保存后归一为多选格式。"""
+        db_session.add(Staff(wx_user_id="t_li", name="李四", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        rules, _ = await service.save_timeout_rules(
+            [{"name": "旧档", "staff_wx_ids": ["t_li"], "threshold_seconds": 300, "room_keyword": "央厨"}],
+            [],
+        )
+
+        assert rules[0]["room_keywords"] == ["央厨"]
+        assert rules[0]["room_keyword"] == "央厨"
+
+    async def test_cleared_keywords_not_resurrected(self, db_session: AsyncSession) -> None:
+        """清空关键词保存（无 legacy 字段）：存储为空列表 + 空 legacy, 不复活旧值。"""
+        db_session.add(Staff(wx_user_id="t_wang", name="王五", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        rules, _ = await service.save_timeout_rules(
+            [{"name": "全群档", "staff_wx_ids": ["t_wang"], "threshold_seconds": 300, "room_keywords": []}],
+            [],
+        )
+
+        assert rules[0]["room_keywords"] == []
+        assert rules[0]["room_keyword"] == ""
+
+    async def test_owner_inactive_rejected_whole(self, db_session: AsyncSession) -> None:
+        """群负责人离职/不存在：整体拒绝, 原配置不变。"""
+        db_session.add(Staff(wx_user_id="t_ok", name="在职", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        with pytest.raises(AppException) as exc:
+            await service.save_timeout_rules(
+                [
+                    {
+                        "name": "幽灵负责人",
+                        "staff_wx_ids": ["t_ok"],
+                        "threshold_seconds": 300,
+                        "owner_wx_ids": ["__ghost_owner__"],
+                    }
+                ],
+                [],
+            )
+        assert "__ghost_owner__" in str(exc.value)
+
+        rules, _ = await service.get_timeout_rules()
+        assert rules == []
+
+    async def test_invalid_keywords_rejected_whole(self, db_session: AsyncSession) -> None:
+        """关键词条目空白/非字符串/集合结构非法：整体拒绝。"""
+        db_session.add(Staff(wx_user_id="t_kw", name="关键词员工", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        base = {"name": "档", "staff_wx_ids": ["t_kw"], "threshold_seconds": 300}
+        for bad_keywords in ([""], ["  "], [123], "央厨"):
+            with pytest.raises(AppException):
+                await service.save_timeout_rules([{**base, "room_keywords": bad_keywords}], [])
+
+        with pytest.raises(AppException):
+            await service.save_timeout_rules([{**base, "owner_wx_ids": "t_kw"}], [])
+
+        rules, _ = await service.get_timeout_rules()
+        assert rules == []

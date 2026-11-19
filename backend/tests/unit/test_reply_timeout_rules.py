@@ -4,8 +4,8 @@
 # @File: test_reply_timeout_rules.py
 # @Author: 万思磊
 # @Date: 2026/10/30
-# @Desc: 超时规则引擎单测 — 分人分档 / 关键词限定 / 时段 / 通知对象 / 默认回落 / 白名单
-#        （spec: reply-timeout-rules「超时判定」「结束语白名单」）
+# @Desc: 超时规则引擎单测 — 分人分档 / 范围绑定（关键词多选 ∪ 群负责人）/ 时段 / 通知对象 / 默认回落 / 白名单
+#        （spec: reply-timeout-rules「超时判定」「范围命中判定」「结束语白名单」）
 
 from datetime import datetime
 from typing import Any, Dict, List
@@ -78,6 +78,92 @@ class TestResolveTiers:
     def test_min_tier_wins_per_person(self) -> None:
         """同人多规则取最小阈值。"""
         assert _resolve(["luyu"], room_name="VIP大客户群")["luyu"][0] == 180
+
+
+class TestScopeHit:
+    """范围命中判定（spec: reply-timeout-rules「范围命中判定」）：关键词多选 ∪ 群负责人。"""
+
+    def test_multi_keywords_any_hit(self) -> None:
+        """多关键词任一群名包含即命中：央厨/生鲜命中, 门店群不命中。"""
+        rules = [
+            {"name": "多关键词", "staff_wx_ids": ["a"], "threshold_seconds": 300, "room_keywords": ["央厨", "生鲜"]}
+        ]
+        assert _resolve(["a"], room_name="央厨-1号群", rules=rules)["a"][0] == 300
+        assert _resolve(["a"], room_name="生鲜直营群", rules=rules)["a"][0] == 300
+        assert _resolve(["a"], room_name="门店售后期群", rules=rules)["a"] == (900, "默认", None)
+
+    def test_owner_scope_hits_all_bound_rooms(self) -> None:
+        """负责人名下群全部命中（无论群名）：张三绑定的两群命中, 未绑定群不命中。"""
+        rules = [{"name": "张三名下", "staff_wx_ids": ["a"], "threshold_seconds": 300, "owner_wx_ids": ["zhang"]}]
+        assert _resolve(["a", "zhang"], room_name="门店售后期群", rules=rules)["a"][0] == 300
+        assert _resolve(["a", "zhang"], room_name="物流协调群", rules=rules)["a"][0] == 300
+        assert _resolve(["a", "li"], room_name="物流协调群", rules=rules)["a"] == (900, "默认", None)
+
+    def test_keywords_union_owners(self) -> None:
+        """关键词 ∪ 负责人并集：央厨群命中, 李四绑定的非央厨群也命中, 其余不命中。"""
+        rules = [
+            {
+                "name": "并集",
+                "staff_wx_ids": ["a"],
+                "threshold_seconds": 300,
+                "room_keywords": ["央厨"],
+                "owner_wx_ids": ["li"],
+            }
+        ]
+        assert _resolve(["a"], room_name="央厨-1号群", rules=rules)["a"][0] == 300
+        assert _resolve(["a", "li"], room_name="物流协调群", rules=rules)["a"][0] == 300
+        assert _resolve(["a"], room_name="物流协调群", rules=rules)["a"] == (900, "默认", None)
+
+    def test_empty_scope_hits_all_rooms(self) -> None:
+        """关键词与负责人均缺省 = 全部群（旧口径兼容）。"""
+        rules = [
+            {"name": "全群", "staff_wx_ids": ["a"], "threshold_seconds": 300, "room_keywords": [], "owner_wx_ids": []}
+        ]
+        assert _resolve(["a"], room_name="任意群", rules=rules)["a"][0] == 300
+
+    def test_legacy_single_keyword_compat(self) -> None:
+        """旧单值 room_keyword 按 [room_keyword] 解析（读兼容）。"""
+        rules = [{"name": "旧格式", "staff_wx_ids": ["a"], "threshold_seconds": 300, "room_keyword": "央厨"}]
+        assert _resolve(["a"], room_name="央厨-1号群", rules=rules)["a"][0] == 300
+        assert _resolve(["a"], room_name="生鲜群", rules=rules)["a"] == (900, "默认", None)
+
+    def test_keywords_merged_with_legacy(self) -> None:
+        """room_keywords 与旧 room_keyword 并存时合并（保存归一前的中间态兼容）。"""
+        rules = [
+            {
+                "name": "合并",
+                "staff_wx_ids": ["a"],
+                "threshold_seconds": 300,
+                "room_keywords": ["生鲜"],
+                "room_keyword": "央厨",
+            }
+        ]
+        assert _resolve(["a"], room_name="央厨-1号群", rules=rules)["a"][0] == 300
+        assert _resolve(["a"], room_name="生鲜群", rules=rules)["a"][0] == 300
+
+    def test_duty_owner_scope_requires_binding(self) -> None:
+        """值班规则负责人范围：未绑定群不因负责人命中, 关键词命中不受影响。"""
+        from app.services.reply_timeout_rules import resolve_duty
+
+        rules = [
+            {
+                "type": "duty",
+                "name": "张三值班",
+                "threshold_seconds": 300,
+                "owner_wx_ids": ["zhang"],
+                "notify_wx_ids": ["d"],
+            },
+            {
+                "type": "duty",
+                "name": "央厨值班",
+                "threshold_seconds": 300,
+                "room_keywords": ["央厨"],
+                "notify_wx_ids": ["d"],
+            },
+        ]
+        assert resolve_duty("物流协调群", ["zhang"], rules, NOW) == [(300, "张三值班", ["d"])]
+        assert resolve_duty("物流协调群", [], rules, NOW) == []  # 未绑定群无负责人命中
+        assert resolve_duty("央厨-1号群", [], rules, NOW) == [(300, "央厨值班", ["d"])]  # 关键词仍命中
 
 
 class TestMinThreshold:
@@ -201,7 +287,7 @@ class TestResolveDuty:
                 "notify_wx_ids": ["duty_a", "duty_b"],
             },
         ]
-        duty = resolve_duty("客户群A", rules, self.NOW)
+        duty = resolve_duty("客户群A", ["zhang"], rules, self.NOW)
         assert duty == [(1200, "命中", ["duty_a", "duty_b"])]
 
     def test_resolve_tiers_skips_duty_rules(self) -> None:

@@ -367,6 +367,8 @@ onMounted(() => {
           />
           <n-text depth="3">客户消息超过该时长未获有效回复即提醒（1-60 分钟）</n-text>
         </n-space>
+        <!-- 阈值与分档规则同源同份：提醒与日报超时统计同时生效（spec: chat-reply-timeout-metric） -->
+        <n-text depth="3">该阈值与分档规则同时作用于超时提醒与日报超时统计；提醒开关仅控制推送，日报统计不受影响</n-text>
         <n-space align="center" :size="8">
           <n-button type="primary" :loading="saving" @click="onSave">保存</n-button>
           <n-button size="small" ghost @click="openTrDrawer">分档规则与白名单</n-button>

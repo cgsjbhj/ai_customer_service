@@ -46,6 +46,7 @@ async def main() -> None:
     start_day = date.today() - timedelta(days=DAYS)
     days = [start_day + timedelta(days=i) for i in range(DAYS)]
     pairing = ReplyPairingService()
+    # 离线对账脚本保持 env 阈值口径（无控制中心会话上下文）；线上日报判定走控制中心（spec: chat-reply-timeout-metric）
     spec = TimeoutSpecification(settings.CHAT_ANALYSIS_TIMEOUT_SECONDS)
 
     async with AsyncSessionLocal() as db:

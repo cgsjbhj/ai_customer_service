@@ -5,12 +5,18 @@
 # @Author: 万思磊
 # @Date: 2026/10/30
 # @Desc: 超时规则引擎单测 — 分人分档 / 范围绑定（关键词多选 ∪ 群负责人）/ 时段 / 通知对象 / 默认回落 / 白名单
-#        （spec: reply-timeout-rules「超时判定」「范围命中判定」「结束语白名单」）
+#        / 日报生效阈值同源解析（spec: reply-timeout-rules「超时判定」「范围命中判定」「结束语白名单」；
+#        spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）
 
 from datetime import datetime
 from typing import Any, Dict, List
 
-from app.services.reply_timeout_rules import is_whitelisted, min_threshold_ms, resolve_tiers
+from app.services.reply_timeout_rules import (
+    is_whitelisted,
+    min_threshold_ms,
+    resolve_report_threshold_seconds,
+    resolve_tiers,
+)
 
 NOW = datetime(2026, 10, 30, 10, 0, 0)  # 周五 10:00
 
@@ -78,6 +84,84 @@ class TestResolveTiers:
     def test_min_tier_wins_per_person(self) -> None:
         """同人多规则取最小阈值。"""
         assert _resolve(["luyu"], room_name="VIP大客户群")["luyu"][0] == 180
+
+
+class TestResolveReportThreshold:
+    """日报生效阈值解析（spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）。"""
+
+    @staticmethod
+    def _resolve_report(
+        bound: List[str],
+        judge_wx_id: Any,
+        room_name: str = "普通群",
+        rules: Any = None,
+        at: datetime = NOW,
+    ) -> int:
+        return resolve_report_threshold_seconds(
+            room_name, bound, rules if rules is not None else RULES, at, 900, judge_wx_id
+        )
+
+    def test_answered_takes_responder_tier(self) -> None:
+        """已回复事件按实际回复人档位判定：陆羽 300、张志高 600。"""
+        assert self._resolve_report(["luyu", "zhangzhigao"], "luyu") == 300
+        assert self._resolve_report(["luyu", "zhangzhigao"], "zhangzhigao") == 600
+
+    def test_unanswered_takes_min_tier(self) -> None:
+        """未回复事件（judge=None）取绑定集合最小档：min(300, 600)=300。"""
+        assert self._resolve_report(["luyu", "zhangzhigao"], None) == 300
+
+    def test_sole_owner_tier_equals_min(self) -> None:
+        """独占群绑定恰 1 人：最小档即该人档位。"""
+        assert self._resolve_report(["zhangzhigao"], None) == 600
+
+    def test_unknown_judge_falls_to_min_tier(self) -> None:
+        """judge 未命中绑定集（异常数据兜底）取最小档。"""
+        assert self._resolve_report(["luyu", "zhangzhigao"], "wx_stranger") == 300
+
+    def test_unbound_room_falls_back_default(self) -> None:
+        """未绑定群回落全局默认 900。"""
+        assert self._resolve_report([], "luyu") == 900
+        assert self._resolve_report([], None) == 900
+
+    def test_schedule_anchored_at_question_time(self) -> None:
+        """生效时段按问题时间锚定：工作日 10:00 命中 420 档，夜间回落 900。"""
+        assert self._resolve_report(["tangbei"], "tangbei", at=datetime(2026, 10, 30, 10, 0, 0)) == 420
+        assert self._resolve_report(["tangbei"], "tangbei", at=datetime(2026, 10, 30, 20, 0, 0)) == 900
+
+    def test_cross_midnight_window_tail_hits(self) -> None:
+        """跨零点时段尾段命中：周五 18:30-09:00 窗口覆盖周六 08:00 的问题。"""
+        rules = [
+            {
+                "name": "夜班档",
+                "staff_wx_ids": ["a"],
+                "threshold_seconds": 300,
+                "schedule": {"weekdays": [1, 2, 3, 4, 5], "start": "18:30", "end": "09:00"},
+            }
+        ]
+        at_tail = datetime.fromisoformat("2026-11-14T08:00:00+08:00")  # 周六清晨（周五窗口跨来）
+        at_day = datetime.fromisoformat("2026-11-14T10:00:00+08:00")  # 周六白天（窗口已结束）
+        assert self._resolve_report(["a"], "a", rules=rules, at=at_tail) == 300
+        assert self._resolve_report(["a"], "a", rules=rules, at=at_day) == 900
+
+    def test_duty_rule_excluded(self) -> None:
+        """值班规则不参与日报判定：更低阈值的 duty 规则不拉低档位。"""
+        rules = [
+            {"type": "duty", "name": "值班", "threshold_seconds": 60, "notify_wx_ids": ["a"]},
+            {"name": "普通档", "staff_wx_ids": ["a"], "threshold_seconds": 600},
+        ]
+        assert self._resolve_report(["a"], "a", rules=rules) == 600
+        assert self._resolve_report(["a"], None, rules=rules) == 600
+
+    def test_invalid_threshold_falls_back_default(self) -> None:
+        """非法阈值规则跳过，已回复/未回复均回落全局默认 900。"""
+        rules = [{"name": "坏规则", "staff_wx_ids": ["a"], "threshold_seconds": "300"}]
+        assert self._resolve_report(["a"], "a", rules=rules) == 900
+        assert self._resolve_report(["a"], None, rules=rules) == 900
+
+    def test_no_rule_uses_default_per_person(self) -> None:
+        """无规则命中：各绑定人均为默认档。"""
+        assert self._resolve_report(["nobody"], "nobody") == 900
+        assert self._resolve_report(["nobody"], None) == 900
 
 
 class TestScopeHit:

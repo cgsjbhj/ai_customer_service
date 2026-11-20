@@ -116,6 +116,7 @@ async def backfill_is_timeout(db) -> int:
     :return: 更新行数
     :rtype: int
     """
+    # 离线回填脚本保持 env 阈值口径（无控制中心会话上下文）；线上日报判定走控制中心（spec: chat-reply-timeout-metric）
     threshold = settings.CHAT_ANALYSIS_TIMEOUT_SECONDS
     result = await db.execute(
         update(ChatAnalysisReplyEvent)

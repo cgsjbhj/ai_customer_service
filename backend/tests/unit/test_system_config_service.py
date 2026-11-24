@@ -5,7 +5,9 @@
 # @Author: 万思磊
 # @Date: 2026/10/27
 # @Desc: 动态配置服务单测 — 默认回落 / 写读往返 / 值域校验 / 软删行复活复用 key / 超时规则范围字段校验与归一
-#        （spec: system-config「动态配置存取」「超时配置项」, spec: reply-timeout-rules「范围字段保存校验」）
+#        / 日报超时独立配置（回落/校验/归一/与提醒键互不影响）
+#        （spec: system-config「动态配置存取」「超时配置项」, spec: reply-timeout-rules「范围字段保存校验」；
+#        spec: chat-reply-timeout-metric「日报超时独立配置」）
 
 import pytest
 from sqlalchemy import select
@@ -19,6 +21,8 @@ from app.services.system_config_service import (
     DEFAULT_ENABLED,
     DEFAULT_THRESHOLD_SECONDS,
     KEY_ENABLED,
+    KEY_REPORT_TIMEOUT_RULES,
+    KEY_REPORT_TIMEOUT_THRESHOLD,
     KEY_THRESHOLD,
     SystemConfigService,
 )
@@ -250,3 +254,130 @@ class TestTimeoutRulesScopeSave:
 
         rules, _ = await service.get_timeout_rules()
         assert rules == []
+
+
+class TestReportTimeoutConfig:
+    """日报超时独立配置（spec: chat-reply-timeout-metric「日报超时独立配置」）。
+
+    回落 / 阈值校验 / 规则归一与 duty 拒绝 / 与提醒键互不影响。
+    """
+
+    async def test_unconfigured_falls_back_to_defaults(self, db_session: AsyncSession) -> None:
+        """未写入过的键: 回落 900 阈值 + 空规则。"""
+        config = await SystemConfigService(db_session).get_report_timeout_config()
+
+        assert config.threshold_seconds == DEFAULT_THRESHOLD_SECONDS
+        assert config.rules == []
+
+    async def test_threshold_save_roundtrip_and_validation(self, db_session: AsyncSession) -> None:
+        """阈值写读往返 + 越界整体拒绝原值不变 + 损坏值读侧回落。"""
+        service = SystemConfigService(db_session)
+
+        assert await service.save_report_timeout_threshold(600, updated_by="admin") == 600
+        config = await service.get_report_timeout_config()
+        assert config.threshold_seconds == 600
+
+        for bad in (0, -60, 3601, "300"):  # type: ignore[misc]
+            with pytest.raises(AppException):
+                await service.save_report_timeout_threshold(bad)  # type: ignore[arg-type]
+        assert (await service.get_report_timeout_config()).threshold_seconds == 600
+
+        row = (
+            (await db_session.execute(select(SystemConfig).where(SystemConfig.key == KEY_REPORT_TIMEOUT_THRESHOLD)))
+            .scalars()
+            .first()
+        )
+        assert row is not None
+        row.value = "99999"  # 越界损坏值
+        assert (await service.get_report_timeout_config()).threshold_seconds == DEFAULT_THRESHOLD_SECONDS
+
+    async def test_rules_saved_normalized_and_notify_dropped(self, db_session: AsyncSession) -> None:
+        """规则合法保存：范围归一（关键词合并去重 + legacy 回写）, notify 字段丢弃。"""
+        db_session.add(Staff(wx_user_id="t_r1", name="日报员工", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        rules = await service.save_report_timeout_rules(
+            [
+                {
+                    "name": "日报档",
+                    "staff_wx_ids": ["t_r1"],
+                    "threshold_seconds": 1800,
+                    "room_keywords": ["央厨", "生鲜", "生鲜"],
+                    "room_keyword": "门店",
+                    "owner_wx_ids": ["t_r1"],
+                    "schedule": {"weekdays": [1, 2, 3, 4, 5], "start": "09:00", "end": "18:30"},
+                    "notify_wx_ids": ["t_r1"],  # 日报无通知语义, 保存时丢弃
+                }
+            ],
+            updated_by="op",
+        )
+
+        assert rules[0]["room_keywords"] == ["央厨", "生鲜", "门店"]
+        assert rules[0]["room_keyword"] == "央厨"
+        assert "notify_wx_ids" not in rules[0]
+        stored = await service.get_report_timeout_config()
+        assert stored.rules[0]["room_keywords"] == ["央厨", "生鲜", "门店"]
+        assert "notify_wx_ids" not in stored.rules[0]
+
+    async def test_duty_rule_rejected(self, db_session: AsyncSession) -> None:
+        """值班类型规则拒绝（提醒推送概念, 日报统计无意义）。"""
+        db_session.add(Staff(wx_user_id="t_r2", name="值班员工", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        with pytest.raises(AppException) as exc:
+            await service.save_report_timeout_rules(
+                [{"type": "duty", "name": "夜班", "threshold_seconds": 300, "notify_wx_ids": ["t_r2"]}]
+            )
+        assert "值班" in str(exc.value)
+
+        assert (await service.get_report_timeout_config()).rules == []
+
+    async def test_inactive_staff_rejected_whole(self, db_session: AsyncSession) -> None:
+        """非在职账号：整体拒绝, 原配置不变。"""
+        db_session.add(Staff(wx_user_id="t_r3", name="在职员工", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        with pytest.raises(AppException):
+            await service.save_report_timeout_rules(
+                [{"name": "幽灵档", "staff_wx_ids": ["__ghost__"], "threshold_seconds": 300}]
+            )
+        assert (await service.get_report_timeout_config()).rules == []
+
+    async def test_independent_from_reminder_keys(self, db_session: AsyncSession) -> None:
+        """与提醒键互不影响：写提醒阈值/规则不改变日报读数, 反向亦然。"""
+        db_session.add(Staff(wx_user_id="t_r4", name="独立员工", is_active=True))
+        await db_session.flush()
+        service = SystemConfigService(db_session)
+
+        # 提醒侧写入 300 + 一条提醒规则
+        await service.save_reply_timeout(enabled=True, threshold_seconds=300)
+        await service.save_timeout_rules([{"name": "提醒档", "staff_wx_ids": ["t_r4"], "threshold_seconds": 300}], [])
+        report = await service.get_report_timeout_config()
+        assert report.threshold_seconds == DEFAULT_THRESHOLD_SECONDS  # 仍 900
+        assert report.rules == []
+
+        # 日报侧写入 1800 + 一条日报规则
+        await service.save_report_timeout_threshold(1800)
+        await service.save_report_timeout_rules(
+            [{"name": "日报档", "staff_wx_ids": ["t_r4"], "threshold_seconds": 1800}]
+        )
+        reminder = await service.get_reply_timeout_config()
+        assert reminder.threshold_seconds == 300  # 提醒读数不受影响
+        reminder_rules, _ = await service.get_timeout_rules()
+        assert len(reminder_rules) == 1 and reminder_rules[0]["threshold_seconds"] == 300
+
+        # 键各自独立落库
+        row = (
+            (await db_session.execute(select(SystemConfig).where(SystemConfig.key == KEY_REPORT_TIMEOUT_THRESHOLD)))
+            .scalars()
+            .first()
+        )
+        assert row is not None and row.value == "1800"
+        assert (await SystemConfigRepository(db_session).get_value(KEY_REPORT_TIMEOUT_RULES, []))[0]["name"] == "日报档"
+        reminder_row = (
+            (await db_session.execute(select(SystemConfig).where(SystemConfig.key == KEY_THRESHOLD))).scalars().first()
+        )
+        assert reminder_row is not None and reminder_row.value == "300"

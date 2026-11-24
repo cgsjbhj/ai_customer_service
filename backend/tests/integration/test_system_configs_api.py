@@ -4,8 +4,9 @@
 # @File: test_system_configs_api.py
 # @Author: 万思磊
 # @Date: 2026/10/27
-# @Desc: 控制中心动态配置接口集成测试 — 默认回落 / 保存往返 / 值域校验拒绝
-#        （spec: system-config「动态配置存取」「超时配置项」）
+# @Desc: 控制中心动态配置接口集成测试 — 默认回落 / 保存往返 / 值域校验拒绝 / 日报超时独立配置端点
+#        （spec: system-config「动态配置存取」「超时配置项」；
+#        spec: chat-reply-timeout-metric「日报超时独立配置」）
 
 from typing import Any, Dict
 
@@ -147,6 +148,72 @@ class TestTimeoutRulesApi:
         )
         assert resp.status_code == 400
         assert "__nope__" in resp.json()["msg"]
+
+
+class TestReportTimeoutApi:
+    """日报超时独立配置端点（spec: chat-reply-timeout-metric「日报超时独立配置」）。"""
+
+    async def test_get_defaults_when_unconfigured(self, auth_client: AsyncClient) -> None:
+        """未配置: 阈值 900 默认回落 + 空规则。"""
+        resp = await auth_client.post("/system-configs/report-timeout/get")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        assert data["threshold_seconds"] == 900
+        assert data["rules"] == []
+
+    async def test_save_threshold_then_get_roundtrip(self, auth_client: AsyncClient) -> None:
+        """保存阈值后读回生效值；越界 400 原值不变。"""
+        resp = await auth_client.post("/system-configs/report-timeout/save", json={"threshold_seconds": 1800})
+        assert resp.status_code == 200
+        assert resp.json()["data"]["threshold_seconds"] == 1800
+
+        got = (await auth_client.post("/system-configs/report-timeout/get")).json()["data"]
+        assert got["threshold_seconds"] == 1800
+
+        for bad in (0, 3601):
+            resp = await auth_client.post("/system-configs/report-timeout/save", json={"threshold_seconds": bad})
+            assert resp.status_code == 400, f"阈值 {bad} 应返回 400"
+        got = (await auth_client.post("/system-configs/report-timeout/get")).json()["data"]
+        assert got["threshold_seconds"] == 1800
+
+    async def test_save_rules_roundtrip_and_duty_rejected(
+        self, auth_client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        """合法规则保存归一读回；值班类型 400 且原配置不变。"""
+        from app.models.staff import Staff
+
+        db_session.add(Staff(wx_user_id="it_rt_staff", name="日报规则员工", is_active=True))
+        await db_session.flush()
+        payload = {
+            "rules": [
+                {
+                    "name": "日报30分钟档",
+                    "staff_wx_ids": ["it_rt_staff"],
+                    "threshold_seconds": 1800,
+                    "room_keywords": ["央厨"],
+                }
+            ]
+        }
+        resp = await auth_client.post("/system-configs/report-timeout/rules/save", json=payload)
+        assert resp.status_code == 200
+        saved = resp.json()["data"]["rules"]
+        assert saved[0]["threshold_seconds"] == 1800
+        assert saved[0]["room_keywords"] == ["央厨"]
+
+        got = (await auth_client.post("/system-configs/report-timeout/get")).json()["data"]
+        assert got["rules"][0]["name"] == "日报30分钟档"
+
+        duty = {"rules": [{"type": "duty", "name": "夜班", "threshold_seconds": 300, "notify_wx_ids": ["it_rt_staff"]}]}
+        resp = await auth_client.post("/system-configs/report-timeout/rules/save", json=duty)
+        assert resp.status_code == 400
+        got = (await auth_client.post("/system-configs/report-timeout/get")).json()["data"]
+        assert len(got["rules"]) == 1  # 原配置不变
+
+    async def test_reminder_save_does_not_pollute_report_config(self, auth_client: AsyncClient) -> None:
+        """与提醒配置互不影响：写提醒阈值不改变日报超时读数。"""
+        await auth_client.post("/system-configs/reply-timeout/save", json={"enabled": True, "threshold_seconds": 300})
+        got = (await auth_client.post("/system-configs/report-timeout/get")).json()["data"]
+        assert got["threshold_seconds"] == 900
 
 
 class TestFilterWordApi:

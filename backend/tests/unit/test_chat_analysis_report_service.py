@@ -4,8 +4,8 @@
 # @File: test_chat_analysis_report_service.py
 # @Author: 万思磊
 # @Date: 2026/8/3
-# @Desc: 聊天分析报告服务的确定性收尾消息过滤 + map_reduce 文档链测试 + 事件超时判定控制中心配置接入
-#        （spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」「落库快照口径」「提醒开关不拦截日报统计」）
+# @Desc: 聊天分析报告服务的确定性收尾消息过滤 + map_reduce 文档链测试 + 事件超时判定日报独立配置接入
+#        （spec: chat-reply-timeout-metric「日报超时独立配置」「落库快照口径」）
 
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -45,7 +45,7 @@ from app.services.chat_analysis_report import (
     TIME_SLOTS,
     ChatAnalysisReportService,
 )
-from app.services.system_config_service import ReplyTimeoutConfig
+from app.services.system_config_service import ReplyTimeoutConfig, ReportTimeoutConfig
 
 Groups = List[Tuple[str, str, List[Dict[str, Any]]]]
 
@@ -66,27 +66,31 @@ def _customer_message(msgid: str, content: str) -> Dict[str, Any]:
 def _fake_config_service_cls(
     threshold_seconds: int,
     rules: Optional[List[Dict[str, Any]]] = None,
-    enabled: bool = True,
+    reminder_threshold_seconds: int = 300,
 ) -> Any:
     """
     构造假控制中心配置服务工厂（打桩报告侧阈值解析入口, 免真库）。
 
-    :param threshold_seconds: 生效全局阈值秒
+    日报超时与提醒两套配置独立返回（提醒默认 300, 用于断言互不影响）。
+
+    :param threshold_seconds: 日报超时全局阈值秒
     :type threshold_seconds: int
-    :param rules: 超时规则集
+    :param rules: 日报超时规则集
     :type rules: Optional[List[Dict[str, Any]]]
-    :param enabled: 提醒开关（报告侧应忽略）
-    :type enabled: bool
+    :param reminder_threshold_seconds: 提醒全局阈值秒
+    :type reminder_threshold_seconds: int
     :return: 可替换 SystemConfigService 的工厂函数
     :rtype: Any
     """
 
     def _factory(db: Any) -> SimpleNamespace:
         return SimpleNamespace(
-            get_reply_timeout_config=AsyncMock(
-                return_value=ReplyTimeoutConfig(enabled=enabled, threshold_seconds=threshold_seconds)
+            get_report_timeout_config=AsyncMock(
+                return_value=ReportTimeoutConfig(threshold_seconds=threshold_seconds, rules=rules or [])
             ),
-            get_timeout_rules=AsyncMock(return_value=(rules or [], [])),
+            get_reply_timeout_config=AsyncMock(
+                return_value=ReplyTimeoutConfig(enabled=True, threshold_seconds=reminder_threshold_seconds)
+            ),
         )
 
     return _factory
@@ -842,11 +846,11 @@ class TestBuildEventsSubstituteExclusion:
         assert by_room["room-unbound"].responder_wx_user_id == "wx_sub"  # 未绑定群维持现状
 
 
-class TestBuildEventsTimeoutFromConsoleConfig:
-    """_build_events 超时判定接入控制中心配置（spec: chat-reply-timeout-metric）。
+class TestBuildEventsTimeoutFromReportConfig:
+    """_build_events 超时判定接入日报超时独立配置（spec: chat-reply-timeout-metric）。
 
-    全局阈值 + 分人分档规则与超时提醒同源同份；enabled 只控制提醒推送不 gating 统计；
-    is_timeout 落库为当时生效口径的快照。
+    全局阈值 + 分人分档规则来自 report_timeout.* 独立配置（与提醒配置互不影响：
+    提醒的 10 分钟只是催办, 不代表 10 分钟即超时）；is_timeout 落库为当时生效口径的快照。
     """
 
     BASE = 1_700_000_000_000
@@ -894,14 +898,14 @@ class TestBuildEventsTimeoutFromConsoleConfig:
         staff_wx: str,
         bound: Optional[Set[str]],
         rules: Optional[List[Dict[str, Any]]] = None,
-        enabled: bool = True,
+        reminder_threshold_seconds: int = 300,
     ) -> List[Any]:
         """
-        以指定控制中心配置跑 _build_events（打桩配置服务与人员仓储, 免真库）。
+        以指定日报超时配置跑 _build_events（打桩配置服务与人员仓储, 免真库）。
 
         :param monkeypatch: pytest monkeypatch
         :type monkeypatch: pytest.MonkeyPatch
-        :param threshold_seconds: 控制中心全局阈值秒
+        :param threshold_seconds: 日报超时全局阈值秒
         :type threshold_seconds: int
         :param duration_ms: 回复等待毫秒数
         :type duration_ms: int
@@ -909,16 +913,16 @@ class TestBuildEventsTimeoutFromConsoleConfig:
         :type staff_wx: str
         :param bound: 群绑定负责人集合（None=未绑定群）
         :type bound: Optional[Set[str]]
-        :param rules: 超时规则集
+        :param rules: 日报超时规则集
         :type rules: Optional[List[Dict[str, Any]]]
-        :param enabled: 提醒开关
-        :type enabled: bool
+        :param reminder_threshold_seconds: 提醒全局阈值秒（断言互不影响用）
+        :type reminder_threshold_seconds: int
         :return: 事件列表
         :rtype: List[Any]
         """
         monkeypatch.setattr(
             "app.services.chat_analysis_report.SystemConfigService",
-            _fake_config_service_cls(threshold_seconds, rules, enabled),
+            _fake_config_service_cls(threshold_seconds, rules, reminder_threshold_seconds),
         )
         staff_map = {staff_wx: SimpleNamespace(id=1, name="S", department_id=None)}
         staff_repo_cls = MagicMock()
@@ -942,8 +946,8 @@ class TestBuildEventsTimeoutFromConsoleConfig:
         return events
 
     @pytest.mark.asyncio
-    async def test_console_threshold_drives_is_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """控制中心全局阈值→事件 is_timeout 跟随：900 时 400s 不超时, 300 时超时。"""
+    async def test_report_threshold_drives_is_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """日报超时全局阈值→事件 is_timeout 跟随：900 时 400s 不超时, 300 时超时。"""
         strict = await self._build_with_config(monkeypatch, 300, 400_000, "wx_a", {"wx_a"})
         assert strict[0].is_timeout is True
         default = await self._build_with_config(monkeypatch, 900, 400_000, "wx_a", {"wx_a"})
@@ -959,14 +963,16 @@ class TestBuildEventsTimeoutFromConsoleConfig:
         assert events_b[0].is_timeout is False
 
     @pytest.mark.asyncio
-    async def test_disabled_switch_still_records_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """enabled 只控制提醒推送：开关关闭日报照常统计（300 阈值下 400s 仍超时）。"""
-        events = await self._build_with_config(monkeypatch, 300, 400_000, "wx_a", {"wx_a"}, enabled=False)
-        assert events[0].is_timeout is True
+    async def test_reminder_threshold_does_not_affect_report(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """两套配置互不影响：提醒阈值 300（会催办）, 日报超时阈值 900, 400s 事件日报不算超时。"""
+        events = await self._build_with_config(
+            monkeypatch, 900, 400_000, "wx_a", {"wx_a"}, reminder_threshold_seconds=300
+        )
+        assert events[0].is_timeout is False
 
     @pytest.mark.asyncio
     async def test_config_change_keeps_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """落库快照：控制中心改阈值后, 已生成事件的 is_timeout 不重算, 新事件按新口径。"""
+        """落库快照：日报超时配置改阈值后, 已生成事件的 is_timeout 不重算, 新事件按新口径。"""
         first = await self._build_with_config(monkeypatch, 900, 400_000, "wx_a", {"wx_a"})
         assert first[0].is_timeout is False
         second = await self._build_with_config(monkeypatch, 300, 400_000, "wx_a", {"wx_a"})

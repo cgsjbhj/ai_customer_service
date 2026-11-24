@@ -50,3 +50,16 @@ class ReportPushSaveRequest(BaseModel):
 
     enabled: bool = Field(description="推送开关")
     receivers: List[str] = Field(description="接收人 wx_user_id 列表（须为在职员工）")
+
+
+class ReportTimeoutConfigResponse(BaseModel):
+    """日报超时统计生效配置（与提醒配置相互独立）。"""
+
+    threshold_seconds: int = Field(description="全局默认阈值（秒，界面按分钟录入，未配置回落 900）")
+    rules: List[Any] = Field(description="分人分档规则集（与提醒规则同构，无值班/通知对象）")
+
+
+class ReportTimeoutThresholdSaveRequest(BaseModel):
+    """日报超时全局阈值保存请求。"""
+
+    threshold_seconds: int = Field(description="全局默认阈值（秒, 60-3600 即 1-60 分钟，界面按分钟录入）")

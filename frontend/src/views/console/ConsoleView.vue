@@ -23,10 +23,15 @@ import type { SelectOption } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
 import {
   getReportPushConfig,
+  getReportTimeoutConfig,
   getReplyTimeoutConfig,
+  normalizeReportTimeoutRule,
   saveReportPushConfig,
+  saveReportTimeoutRules,
+  saveReportTimeoutThreshold,
   saveReplyTimeoutConfig,
 } from '@/api/modules/system-config'
+import type { ReportTimeoutRule } from '@/api/modules/system-config'
 import { getBindingRules, getBindingSyncStatus, saveBindingMode, saveBindingRules } from '@/api/modules/binding-sync'
 import type { BindingRule } from '@/api/modules/binding-sync'
 import { getAdminGroupConfig, getTimeoutRules, normalizeTimeoutRule, saveAdminGroupConfig, saveTimeoutRules } from '@/api/modules/reply-timeout'
@@ -69,6 +74,8 @@ async function load(): Promise<void> {
     const push = await getReportPushConfig()
     pushEnabled.value = push.enabled
     pushReceivers.value = push.receivers
+    const rpt = await getReportTimeoutConfig()
+    rptThresholdMinutes.value = Math.round(rpt.threshold_seconds / 60)
   } finally {
     loading.value = false
   }
@@ -190,7 +197,10 @@ function onRuleTypeChange(rule: TimeoutRule, value: string): void {
   }
 }
 
-function toggleSchedule(rule: TimeoutRule): void {
+// 限时生效结构（提醒规则与日报超时规则共用形态）
+type SchedulableRule = { schedule?: { weekdays?: number[]; start?: string; end?: string } }
+
+function toggleSchedule(rule: SchedulableRule): void {
   if (rule.schedule) {
     rule.schedule = undefined
   } else {
@@ -198,12 +208,12 @@ function toggleSchedule(rule: TimeoutRule): void {
   }
 }
 
-function applyWeekdayPreset(rule: TimeoutRule, preset: 'workday' | 'weekend' | 'all'): void {
+function applyWeekdayPreset(rule: SchedulableRule, preset: 'workday' | 'weekend' | 'all'): void {
   const map = { workday: [1, 2, 3, 4, 5], weekend: [6, 7], all: [1, 2, 3, 4, 5, 6, 7] } as const
   if (rule.schedule) rule.schedule.weekdays = [...map[preset]]
 }
 
-function isCrossMidnight(rule: TimeoutRule): boolean {
+function isCrossMidnight(rule: SchedulableRule): boolean {
   const s = rule.schedule?.start
   const e = rule.schedule?.end
   return !!s && !!e && s > e
@@ -241,6 +251,67 @@ async function onSaveTr(): Promise<void> {
 
 function addWhitelistWord(): void {
   trWhitelist.value.push({ word: '', mode: 'exact' })
+}
+
+// ── 日报超时统计（spec: chat-reply-timeout-metric「日报超时独立配置」）──
+// 与提醒配置完全独立：提醒的阈值是催办口径（到点催一催）, 日报超时是统计口径（多少分钟算超时）
+const rptSaving = ref(false)
+const rptThresholdMinutes = ref(15)
+const rptDrawerShow = ref(false)
+const rptDrawerWidth = ref(760)
+const rptLoading = ref(false)
+const rptRulesSaving = ref(false)
+const rptRules = ref<ReportTimeoutRule[]>([])
+
+async function onSaveRpt(): Promise<void> {
+  rptSaving.value = true
+  try {
+    const config = await saveReportTimeoutThreshold(rptThresholdMinutes.value * 60)
+    rptThresholdMinutes.value = Math.round(config.threshold_seconds / 60)
+    message.success('已保存，下一时段报告生效')
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    rptSaving.value = false
+  }
+}
+
+function openRptDrawer(): void {
+  rptDrawerShow.value = true
+  void loadRoomNames()
+  if (!rptRules.value.length) void loadRptRules()
+}
+
+async function loadRptRules(): Promise<void> {
+  rptLoading.value = true
+  try {
+    const res = await getReportTimeoutConfig()
+    rptRules.value = res.rules.map(normalizeReportTimeoutRule)
+  } finally {
+    rptLoading.value = false
+  }
+}
+
+function addRptRule(): void {
+  rptRules.value.push({ name: '', staff_wx_ids: [], threshold_seconds: 900, room_keywords: [], owner_wx_ids: [] })
+}
+
+async function onSaveRptRules(): Promise<void> {
+  // 时段星期前置校验（后端同口径整体拒绝, 前端拦截免一次往返）
+  const badSchedule = rptRules.value.find((r) => r.schedule && !(r.schedule.weekdays ?? []).length)
+  if (badSchedule) {
+    message.error(`规则「${badSchedule.name || '未命名'}」限时生效需勾选星期`)
+    return
+  }
+  rptRulesSaving.value = true
+  try {
+    const res = await saveReportTimeoutRules(rptRules.value)
+    message.success(`日报超时规则已保存（${res.rules.length} 条），热生效`)
+  } catch {
+    /* 错误已由拦截器弹窗 */
+  } finally {
+    rptRulesSaving.value = false
+  }
 }
 
 // ── 管理群推送（timeout-admin-group-push：本轮超时聚合一条 digest 推内部群） ──
@@ -367,11 +438,36 @@ onMounted(() => {
           />
           <n-text depth="3">客户消息超过该时长未获有效回复即提醒（1-60 分钟）</n-text>
         </n-space>
-        <!-- 阈值与分档规则同源同份：提醒与日报超时统计同时生效（spec: chat-reply-timeout-metric） -->
-        <n-text depth="3">该阈值与分档规则同时作用于超时提醒与日报超时统计；提醒开关仅控制推送，日报统计不受影响</n-text>
+        <!-- 提醒阈值仅是催办口径：不代表到点即超时（spec: chat-reply-timeout-metric「日报超时独立配置」） -->
+        <n-text depth="3">该阈值与分档规则仅作用于催办提醒；日报超时统计口径在下方「日报超时统计」独立配置</n-text>
         <n-space align="center" :size="8">
           <n-button type="primary" :loading="saving" @click="onSave">保存</n-button>
           <n-button size="small" ghost @click="openTrDrawer">分档规则与白名单</n-button>
+        </n-space>
+      </n-space>
+    </n-card>
+
+    <!-- 日报超时统计（与提醒配置完全独立：提醒=催办口径, 日报超时=统计口径） -->
+    <n-card title="日报超时统计" :bordered="false" class="config-card">
+      <n-space vertical :size="14">
+        <n-space align="center" :size="12">
+          <n-text>超时阈值（分钟）</n-text>
+          <n-input-number
+            v-model:value="rptThresholdMinutes"
+            :min="1"
+            :max="60"
+            :step="1"
+            :precision="0"
+            style="width: 160px"
+          />
+          <n-text depth="3">日报/月报「多少分钟算超时」的全局默认档（1-60 分钟，未配置回落 15 分钟）</n-text>
+        </n-space>
+        <n-text depth="3">
+          与上方超时提醒相互独立：提醒的 10 分钟只是催办，不代表 10 分钟即超时；本处的阈值与分档规则决定日报超时统计口径
+        </n-text>
+        <n-space align="center" :size="8">
+          <n-button type="primary" :loading="rptSaving" @click="onSaveRpt">保存</n-button>
+          <n-button size="small" ghost @click="openRptDrawer">分档规则</n-button>
         </n-space>
       </n-space>
     </n-card>
@@ -651,6 +747,119 @@ onMounted(() => {
           <n-space>
             <n-button @click="trDrawerShow = false">取消</n-button>
             <n-button type="primary" :loading="trSaving" :disabled="trLoading" @click="onSaveTr">保存</n-button>
+          </n-space>
+        </template>
+      </n-drawer-content>
+    </n-drawer>
+
+    <!-- 日报超时分档规则抽屉（与提醒规则独立存储, 无值班类型/通知对象/白名单） -->
+    <n-drawer
+      v-model:show="rptDrawerShow"
+      v-model:width="rptDrawerWidth"
+      resizable
+      :min-width="480"
+      :max-width="drawerMaxWidth"
+      placement="right"
+    >
+      <n-drawer-content title="日报超时分档规则" closable>
+        <n-space vertical :size="12">
+          <n-text depth="3">
+            每条规则 = 负责人档位（每人取最小阈值, 无命中回落全局默认档），可选范围绑定与生效时段（按客户问题时间锚定, 北京时间）。
+            与超时提醒的分档规则相互独立，调整互不影响。
+          </n-text>
+          <div v-for="(rule, i) in rptRules" :key="i" class="tr-rule-card">
+            <div class="tr-rule-line">
+              <n-input v-model:value="rule.name" class="grow" size="small" placeholder="规则名（如 客服组-30分钟档）" />
+              <n-checkbox size="small" :checked="!!rule.schedule" @update:checked="() => toggleSchedule(rule)">
+                限时生效
+              </n-checkbox>
+              <n-button size="small" quaternary type="error" @click="rptRules.splice(i, 1)">删</n-button>
+            </div>
+            <div class="tr-rule-line">
+              <n-select
+                v-model:value="rule.staff_wx_ids"
+                class="grow"
+                multiple
+                filterable
+                size="small"
+                placeholder="负责人（多选）"
+                :options="staffOptions"
+              />
+              <!-- 规则阈值分钟录入：对象契约仍存 threshold_seconds，输入层 ×60 换算 -->
+              <n-input-number
+                :value="rule.threshold_seconds ? Math.round(rule.threshold_seconds / 60) : 15"
+                size="small"
+                :min="1"
+                :max="60"
+                :step="1"
+                :precision="0"
+                style="width: 96px"
+                @update:value="(v: number | null) => (rule.threshold_seconds = (v ?? 15) * 60)"
+              />
+            </div>
+            <!-- 范围绑定：群名关键词多选 ∪ 群负责人多选（名下群全部命中）, 均留空 = 全部群 -->
+            <div class="tr-rule-line">
+              <n-select
+                v-model:value="rule.room_keywords"
+                class="grow"
+                multiple
+                filterable
+                tag
+                size="small"
+                placeholder="群名关键词(多选可选, 如 央厨)"
+                :options="roomNameOptions"
+              />
+              <n-select
+                v-model:value="rule.owner_wx_ids"
+                class="grow"
+                multiple
+                filterable
+                size="small"
+                placeholder="群负责人(多选, 名下群全部命中)"
+                :options="staffOptions"
+              />
+            </div>
+            <!-- 生效时段：星期复选组 + 快捷键 + 起止时间下拉（支持跨零点） -->
+            <div v-if="rule.schedule" class="tr-rule-line">
+              <n-checkbox-group v-model:value="rule.schedule.weekdays">
+                <n-checkbox v-for="d in weekdayOptions" :key="d.value" :value="d.value" size="small">
+                  {{ d.label }}
+                </n-checkbox>
+              </n-checkbox-group>
+              <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'workday')">工作日</n-button>
+              <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'weekend')">周末</n-button>
+              <n-button size="tiny" quaternary @click="applyWeekdayPreset(rule, 'all')">每天</n-button>
+              <n-select
+                v-model:value="rule.schedule.start"
+                size="small"
+                filterable
+                :options="timeOptions"
+                style="width: 96px"
+                placeholder="开始"
+              />
+              <n-text depth="3">→</n-text>
+              <n-select
+                v-model:value="rule.schedule.end"
+                size="small"
+                filterable
+                :options="timeOptions"
+                style="width: 96px"
+                placeholder="结束"
+              />
+              <n-tag v-if="isCrossMidnight(rule)" size="small" type="warning" :bordered="false">跨至次日</n-tag>
+            </div>
+          </div>
+          <n-space>
+            <n-button size="small" @click="addRptRule">添加规则</n-button>
+            <n-button size="small" ghost :loading="rptLoading" @click="loadRptRules">重新载入</n-button>
+          </n-space>
+        </n-space>
+        <template #footer>
+          <n-space>
+            <n-button @click="rptDrawerShow = false">取消</n-button>
+            <n-button type="primary" :loading="rptRulesSaving" :disabled="rptLoading" @click="onSaveRptRules">
+              保存
+            </n-button>
           </n-space>
         </template>
       </n-drawer-content>

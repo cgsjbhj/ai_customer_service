@@ -8,7 +8,7 @@
 #        规则 = {名称, 负责人集合, 阈值秒, 可选范围绑定(群名关键词多选 ∪ 群负责人多选),
 #        可选生效时段, 可选通知对象}；
 #        每人取适用规则最小阈值，无命中回落全局默认；含结束语白名单判定（纯函数）；
-#        日报超时判定同源复用（spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）。
+#        日报超时判定复用本引擎（配置独立存储, spec: chat-reply-timeout-metric「日报超时独立配置」）。
 
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -231,9 +231,10 @@ def resolve_report_threshold_seconds(
     judge_wx_id: Optional[str],
 ) -> int:
     """
-    日报超时判定生效阈值解析（spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）。
+    日报超时判定生效阈值解析（spec: chat-reply-timeout-metric「日报超时独立配置」）。
 
-    与超时提醒共用 ``resolve_tiers`` 档位语义（范围命中 ∪ 生效时段 ∪ 值班排除）：
+    与超时提醒共用 ``resolve_tiers`` 档位语义（范围命中 ∪ 生效时段 ∪ 值班排除）——引擎共用、
+    配置独立（传入的 rules/default_threshold 来自日报超时独立配置, 非提醒配置）：
     已回复事件按实际回复人档位判定；未回复事件（judge_wx_id=None）与异常未命中
     取绑定集合最小档；未绑定群（bound_staff 为空）回落全局默认阈值。
     生效时段按 ``at``（客户问题消息时间）锚定，北京时间判定。

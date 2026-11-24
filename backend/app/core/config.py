@@ -97,7 +97,7 @@ class Settings(BaseSettings):
         "哦",
     ]
     # 聊天分析超时阈值（秒）——仅离线脚本使用（scripts/migrate_binding_groups.py 等），
-    # 线上日报超时判定走控制中心动态配置（全局阈值 + 分人分档规则, spec: chat-reply-timeout-metric）
+    # 线上日报超时判定走控制中心日报超时独立配置（report_timeout.* 键, spec: chat-reply-timeout-metric）
     CHAT_ANALYSIS_TIMEOUT_SECONDS: int = 900
     # 聊天分析连续重复消息爆发阈值：同一 (sender_type, from_user, content) 连续重复 >= 此值则整段丢弃（不进入分析）
     CHAT_ANALYSIS_DUPLICATE_BURST_THRESHOLD: int = 5

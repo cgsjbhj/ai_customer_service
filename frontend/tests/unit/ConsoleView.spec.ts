@@ -5,6 +5,7 @@
  * 1. 挂载加载配置回显（开关/阈值）
  * 2. 保存携带开关+阈值并回显新值（即时反馈）
  * 3. 快捷入口跳转群绑定管理/员工管理（窄边界聚合）
+ * 4. 日报超时统计独立配置：加载回显 + 阈值保存分钟换算 + 与提醒配置互不触碰（spec: chat-reply-timeout-metric）
  *
  * 策略：mock system-config API 与 message；setupState 断言 + DOM 文本断言。
  */
@@ -16,13 +17,21 @@ const configApi = vi.hoisted(() => ({
   mockSave: vi.fn(),
   mockGetPush: vi.fn(),
   mockSavePush: vi.fn(),
+  mockGetRpt: vi.fn(),
+  mockSaveRpt: vi.fn(),
+  mockSaveRptRules: vi.fn(),
 }))
 
-vi.mock('@/api/modules/system-config', () => ({
+vi.mock('@/api/modules/system-config', async (importOriginal) => ({
+  // normalizeReportTimeoutRule 为纯函数直接用真实实现, 仅 mock 接口请求
+  ...(await importOriginal<typeof import('@/api/modules/system-config')>()),
   getReplyTimeoutConfig: configApi.mockGet,
   saveReplyTimeoutConfig: configApi.mockSave,
   getReportPushConfig: configApi.mockGetPush,
   saveReportPushConfig: configApi.mockSavePush,
+  getReportTimeoutConfig: configApi.mockGetRpt,
+  saveReportTimeoutThreshold: configApi.mockSaveRpt,
+  saveReportTimeoutRules: configApi.mockSaveRptRules,
 }))
 
 const staffApi = vi.hoisted(() => ({
@@ -86,6 +95,7 @@ describe('ConsoleView', () => {
     push.mockReset()
     configApi.mockGet.mockResolvedValue({ enabled: false, threshold_seconds: 900 })
     configApi.mockGetPush.mockResolvedValue({ enabled: false, receivers: [] })
+    configApi.mockGetRpt.mockResolvedValue({ threshold_seconds: 900, rules: [] })
     syncApi.mockStatus.mockResolvedValue({ mode: 'review', pending_count: 0, is_default_rules: true })
     trApi.mockGet.mockResolvedValue({ rules: [], whitelist: [] })
     agApi.mockGet.mockResolvedValue({ enabled: false, webhook_url: '' })
@@ -107,6 +117,51 @@ describe('ConsoleView', () => {
     const setup: SetupState = wrapper.vm.$.setupState
     expect(setup.enabled).toBe(true)
     expect(setup.thresholdMinutes).toBe(10) // 600 秒 → 10 分钟
+  })
+
+  it('日报超时统计：加载回显 + 保存阈值分钟换算（与提醒配置互不触碰）', async () => {
+    configApi.mockGetRpt.mockResolvedValueOnce({ threshold_seconds: 1800, rules: [] })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const setup: SetupState = wrapper.vm.$.setupState
+    expect(setup.rptThresholdMinutes).toBe(30) // 1800 秒 → 30 分钟
+
+    configApi.mockSaveRpt.mockResolvedValueOnce({ threshold_seconds: 600, rules: [] })
+    setup.rptThresholdMinutes = 10
+    await setup.onSaveRpt()
+    await flushPromises()
+
+    expect(configApi.mockSaveRpt).toHaveBeenCalledWith(600) // 10 分钟 ×60
+    expect(setup.rptThresholdMinutes).toBe(10)
+    // 日报超时保存不触碰提醒配置（两套配置独立）
+    expect(configApi.mockSave).not.toHaveBeenCalled()
+  })
+
+  it('日报超时分档规则：限时星期缺失被拦截；合法规则正常提交', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    const setup: SetupState = wrapper.vm.$.setupState
+
+    setup.rptRules = [
+      {
+        name: '坏档',
+        staff_wx_ids: ['a'],
+        threshold_seconds: 1800,
+        schedule: { weekdays: [], start: '09:00', end: '18:00' },
+      },
+    ]
+    await setup.onSaveRptRules()
+    await flushPromises()
+    expect(configApi.mockSaveRptRules).not.toHaveBeenCalled() // 前置校验拦截
+
+    configApi.mockSaveRptRules.mockResolvedValueOnce({ rules: [] })
+    setup.rptRules = [{ name: '30分钟档', staff_wx_ids: ['a'], threshold_seconds: 1800 }]
+    await setup.onSaveRptRules()
+    await flushPromises()
+    expect(configApi.mockSaveRptRules).toHaveBeenCalledWith([
+      { name: '30分钟档', staff_wx_ids: ['a'], threshold_seconds: 1800 },
+    ])
   })
 
   it('报告推送：加载回显 + 保存携带接收人', async () => {
@@ -168,6 +223,7 @@ describe('ConsoleView 值班规则编辑器（spec: reply-timeout-duty-rule）',
     vi.clearAllMocks()
     configApi.mockGet.mockResolvedValue({ enabled: false, threshold_seconds: 900 })
     configApi.mockGetPush.mockResolvedValue({ enabled: false, receivers: [] })
+    configApi.mockGetRpt.mockResolvedValue({ threshold_seconds: 900, rules: [] })
     staffApi.mockList.mockResolvedValue({ items: [], page: 1, page_size: 1000, total: 0 })
     syncApi.mockStatus.mockResolvedValue({ mode: 'review', pending_count: 0, is_default_rules: true })
     trApi.mockGet.mockResolvedValue({ rules: [], whitelist: [] })

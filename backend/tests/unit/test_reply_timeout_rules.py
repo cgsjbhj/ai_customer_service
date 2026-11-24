@@ -5,8 +5,8 @@
 # @Author: 万思磊
 # @Date: 2026/10/30
 # @Desc: 超时规则引擎单测 — 分人分档 / 范围绑定（关键词多选 ∪ 群负责人）/ 时段 / 通知对象 / 默认回落 / 白名单
-#        / 日报生效阈值同源解析（spec: reply-timeout-rules「超时判定」「范围命中判定」「结束语白名单」；
-#        spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）
+#        / 日报生效阈值解析（spec: reply-timeout-rules「超时判定」「范围命中判定」「结束语白名单」；
+#        spec: chat-reply-timeout-metric「日报超时独立配置」）
 
 from datetime import datetime
 from typing import Any, Dict, List
@@ -87,7 +87,7 @@ class TestResolveTiers:
 
 
 class TestResolveReportThreshold:
-    """日报生效阈值解析（spec: chat-reply-timeout-metric「超时阈值与超时提醒同源配置」）。"""
+    """日报生效阈值解析（spec: chat-reply-timeout-metric「日报超时独立配置」）。"""
 
     @staticmethod
     def _resolve_report(

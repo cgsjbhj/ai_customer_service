@@ -1235,8 +1235,9 @@ class ChatAnalysisReportService:
         """
         对每个群跑配对算法（排除收尾话术、按 slot 窗口过滤；任一我方侧回复即结束等待），拼装 ORM 事件。
         绑定群内首条回复来自非绑定员工（替回）的回合整体剔除，不落事件、不归因任何人（spec: timeout-any-staff-reply）。
-        超时判定每轮现读控制中心配置（全局阈值 + 分人分档规则, 与超时提醒同源；enabled 不 gating 统计），
-        事件落库时按当时生效档位固化 ``is_timeout`` 快照（spec: chat-reply-timeout-metric）。
+        超时判定每轮现读日报超时独立配置（全局阈值 + 分人分档规则, 与提醒配置相互独立；
+        提醒的阈值是催办口径, 不影响本判定），事件落库时按当时生效档位固化 ``is_timeout`` 快照
+        （spec: chat-reply-timeout-metric）。
 
         :param slot_start_ms: 时段下界（毫秒）
         :param slot_end_ms: 时段上界（毫秒）
@@ -1252,16 +1253,16 @@ class ChatAnalysisReportService:
         staff_map = await StaffRepository(self.db).map_active_by_wx_user_ids(all_userids)
         customer_map = await WecomExternalUserRepository(self.db).batch_get_by_wx_user_ids(all_userids)
 
-        # 每轮报告生成现读控制中心配置（与超时提醒同源同份, spec: chat-reply-timeout-metric）：
-        # enabled 只控制提醒推送不 gating 日报统计；读库失败异常上抛（fail-loud, 不静默回退 env）
+        # 每轮报告生成现读日报超时独立配置（与提醒配置完全独立, 提醒调整不影响本判定；
+        # 读库失败异常上抛 fail-loud, 不静默回退 env）
         config_service = SystemConfigService(self.db)
-        timeout_config = await config_service.get_reply_timeout_config()
-        timeout_rules, _whitelist = await config_service.get_timeout_rules()
+        report_config = await config_service.get_report_timeout_config()
+        timeout_rules = report_config.rules
         logger.info(
-            "报告超时判定控制中心配置: date={} slot={} threshold_seconds={} timeout_rules={}",
+            "报告超时判定读日报超时配置: date={} slot={} threshold_seconds={} timeout_rules={}",
             report_date,
             time_slot,
-            timeout_config.threshold_seconds,
+            report_config.threshold_seconds,
             len(timeout_rules),
         )
         events: List[ChatAnalysisReplyEvent] = []
@@ -1296,7 +1297,7 @@ class ChatAnalysisReportService:
                         continue
                 customer = customer_map.get(pe.customer_wx_user_id)
                 department_id = getattr(responder_staff, "department_id", None) if responder_staff else None
-                # 落库快照口径（spec: chat-reply-timeout-metric）：按当时生效配置解析生效阈值 —
+                # 落库快照口径（spec: chat-reply-timeout-metric）：按当时生效的日报超时配置解析生效阈值 —
                 # 已回复=实际回复人档位、未回复/异常未命中=绑定集合最小档、未绑定群=全局默认；
                 # 锚定客户问题时间（北京时间）
                 effective_threshold = resolve_report_threshold_seconds(
@@ -1304,7 +1305,7 @@ class ChatAnalysisReportService:
                     sorted(bound_set) if bound_set else [],
                     timeout_rules,
                     datetime.fromtimestamp(pe.question_msgtime / 1000, tz=CST),
-                    timeout_config.threshold_seconds,
+                    report_config.threshold_seconds,
                     responder_wx_user_id,
                 )
                 events.append(

@@ -4,7 +4,8 @@
 # @File: system_config_service.py
 # @Author: 万思磊
 # @Date: 2026/10/27
-# @Desc: 控制中心动态配置服务 — 超时提醒配置项读写（默认回落 + 值域校验）；
+# @Desc: 控制中心动态配置服务 — 超时提醒配置项读写（默认回落 + 值域校验）+ 日报超时独立配置
+#        （report_timeout.* 键, 与提醒配置完全独立互不影响, spec: chat-reply-timeout-metric）；
 #        读侧由周期任务每轮现读（免缓存, 改完即生效）
 
 from dataclasses import dataclass
@@ -28,6 +29,10 @@ KEY_TIMEOUT_RULES = "reply_timeout.rules"
 KEY_TIMEOUT_WHITELIST = "reply_timeout.whitelist"
 # ── 管理群推送（spec: system-config, change: timeout-admin-group-push） ──
 KEY_ADMIN_GROUP = "reply_timeout.admin_group"
+# ── 日报超时统计独立配置（spec: chat-reply-timeout-metric「日报超时独立配置」, change: unify-report-timeout-rules）──
+# 与提醒键 reply_timeout.* 完全独立：提醒的阈值是催办口径, 日报超时是统计口径, 互不影响
+KEY_REPORT_TIMEOUT_THRESHOLD = "report_timeout.threshold_seconds"
+KEY_REPORT_TIMEOUT_RULES = "report_timeout.rules"
 
 # ── 报告推送配置键（spec: system-config「报告推送配置项」，console-push-config） ──
 KEY_REPORT_PUSH_ENABLED = "report_push.enabled"
@@ -52,6 +57,134 @@ class ReplyTimeoutConfig:
 
     enabled: bool
     threshold_seconds: int
+
+
+@dataclass
+class ReportTimeoutConfig:
+    """
+    日报超时统计生效配置（报告事件构建每轮读取, 与提醒配置相互独立）。
+
+    :ivar threshold_seconds: 全局默认阈值秒（未配置/非法回落 900）
+    :ivar rules: 分人分档规则集（与提醒规则同构, 无值班类型/通知对象）
+    """
+
+    threshold_seconds: int
+    rules: List[Any]
+
+
+def _validate_rule_shape(rule: Dict[str, Any], *, allow_duty: bool, allow_notify: bool) -> List[str]:
+    """
+    校验单条超时规则的结构字段（类型/名称/阈值/范围绑定/生效时段/人员集合）。
+
+    提醒规则与日报超时规则共用（spec: reply-timeout-rules「范围字段保存校验」；
+    chat-reply-timeout-metric「日报超时独立配置」），任一字段非法即抛业务异常整体拒绝。
+
+    :param rule: 规则字典
+    :type rule: Dict[str, Any]
+    :param allow_duty: 是否允许值班类型（提醒允许, 日报超时拒绝）
+    :type allow_duty: bool
+    :param allow_notify: 是否支持通知对象字段（提醒支持, 日报超时忽略）
+    :type allow_notify: bool
+    :return: 需在职校验的 wx 账号列表
+    :rtype: List[str]
+    :raises AppException: 任一字段非法
+    """
+    all_wx: List[str] = []
+    rtype = rule.get("type") or "normal"
+    if rtype == "duty" and not allow_duty:
+        raise AppException(code=400, message=f"日报超时规则不支持值班类型: {rule.get('name')}", status_code=400)
+    if rtype not in ("normal", "duty"):
+        raise AppException(code=400, message=f"非法规则类型: {rule.get('name')}", status_code=400)
+    threshold = rule.get("threshold_seconds")
+    if (
+        not isinstance(rule.get("name"), str)
+        or not rule.get("name", "").strip()
+        or not isinstance(threshold, int)
+        or isinstance(threshold, bool)
+        or not (THRESHOLD_MIN_SECONDS <= threshold <= THRESHOLD_MAX_SECONDS)
+    ):
+        raise AppException(
+            code=400,
+            message=f"非法规则（名称必填/阈值 60-3600 秒即 1-60 分钟）: {rule.get('name')}",
+            status_code=400,
+        )
+    # ── 范围绑定校验（spec: reply-timeout-rules「范围字段保存校验」）──
+    room_keywords = rule.get("room_keywords")
+    if room_keywords is not None and (
+        not isinstance(room_keywords, list) or not all(isinstance(k, str) and k.strip() for k in room_keywords)
+    ):
+        raise AppException(
+            code=400,
+            message=f"规则 {rule['name']} 群名关键词非法（需非空字符串数组）",
+            status_code=400,
+        )
+    legacy_keyword = rule.get("room_keyword")
+    if legacy_keyword is not None and not isinstance(legacy_keyword, str):
+        raise AppException(code=400, message=f"规则 {rule['name']} 群名关键词非法", status_code=400)
+    owners = rule.get("owner_wx_ids")
+    if owners is not None:
+        if not isinstance(owners, list) or not all(isinstance(x, str) and x.strip() for x in owners):
+            raise AppException(code=400, message=f"规则 {rule['name']} 群负责人集合非法", status_code=400)
+        all_wx.extend(owners)
+    schedule = rule.get("schedule")
+    if schedule is not None:
+        weekdays = schedule.get("weekdays")
+        if (
+            not isinstance(weekdays, list)
+            or not weekdays
+            or not all(isinstance(w, int) and not isinstance(w, bool) and 1 <= w <= 7 for w in weekdays)
+        ):
+            raise AppException(code=400, message=f"规则 {rule['name']} 生效时段星期非法（1-7 多选）", status_code=400)
+        start = str(schedule.get("start", "") or "")
+        end = str(schedule.get("end", "") or "")
+        if bool(start) != bool(end):
+            raise AppException(code=400, message=f"规则 {rule['name']} 起止时间需成对配置", status_code=400)
+        for text in (start, end):
+            parts = text.split(":")
+            ok = len(parts) == 2 and all(p.isdigit() for p in parts)
+            if ok:
+                ok = int(parts[0]) <= 23 and int(parts[1]) <= 59
+            if text and not ok:
+                raise AppException(code=400, message=f"规则 {rule['name']} 起止时间需为合法 HH:MM", status_code=400)
+    if rtype == "duty":
+        notify = rule.get("notify_wx_ids")
+        if not isinstance(notify, list) or not notify or not all(isinstance(x, str) and x.strip() for x in notify):
+            raise AppException(code=400, message=f"值班规则 {rule['name']} 值班对象集合必填", status_code=400)
+        all_wx.extend(notify)
+        return all_wx
+    staff = rule.get("staff_wx_ids")
+    if not isinstance(staff, list) or not staff or not all(isinstance(x, str) and x.strip() for x in staff):
+        raise AppException(code=400, message=f"规则 {rule['name']} 负责人集合非法", status_code=400)
+    all_wx.extend(staff)
+    if allow_notify:
+        notify = rule.get("notify_wx_ids")
+        if notify is not None:
+            if not isinstance(notify, list) or not all(isinstance(x, str) and x.strip() for x in notify):
+                raise AppException(code=400, message=f"规则 {rule['name']} 通知对象非法", status_code=400)
+            all_wx.extend(notify)
+    return all_wx
+
+
+def _normalize_rule_scope(rule: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    规则范围绑定归一（spec: reply-timeout-rules「规则范围绑定存储契约」）：
+    新旧关键词合并 → strip 去空 → 保序去重 → 仅写 room_keywords,
+    并回写 legacy room_keyword=首关键词（旧版本引擎/前端回滚时按首关键词近似命中）。
+
+    :param rule: 原始规则字典
+    :type rule: Dict[str, Any]
+    :return: 归一后的规则字典（浅拷贝）
+    :rtype: Dict[str, Any]
+    """
+    merged = list(rule.get("room_keywords") or [])
+    legacy = str(rule.get("room_keyword", "") or "").strip()
+    if legacy:
+        merged.append(legacy)
+    keywords = [k for k in dict.fromkeys(str(x).strip() for x in merged) if k]
+    new_rule = dict(rule)
+    new_rule["room_keywords"] = keywords
+    new_rule["room_keyword"] = keywords[0] if keywords else ""
+    return new_rule
 
 
 class SystemConfigService:
@@ -186,83 +319,7 @@ class SystemConfigService:
         """
         all_wx: List[str] = []
         for rule in rules:
-            rtype = rule.get("type") or "normal"
-            if rtype not in ("normal", "duty"):
-                raise AppException(code=400, message=f"非法规则类型: {rule.get('name')}", status_code=400)
-            threshold = rule.get("threshold_seconds")
-            if (
-                not isinstance(rule.get("name"), str)
-                or not rule.get("name", "").strip()
-                or not isinstance(threshold, int)
-                or isinstance(threshold, bool)
-                or not (THRESHOLD_MIN_SECONDS <= threshold <= THRESHOLD_MAX_SECONDS)
-            ):
-                raise AppException(
-                    code=400,
-                    message=f"非法规则（名称必填/阈值 60-3600 秒即 1-60 分钟）: {rule.get('name')}",
-                    status_code=400,
-                )
-            # ── 范围绑定校验（spec: reply-timeout-rules「范围字段保存校验」）──
-            room_keywords = rule.get("room_keywords")
-            if room_keywords is not None and (
-                not isinstance(room_keywords, list) or not all(isinstance(k, str) and k.strip() for k in room_keywords)
-            ):
-                raise AppException(
-                    code=400,
-                    message=f"规则 {rule['name']} 群名关键词非法（需非空字符串数组）",
-                    status_code=400,
-                )
-            legacy_keyword = rule.get("room_keyword")
-            if legacy_keyword is not None and not isinstance(legacy_keyword, str):
-                raise AppException(code=400, message=f"规则 {rule['name']} 群名关键词非法", status_code=400)
-            owners = rule.get("owner_wx_ids")
-            if owners is not None:
-                if not isinstance(owners, list) or not all(isinstance(x, str) and x.strip() for x in owners):
-                    raise AppException(code=400, message=f"规则 {rule['name']} 群负责人集合非法", status_code=400)
-                all_wx.extend(owners)
-            schedule = rule.get("schedule")
-            if schedule is not None:
-                weekdays = schedule.get("weekdays")
-                if (
-                    not isinstance(weekdays, list)
-                    or not weekdays
-                    or not all(isinstance(w, int) and not isinstance(w, bool) and 1 <= w <= 7 for w in weekdays)
-                ):
-                    raise AppException(
-                        code=400, message=f"规则 {rule['name']} 生效时段星期非法（1-7 多选）", status_code=400
-                    )
-                start = str(schedule.get("start", "") or "")
-                end = str(schedule.get("end", "") or "")
-                if bool(start) != bool(end):
-                    raise AppException(code=400, message=f"规则 {rule['name']} 起止时间需成对配置", status_code=400)
-                for text in (start, end):
-                    parts = text.split(":")
-                    ok = len(parts) == 2 and all(p.isdigit() for p in parts)
-                    if ok:
-                        ok = int(parts[0]) <= 23 and int(parts[1]) <= 59
-                    if text and not ok:
-                        raise AppException(
-                            code=400, message=f"规则 {rule['name']} 起止时间需为合法 HH:MM", status_code=400
-                        )
-            if rtype == "duty":
-                notify = rule.get("notify_wx_ids")
-                if (
-                    not isinstance(notify, list)
-                    or not notify
-                    or not all(isinstance(x, str) and x.strip() for x in notify)
-                ):
-                    raise AppException(code=400, message=f"值班规则 {rule['name']} 值班对象集合必填", status_code=400)
-                all_wx.extend(notify)
-                continue
-            staff = rule.get("staff_wx_ids")
-            if not isinstance(staff, list) or not staff or not all(isinstance(x, str) and x.strip() for x in staff):
-                raise AppException(code=400, message=f"规则 {rule['name']} 负责人集合非法", status_code=400)
-            all_wx.extend(staff)
-            notify = rule.get("notify_wx_ids")
-            if notify is not None:
-                if not isinstance(notify, list) or not all(isinstance(x, str) and x.strip() for x in notify):
-                    raise AppException(code=400, message=f"规则 {rule['name']} 通知对象非法", status_code=400)
-                all_wx.extend(notify)
+            all_wx.extend(_validate_rule_shape(rule, allow_duty=True, allow_notify=True))
         for entry in whitelist:
             if (
                 not isinstance(entry.get("word"), str)
@@ -274,21 +331,8 @@ class SystemConfigService:
                 )
             ):
                 raise AppException(code=400, message=f"非法白名单条目: {entry.get('word')}", status_code=400)
-        # ── 范围绑定归一（spec: reply-timeout-rules「规则范围绑定存储契约」）：
-        #    新旧关键词合并 → strip 去空 → 保序去重 → 仅写 room_keywords,
-        #    并回写 legacy room_keyword=首关键词（旧版本引擎/前端回滚时按首关键词近似命中）──
-        normalized_rules: List[Dict[str, Any]] = []
-        for rule in rules:
-            merged = list(rule.get("room_keywords") or [])
-            legacy = str(rule.get("room_keyword", "") or "").strip()
-            if legacy:
-                merged.append(legacy)
-            keywords = [k for k in dict.fromkeys(str(x).strip() for x in merged) if k]
-            new_rule = dict(rule)
-            new_rule["room_keywords"] = keywords
-            new_rule["room_keyword"] = keywords[0] if keywords else ""
-            normalized_rules.append(new_rule)
-        rules = normalized_rules
+        # ── 范围绑定归一（spec: reply-timeout-rules「规则范围绑定存储契约」, 见 _normalize_rule_scope）──
+        rules = [_normalize_rule_scope(rule) for rule in rules]
         staff_map = await StaffRepository(self.repo.db).map_active_by_wx_user_ids(sorted(set(all_wx)))
         missing = [w for w in sorted(set(all_wx)) if w not in staff_map]
         if missing:
@@ -300,6 +344,86 @@ class SystemConfigService:
         await self.repo.upsert(KEY_TIMEOUT_RULES, rules, updated_by)
         await self.repo.upsert(KEY_TIMEOUT_WHITELIST, whitelist, updated_by)
         return rules, whitelist
+
+    async def get_report_timeout_config(self) -> ReportTimeoutConfig:
+        """
+        读日报超时统计生效配置（全局阈值 + 分档规则, 未配置回落 900/空规则；
+        与提醒配置相互独立, 提醒开关/阈值调整不影响本读数）。
+
+        :return: 生效配置
+        :rtype: ReportTimeoutConfig
+        """
+        threshold = await self.repo.get_value(KEY_REPORT_TIMEOUT_THRESHOLD, DEFAULT_THRESHOLD_SECONDS)
+        rules = await self.repo.get_value(KEY_REPORT_TIMEOUT_RULES, [])
+        if not isinstance(threshold, int) or isinstance(threshold, bool):
+            threshold = DEFAULT_THRESHOLD_SECONDS
+        if not THRESHOLD_MIN_SECONDS <= threshold <= THRESHOLD_MAX_SECONDS:
+            threshold = DEFAULT_THRESHOLD_SECONDS
+        if not isinstance(rules, list):
+            rules = []
+        return ReportTimeoutConfig(threshold_seconds=threshold, rules=rules)
+
+    async def save_report_timeout_threshold(self, threshold_seconds: int, updated_by: Optional[str] = None) -> int:
+        """
+        写日报超时全局阈值（值域校验失败抛业务异常, 原值不变）。
+
+        :param threshold_seconds: 全局默认阈值秒
+        :type threshold_seconds: int
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: 写入后的阈值秒
+        :rtype: int
+        :raises AppException: 阈值越界或类型非法
+        """
+        if (
+            not isinstance(threshold_seconds, int)
+            or isinstance(threshold_seconds, bool)
+            or not (THRESHOLD_MIN_SECONDS <= threshold_seconds <= THRESHOLD_MAX_SECONDS)
+        ):
+            raise AppException(
+                code=400,
+                message=f"阈值需为 {THRESHOLD_MIN_SECONDS}-{THRESHOLD_MAX_SECONDS} 的整数秒（1-60 分钟，按分钟录入）",
+                status_code=400,
+            )
+        await self.repo.upsert(KEY_REPORT_TIMEOUT_THRESHOLD, threshold_seconds, updated_by)
+        return threshold_seconds
+
+    async def save_report_timeout_rules(
+        self,
+        rules: List[Dict[str, Any]],
+        updated_by: Optional[str] = None,
+    ) -> List[Any]:
+        """
+        保存日报超时分档规则集（整体替换；结构校验与提醒规则同构——名称/阈值/范围/时段/在职校验
+        非法整体拒绝, 值班类型与通知对象不支持；范围绑定归一同提醒）。
+
+        :param rules: 规则集 [{name, staff_wx_ids, threshold_seconds, room_keywords?, room_keyword?,
+                               owner_wx_ids?, schedule?}]
+        :type rules: List[Dict[str, Any]]
+        :param updated_by: 变更人
+        :type updated_by: Optional[str]
+        :return: 归一后的规则集
+        :rtype: List[Any]
+        :raises AppException: 结构/在职/阈值/范围字段非法或含值班类型
+        """
+        all_wx: List[str] = []
+        for rule in rules:
+            all_wx.extend(_validate_rule_shape(rule, allow_duty=False, allow_notify=False))
+        normalized_rules: List[Dict[str, Any]] = []
+        for rule in rules:
+            new_rule = _normalize_rule_scope(rule)
+            new_rule.pop("notify_wx_ids", None)  # 日报超时无通知语义, 丢弃防脏数据
+            normalized_rules.append(new_rule)
+        staff_map = await StaffRepository(self.repo.db).map_active_by_wx_user_ids(sorted(set(all_wx)))
+        missing = [w for w in sorted(set(all_wx)) if w not in staff_map]
+        if missing:
+            raise AppException(
+                code=400,
+                message=f"规则账号不存在或已离职: {', '.join(missing)}",
+                status_code=400,
+            )
+        await self.repo.upsert(KEY_REPORT_TIMEOUT_RULES, normalized_rules, updated_by)
+        return normalized_rules
 
     async def append_filter_word(self, word: str, updated_by: Optional[str] = None) -> Dict[str, Any]:
         """

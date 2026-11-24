@@ -17,6 +17,8 @@ from app.schemas.system_config import (
     ReplyTimeoutSaveRequest,
     ReportPushConfigResponse,
     ReportPushSaveRequest,
+    ReportTimeoutConfigResponse,
+    ReportTimeoutThresholdSaveRequest,
     SystemConfigGetRequest,
     SystemConfigValueResponse,
 )
@@ -85,6 +87,44 @@ async def get_timeout_rules(db: AsyncSession = Depends(get_db)) -> ApiResponse[d
     """读超时规则集与自定义白名单（未配置返回空列表 = 全员默认档）。"""
     rules, whitelist = await SystemConfigService(db).get_timeout_rules()
     return success({"rules": rules, "whitelist": whitelist})
+
+
+@router.post("/system-configs/report-timeout/get")
+async def get_report_timeout_config(db: AsyncSession = Depends(get_db)) -> ApiResponse[ReportTimeoutConfigResponse]:
+    """日报超时统计生效配置（全局阈值 + 分档规则, 未配置回落 900/空；与提醒配置相互独立）。"""
+    config = await SystemConfigService(db).get_report_timeout_config()
+    return success(ReportTimeoutConfigResponse(threshold_seconds=config.threshold_seconds, rules=config.rules))
+
+
+@router.post("/system-configs/report-timeout/save")
+async def save_report_timeout_threshold(
+    req: ReportTimeoutThresholdSaveRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[ReportTimeoutConfigResponse]:
+    """保存日报超时全局阈值（60-3600 秒即 1-60 分钟, 越界返回业务错误; 记录变更人, 下一时段报告生效）。"""
+    await SystemConfigService(db).save_report_timeout_threshold(
+        threshold_seconds=req.threshold_seconds,
+        updated_by=user.username,
+    )
+    await db.commit()
+    config = await SystemConfigService(db).get_report_timeout_config()
+    return success(ReportTimeoutConfigResponse(threshold_seconds=config.threshold_seconds, rules=config.rules))
+
+
+@router.post("/system-configs/report-timeout/rules/save")
+async def save_report_timeout_rules(
+    req: dict,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ApiResponse[dict]:
+    """保存日报超时分档规则集（整体替换；结构校验与提醒规则同构, 值班/通知对象不支持; 热生效）。"""
+    rules = await SystemConfigService(db).save_report_timeout_rules(
+        rules=req.get("rules", []),
+        updated_by=user.username,
+    )
+    await db.commit()
+    return success({"rules": rules})
 
 
 @router.post("/system-configs/timeout-rules/save")

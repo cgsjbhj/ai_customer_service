@@ -21,6 +21,7 @@ from app.schemas.common import ApiResponse, success
 from app.schemas.knowledge import (
     DeleteRequest,
     ImportTaskResponse,
+    KnowledgeCreateRequest,
     KnowledgeItem,
     KnowledgeListRequest,
     KnowledgeListResponse,
@@ -161,6 +162,27 @@ async def import_knowledge(
         business_module=business_module,
     )
     return success(result)
+
+
+@router.post("/knowledge/create", response_model=ApiResponse[KnowledgeItem])
+async def create_knowledge(
+    req: KnowledgeCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ApiResponse[KnowledgeItem]:
+    """
+    手工新增单条 QA 知识 (同步双写 PG + Qdrant)
+
+    与文件导入互不影响: 不上传文件、不关联 file_record, 内容查重命中时显式报错;
+    相同内容的并发请求经 lock:qa_md5:{md5} 短锁串行化 (设计 D3/D5)。
+
+    :param req: 新增请求 (question/answer/knowledge_base_id 必填)
+    :param db: 数据库 session
+    :param current_user: 当前用户
+    :return: 新建的知识条目
+    """
+    record = await knowledge_service.create_knowledge_qa(db=db, req=req, uploader=current_user.username)
+    return success(KnowledgeItem.model_validate(record))
 
 
 @router.post("/knowledge/list", response_model=ApiResponse[KnowledgeListResponse])

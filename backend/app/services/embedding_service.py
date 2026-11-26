@@ -13,9 +13,14 @@ from openai import AsyncOpenAI
 from app.core.config import settings
 
 # 模块级 AsyncOpenAI 单例 (复用 httpx.AsyncClient 连接池, 进程内只构造一次)
+# 显式 timeout/max_retries: SDK 默认 timeout=600s x 重试 2 次 (最坏约 30 分钟), 任何持有 Redis 锁的临界区
+# 都会在租约过期后失守 (design D8/审核 C1)。收紧为 30s x 3 次尝试 = 最坏 90s 上界后, 只裁掉卡死场景,
+# 检索/导入/编辑的正常耗时远低于 30s; 90s 上界支撑 QA 查重锁 TTL >= 90s 的等式 (锁 TTL 取 180s)
 _embedding_client: AsyncOpenAI = AsyncOpenAI(
     api_key=settings.EMBEDDING_API_KEY,
     base_url=settings.EMBEDDING_BASE_URL,
+    timeout=30.0,
+    max_retries=2,
 )
 
 

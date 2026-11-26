@@ -21,12 +21,14 @@ from app.core.constants import ErrorCode
 from app.core.database import AsyncSessionLocal
 from app.core.exceptions import AppException
 from app.core.qdrant import get_qdrant_client
+from app.core.redis import get_redis_client
 from app.models.knowledge import Knowledge
 from app.repositories.file_record_repository import FileRecordRepository
 from app.repositories.knowledge import KnowledgeRepository
 from app.schemas.knowledge import (
     ImportResult,
     ImportTaskResponse,
+    KnowledgeCreateRequest,
     KnowledgeUpdateRequest,
     SetStatusRequest,
 )
@@ -45,6 +47,135 @@ def _compute_md5(text: str) -> str:
     :return: MD5 hex 字符串
     """
     return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+# ── 手工新增/编辑 QA 共用辅助 ────────────────────────────
+
+# 手工新增溯源占位值 (设计 D5): 与文件导入 (upload_source=1) 区分, 未来可按数值筛选
+_MANUAL_FILE_NAME = "手工录入"
+_MANUAL_FILE_TYPE = "qa"
+_MANUAL_UPLOAD_SOURCE = 2
+
+
+def _parse_qa_pair(question: Optional[str], answer: Optional[str]) -> Tuple[str, str]:
+    """
+    解析 QA 形态入参: question 与 answer 必须同时传入且 strip 后均非空 (设计 D4/spec 行为契约)
+    :param question: 问题 (schema 层已做长度上限校验, 此处负责 strip 与非空)
+    :type question: Optional[str]
+    :param answer: 回答
+    :type answer: Optional[str]
+    :return: (strip 后的 question, strip 后的 answer)
+    :rtype: Tuple[str, str]
+    :raises AppException: 任一字段缺失, 或 strip 后为空
+    """
+    if question is None or answer is None:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message="question 与 answer 必须同时传入",
+        )
+    normalized_question = question.strip()
+    normalized_answer = answer.strip()
+    if not normalized_question or not normalized_answer:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message="question 与 answer 不能为空",
+        )
+    return normalized_question, normalized_answer
+
+
+def _resolve_text_update(req: KnowledgeUpdateRequest) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+    """
+    解析编辑请求的文本变更 (设计 D4: QA/纯文本双形态互斥, 不留兼容)
+    :param req: 更新请求
+    :type req: KnowledgeUpdateRequest
+    :return: 无文本变更返回 None; 有变更返回 (新 original_text, question, answer),
+             QA 形态下 question/answer 为 strip 后值, 纯文本形态下两者为 None
+    :rtype: Optional[Tuple[str, Optional[str], Optional[str]]]
+    :raises AppException: 双形态同时出现, 或 QA 形态字段不完整
+    """
+    qa_mode = req.question is not None or req.answer is not None
+    if qa_mode and req.original_text is not None:
+        raise AppException(
+            code=ErrorCode.INVALID_REQUEST,
+            message="question/answer 与 original_text 互斥, 只能二选一",
+        )
+    if not qa_mode:
+        if req.original_text is None:
+            return None
+        return req.original_text, None, None
+    normalized_question, normalized_answer = _parse_qa_pair(req.question, req.answer)
+    # 拼接约定与 TxtStrategy FAQ 产物同构 (设计 D2), 向量/去重/keyword 检索均无需特判
+    original_text = f"{normalized_question}\n{normalized_answer}"
+    return original_text, normalized_question, normalized_answer
+
+
+async def _embed_text(text: str) -> List[float]:
+    """
+    单文本向量化, 失败转业务异常 (embedding 客户端已设显式超时, 最坏耗时有上界, 设计 D8)
+    :param text: 原始文本
+    :type text: str
+    :return: 向量
+    :rtype: List[float]
+    :raises AppException: 向量化服务调用失败
+    """
+    try:
+        return (await embed_texts([text]))[0]
+    except Exception as e:
+        raise AppException(
+            code=ErrorCode.INTERNAL_ERROR,
+            message=f"向量化服务调用失败: {str(e)}",
+        ) from e
+
+
+async def _upsert_knowledge_point(record: Knowledge, vector: List[float]) -> None:
+    """
+    按 PG 主键 upsert 单个 Qdrant point (point id 与 PG 行 id 一致, payload 固定 6 字段且不含问答原文, 设计 D7)
+    :param record: 知识记录 (须已持有主键 id)
+    :type record: Knowledge
+    :param vector: 文本向量
+    :type vector: List[float]
+    """
+    qc = await get_qdrant_client()
+    await qc.upsert(
+        collection_name=settings.QDRANT_COLLECTION,
+        points=[
+            PointStruct(
+                id=record.id,
+                vector=vector,
+                payload={
+                    "knowledge_id": record.id,
+                    "knowledge_base_id": record.knowledge_base_id,
+                    "file_name": record.file_name,
+                    "business_module": record.business_module or "",
+                    "status": record.status,
+                    "uploader": record.uploader,
+                },
+            )
+        ],
+    )
+
+
+def _apply_metadata_updates(record: Knowledge, req: KnowledgeUpdateRequest) -> bool:
+    """
+    按请求改写知识记录的元数据字段 (status/business_module/hotness)
+    :param record: 知识记录 (就地改写)
+    :type record: Knowledge
+    :param req: 更新请求
+    :type req: KnowledgeUpdateRequest
+    :return: 是否有任何元数据字段发生变更
+    :rtype: bool
+    """
+    changed = False
+    if req.status is not None:
+        record.status = req.status
+        changed = True
+    if req.business_module is not None:
+        record.business_module = req.business_module
+        changed = True
+    if req.hotness is not None:
+        record.hotness = req.hotness
+        changed = True
+    return changed
 
 
 # ── 异步导入 (消费者进程调用) ────────────────────────────
@@ -225,6 +356,84 @@ async def import_knowledge(
     return ImportTaskResponse(task_id=task_id, message="导入任务已提交")
 
 
+# ── 手工新增 (API 端点调用, 同步双写) ────────────────────
+
+
+async def create_knowledge_qa(db: AsyncSession, req: KnowledgeCreateRequest, uploader: str) -> Knowledge:
+    """
+    手工单条新增 QA 知识, 同步完成向量化 + PG 落库 + Qdrant 写入 (设计 D1/D2/D3/D5/D7)
+
+    临界区边界 (设计 D3, 审核 C2 钉死): 锁 MUST 覆盖「查重 → 向量化 → PG COMMIT」全程。
+    PG READ COMMITTED 下未提交行对并发查重不可见, 锁若在 commit 前提前释放则防双插失效;
+    严禁把 embed/Qdrant 挪出临界区「优化」。锁 TTL 取默认 180s: embed 最坏耗时
+    30s 超时 × (1 + 2 重试) = 90s (设计 D8), 余量覆盖 Qdrant upsert 与 PG 写入耗时,
+    不照抄文件锁对「COS 上传临界区」的假设, 锁 key 前缀 lock:qa_md5 与文件锁区隔。
+
+    :param db: 数据库 session
+    :type db: AsyncSession
+    :param req: 新增请求 (question/answer/knowledge_base_id 已在 schema 层 strip 归一化)
+    :type req: KnowledgeCreateRequest
+    :param uploader: 上传人 (当前登录用户名)
+    :type uploader: str
+    :return: 新建的知识记录
+    :rtype: Knowledge
+    :raises AppException: 抢锁失败 / 内容重复 / 向量化服务调用失败
+    """
+    original_text = f"{req.question}\n{req.answer}"
+    md5 = _compute_md5(original_text)
+
+    redis_client = await get_redis_client(0)
+    # 非阻塞抢锁: 抢不到说明同内容并发请求正在处理, 直接拒绝让客户端重试
+    async with redis_client.lock(f"lock:qa_md5:{md5}") as token:
+        if token is None:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="内容正在处理中, 请稍后重试",
+            )
+
+        # 锁内查重: md5 命中既有条目 (含文件导入产物) 显式报错, 不静默跳过 (spec 行为契约)
+        if await KnowledgeRepository(db).exists_by_md5(md5):
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="内容重复, 请勿重复录入",
+            )
+
+        # 锁内先向量化再写库: embed 失败时 PG/Qdrant 均未产生任何写入, 无需回滚补偿
+        vector = await _embed_text(original_text)
+
+        now_ms = int(time.time() * 1000)
+        record = Knowledge(
+            file_record_id=None,  # 手工新增不关联源文件记录 (设计 D5, 删除链路已正确跳过 ref 联动)
+            file_name=_MANUAL_FILE_NAME,
+            line_number=0,
+            uploader=uploader,
+            upload_time=now_ms,
+            last_modified_time=now_ms,
+            upload_source=_MANUAL_UPLOAD_SOURCE,
+            file_type=_MANUAL_FILE_TYPE,
+            knowledge_base_id=req.knowledge_base_id,
+            content_md5=md5,
+            business_module=req.business_module,
+            status=1,
+            original_text=original_text,
+            answer=req.answer,
+            question=req.question,
+            content_size=len(original_text),
+            recall_count=0,
+            hotness=0,
+        )
+        db.add(record)
+        # flush 拿 PG 主键作为 Qdrant point id (设计 D7 双写顺序, 与 execute_import 一致)
+        await db.flush()
+
+        await _upsert_knowledge_point(record, vector)
+
+        # commit 必须留在锁内: 提前释放锁后未提交行对并发查重不可见, 防双插失效 (审核 C2)
+        await db.commit()
+
+    return record
+
+
 # ── 列表 ─────────────────────────────────────────────────
 
 
@@ -267,12 +476,25 @@ async def update_knowledge(
     req: KnowledgeUpdateRequest,
 ) -> Knowledge:
     """
-    编辑单条知识
+    编辑单条知识 (QA/纯文本双形态互斥, 设计 D4)
+
+    文本变更 (QA 形态或纯文本形态) 触发 content_md5/content_size 重算与同步重向量化,
+    并在 lock:qa_md5:{新md5} 短锁内查重 (排除自身); 仅改 status/business_module/hotness
+    不 embed 不查重不进锁 (设计 D3)。临界区边界同 create_knowledge_qa:
+    锁覆盖「查重 → 向量化 → PG COMMIT」全程, 提前释放会因未提交行不可见而防双插失效。
+
     :param db: 数据库 session
+    :type db: AsyncSession
     :param req: 更新请求
+    :type req: KnowledgeUpdateRequest
     :return: 更新后的知识
-    :raises AppException: 知识不存在
+    :rtype: Knowledge
+    :raises AppException: 知识不存在 / 双形态互斥 / QA 字段不完整 / 内容重复 / 向量化服务调用失败
     """
+    # 参数级校验先行 (互斥 + QA 完整性), 无效请求不查库
+    resolved = _resolve_text_update(req)
+    text_changed = resolved is not None
+
     repo = KnowledgeRepository(db)
     record = await repo.get_active_by_id(req.id)
     if record is None:
@@ -281,53 +503,46 @@ async def update_knowledge(
             message="知识不存在",
         )
 
-    updated = False
-    if req.original_text is not None:
-        record.original_text = req.original_text
-        record.content_size = len(req.original_text)
-        record.content_md5 = _compute_md5(req.original_text)
-        updated = True
-    if req.status is not None:
-        record.status = req.status
-        updated = True
-    if req.business_module is not None:
-        record.business_module = req.business_module
-        updated = True
-    if req.hotness is not None:
-        record.hotness = req.hotness
-        updated = True
+    if not text_changed:
+        # 仅元数据编辑 (或无变更): 行为与既有实现一致, 不 embed 不查重不进锁
+        if _apply_metadata_updates(record, req):
+            record.last_modified_time = int(time.time() * 1000)
+        await repo.update(record)
+        await db.commit()
+        return record
 
-    if updated:
+    original_text, question, answer = resolved
+    md5 = _compute_md5(original_text)
+
+    redis_client = await get_redis_client(0)
+    async with redis_client.lock(f"lock:qa_md5:{md5}") as token:
+        if token is None:
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="内容正在处理中, 请稍后重试",
+            )
+        # 锁内查重, 排除自身 id (仅元数据编辑不会进入此处, 不会因自身既有指纹误报)
+        if await repo.exists_by_md5(md5, exclude_id=record.id):
+            raise AppException(
+                code=ErrorCode.INVALID_REQUEST,
+                message="与其他知识内容重复, 请勿重复录入",
+            )
+        # 查重通过后才改写任何字段 (元数据 + 文本): 抢锁或查重失败时, 会话不留任何待写变更, 条目保持原状
+        _apply_metadata_updates(record, req)
         record.last_modified_time = int(time.time() * 1000)
-        if req.original_text is not None:
-            try:
-                vector = (await embed_texts([record.original_text]))[0]
-                qc = await get_qdrant_client()
-                await qc.upsert(
-                    collection_name=settings.QDRANT_COLLECTION,
-                    points=[
-                        PointStruct(
-                            id=record.id,
-                            vector=vector,
-                            payload={
-                                "knowledge_id": record.id,
-                                "knowledge_base_id": record.knowledge_base_id,
-                                "file_name": record.file_name,
-                                "business_module": record.business_module or "",
-                                "status": record.status,
-                                "uploader": record.uploader,
-                            },
-                        )
-                    ],
-                )
-            except Exception as e:
-                raise AppException(
-                    code=ErrorCode.INTERNAL_ERROR,
-                    message=f"向量化服务调用失败: {str(e)}",
-                ) from e
+        if question is not None and answer is not None:
+            record.question = question
+            record.answer = answer
+        record.original_text = original_text
+        record.content_size = len(original_text)
+        record.content_md5 = md5
 
-    await repo.update(record)
-    await db.commit()
+        # 锁内同步重 embed + upsert; commit 留在锁内 (设计 D3, 审核 C2)
+        vector = await _embed_text(original_text)
+        await _upsert_knowledge_point(record, vector)
+        await repo.update(record)
+        await db.commit()
+
     return record
 
 

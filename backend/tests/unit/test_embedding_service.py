@@ -9,6 +9,7 @@
 # 覆盖:
 #   embed_texts (async): 空列表/单条/正好 batch_size/超 batch_size 分批/大批量分批
 #                        批内 index 乱序排序纠正/create 关键参数透传/某批失败异常上抛
+#   模块级客户端配置锚定: timeout=30.0 / max_retries=2 (设计 D8 最坏 90s 上界, 支撑 QA 锁 TTL 180s)
 #   全程 mock AsyncOpenAI 客户端, 不真实调用阿里百炼 API
 
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.core.config import settings
-from app.services.embedding_service import embed_texts
+from app.services.embedding_service import embed_texts, get_embedding_client
 
 
 def _make_response(vectors: List[List[float]]) -> SimpleNamespace:
@@ -178,3 +179,13 @@ class TestEmbedTexts:
         with pytest.raises(RuntimeError, match="api 500"):
             await embed_texts([f"t{i}" for i in range(11)])
         assert mock_client.embeddings.create.call_count == 2
+
+
+class TestEmbeddingClientConfig:
+    """模块级 AsyncOpenAI 客户端配置锚定 (设计 D8): 30s 超时 x 2 重试 = 最坏 90s 上界"""
+
+    def test_client_timeout_and_retries_pinned(self) -> None:
+        """timeout 收紧为 30s、max_retries=2, 防止回归 SDK 默认 (600s x 重试) 卡死持锁临界区"""
+        client = get_embedding_client()
+        assert client.timeout == 30.0
+        assert client.max_retries == 2

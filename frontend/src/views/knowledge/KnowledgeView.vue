@@ -20,13 +20,14 @@ import {
 import type { DataTableColumns, UploadFileInfo } from 'naive-ui'
 import { message } from '@/plugins/naive-ui'
 import {
+  createKnowledge,
   deleteKnowledge,
   importKnowledge,
   listKnowledge,
   setKnowledgeStatus,
   updateKnowledge,
 } from '@/api/modules/knowledge'
-import type { KnowledgeItem, KnowledgeListResponse } from '@/api/modules/knowledge'
+import type { KnowledgeItem, KnowledgeListResponse, KnowledgeUpdate } from '@/api/modules/knowledge'
 import PageLayout from '@/components/common/PageLayout.vue'
 
 // ── 状态 ──────────────────────────────────────────────
@@ -53,12 +54,26 @@ const importKnowledgeBaseId = ref('default')
 const importBusinessModule = ref('')
 const importSubmitting = ref(false)
 
+// ── 新增 QA 对话框 ──────────────────────────────────
+const createVisible = ref(false)
+const createSubmitting = ref(false)
+const createForm = reactive({
+  question: '',
+  answer: '',
+  knowledge_base_id: 'default',
+  business_module: '',
+})
+
 // ── 编辑对话框 ──────────────────────────────────────
 const editVisible = ref(false)
 const editSubmitting = ref(false)
+// 编辑形态: row.question 非空为 QA 型(question/answer 双框), 否则纯文本型(original_text 单框)
+const editIsQa = ref(false)
 const editForm = reactive({
   id: 0,
   original_text: '',
+  question: '',
+  answer: '',
   status: 1,
   business_module: '',
   hotness: 0,
@@ -249,26 +264,90 @@ async function onImportSubmit(): Promise<void> {
   }
 }
 
+// ── 新增 QA ──────────────────────────────────────
+function openCreate(): void {
+  createVisible.value = true
+  createForm.question = ''
+  createForm.answer = ''
+  createForm.knowledge_base_id = 'default'
+  createForm.business_module = ''
+}
+
+async function onCreateSubmit(): Promise<void> {
+  if (!createForm.question.trim()) {
+    message.warning('请输入问题')
+    return
+  }
+  if (!createForm.answer.trim()) {
+    message.warning('请输入回答')
+    return
+  }
+  if (!createForm.knowledge_base_id.trim()) {
+    message.warning('请输入知识库 ID')
+    return
+  }
+  createSubmitting.value = true
+  try {
+    await createKnowledge({
+      question: createForm.question,
+      answer: createForm.answer,
+      knowledge_base_id: createForm.knowledge_base_id,
+      business_module: createForm.business_module || undefined,
+    })
+    message.success('新增成功')
+    createVisible.value = false
+    load(true)
+  } catch (e: any) {
+    message.error(e?.response?.data?.msg || '新增失败')
+  } finally {
+    createSubmitting.value = false
+  }
+}
+
 // ── 编辑功能 ──────────────────────────────────────
 function openEdit(row: KnowledgeItem): void {
   editForm.id = row.id
   editForm.original_text = row.original_text
+  editForm.question = row.question
+  editForm.answer = row.answer
   editForm.status = row.status
   editForm.business_module = row.business_module
   editForm.hotness = row.hotness
+  editIsQa.value = row.question.trim() !== ''
   editVisible.value = true
 }
 
 async function onEditSubmit(): Promise<void> {
+  if (editIsQa.value) {
+    if (!editForm.question.trim()) {
+      message.warning('请输入问题')
+      return
+    }
+    if (!editForm.answer.trim()) {
+      message.warning('请输入回答')
+      return
+    }
+  }
   editSubmitting.value = true
   try {
-    await updateKnowledge({
-      id: editForm.id,
-      original_text: editForm.original_text || undefined,
-      status: editForm.status,
-      business_module: editForm.business_module || undefined,
-      hotness: editForm.hotness,
-    })
+    // 载荷按编辑形态二选一: QA 型传 question/answer, 纯文本型传 original_text, 互斥不同传
+    const payload: KnowledgeUpdate = editIsQa.value
+      ? {
+          id: editForm.id,
+          question: editForm.question,
+          answer: editForm.answer,
+          status: editForm.status,
+          business_module: editForm.business_module || undefined,
+          hotness: editForm.hotness,
+        }
+      : {
+          id: editForm.id,
+          original_text: editForm.original_text || undefined,
+          status: editForm.status,
+          business_module: editForm.business_module || undefined,
+          hotness: editForm.hotness,
+        }
+    await updateKnowledge(payload)
     message.success('编辑成功')
     editVisible.value = false
     load(false)
@@ -359,6 +438,7 @@ onMounted(() => {
             </n-gi>
             <n-gi :span="5" style="display: flex; gap: 8px; align-items: flex-start">
               <n-button type="primary" @click="onSearch">搜索</n-button>
+              <n-button @click="openCreate">新增 QA</n-button>
               <n-button @click="openImport">导入知识</n-button>
             </n-gi>
           </n-grid>
@@ -427,15 +507,75 @@ onMounted(() => {
       </template>
     </n-modal>
 
+    <!-- 新增 QA 对话框 -->
+    <n-modal v-model:show="createVisible" title="新增 QA" preset="card" style="width: 520px">
+      <n-form label-placement="top">
+        <n-form-item label="问题">
+          <n-input
+            v-model:value="createForm.question"
+            type="textarea"
+            :rows="4"
+            show-count
+            :maxlength="500"
+            placeholder="请输入问题"
+          />
+        </n-form-item>
+        <n-form-item label="回答">
+          <n-input
+            v-model:value="createForm.answer"
+            type="textarea"
+            :rows="6"
+            show-count
+            :maxlength="5000"
+            placeholder="请输入回答"
+          />
+        </n-form-item>
+        <n-form-item label="知识库 ID">
+          <n-input v-model:value="createForm.knowledge_base_id" placeholder="请输入知识库 ID" />
+        </n-form-item>
+        <n-form-item label="业务模块名 (可选)">
+          <n-input v-model:value="createForm.business_module" placeholder="请输入业务模块名" />
+        </n-form-item>
+      </n-form>
+      <template #footer>
+        <n-space justify="end">
+          <n-button @click="createVisible = false">取消</n-button>
+          <n-button type="primary" :loading="createSubmitting" @click="onCreateSubmit"
+            >确认新增</n-button
+          >
+        </n-space>
+      </template>
+    </n-modal>
+
     <!-- 编辑对话框 -->
     <n-modal v-model:show="editVisible" title="编辑知识" preset="card" style="width: 640px">
       <n-form label-placement="top">
-        <n-form-item label="原始文本">
+        <n-form-item v-if="editIsQa" label="问题">
+          <n-input
+            v-model:value="editForm.question"
+            type="textarea"
+            :rows="4"
+            show-count
+            :maxlength="500"
+            placeholder="请输入问题"
+          />
+        </n-form-item>
+        <n-form-item v-else label="原始文本">
           <n-input
             v-model:value="editForm.original_text"
             type="textarea"
             :rows="6"
             placeholder="原始文本内容"
+          />
+        </n-form-item>
+        <n-form-item v-if="editIsQa" label="回答">
+          <n-input
+            v-model:value="editForm.answer"
+            type="textarea"
+            :rows="6"
+            show-count
+            :maxlength="5000"
+            placeholder="请输入回答"
           />
         </n-form-item>
         <n-grid :cols="3" :x-gap="12">

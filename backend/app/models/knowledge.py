@@ -36,16 +36,16 @@ class Knowledge(Base):
     uploader: Mapped[str] = mapped_column(String(100), nullable=False, comment="上传人")
     upload_time: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="上传时间 (13位毫秒时间戳)")
     last_modified_time: Mapped[int] = mapped_column(BigInteger, nullable=False, comment="最后修改时间 (13位毫秒时间戳)")
-    upload_source: Mapped[int] = mapped_column(Integer, default=1, comment="上传来源 (固定 1)")
+    upload_source: Mapped[int] = mapped_column(Integer, default=1, comment="上传来源 (1=文件导入, 2=手工QA)")
 
     # ---- 文件类型 ----
-    file_type: Mapped[str] = mapped_column(String(20), nullable=False, comment="文件类型 (txt/csv/xlsx)")
+    file_type: Mapped[str] = mapped_column(String(20), nullable=False, comment="文件类型 (txt/csv/xlsx/qa)")
 
     # ---- 知识库归属 ----
     knowledge_base_id: Mapped[str] = mapped_column(String(100), index=True, nullable=False, comment="知识库 id")
 
     # ---- 内容校验 ----
-    content_md5: Mapped[str] = mapped_column(String(64), nullable=False, comment="原始文本 MD5")
+    content_md5: Mapped[str] = mapped_column(String(64), nullable=False, index=True, comment="原始文本 MD5")
 
     # ---- 业务属性 ----
     business_module: Mapped[str] = mapped_column(String(100), default="", comment="业务模块名")

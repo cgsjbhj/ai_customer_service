@@ -107,6 +107,22 @@ class KnowledgeRepository(BaseRepository[Knowledge]):
         result = await self.db.execute(stmt)
         return result.scalar_one()
 
+    async def exists_by_md5(self, content_md5: str, exclude_id: Optional[int] = None) -> bool:
+        """
+        判断相同 MD5 的记录是否存在 (存在性查重, LIMIT 1 语义, 只取存在性不做计数)
+        :param content_md5: MD5 值
+        :type content_md5: str
+        :param exclude_id: 需排除的主键 (编辑场景排除自身, 与自身既有指纹相同不算重复)
+        :type exclude_id: Optional[int]
+        :return: 存在返回 True, 不存在返回 False
+        :rtype: bool
+        """
+        stmt = select(Knowledge.id).where(Knowledge.content_md5 == content_md5)
+        if exclude_id is not None:
+            stmt = stmt.where(Knowledge.id != exclude_id)
+        result = await self.db.execute(stmt.limit(1))
+        return result.scalar_one_or_none() is not None
+
     async def batch_get_active_by_ids(self, ids: List[int]) -> List[Knowledge]:
         """
         按主键批量查询 (不过滤 is_deleted, 因为知识库使用物理删除)

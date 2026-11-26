@@ -43,9 +43,18 @@ export interface KnowledgeListParams {
   keyword?: string
 }
 
+export interface KnowledgeCreate {
+  question: string
+  answer: string
+  knowledge_base_id: string
+  business_module?: string
+}
+
 export interface KnowledgeUpdate {
   id: number
   original_text?: string
+  question?: string
+  answer?: string
   status?: number
   business_module?: string
   hotness?: number
@@ -74,6 +83,10 @@ export async function importKnowledge(
   return request.post<ImportTaskResponse, ImportTaskResponse>('/knowledge/import', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
+}
+
+export async function createKnowledge(data: KnowledgeCreate): Promise<KnowledgeItem> {
+  return request.post('/knowledge/create', data) as unknown as Promise<KnowledgeItem>
 }
 
 export async function listKnowledge(

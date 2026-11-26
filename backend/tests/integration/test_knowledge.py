@@ -4,7 +4,7 @@
 # @File: test_knowledge.py
 # @Author: 金松
 # @Date: 2026/7/14
-# @Desc: 知识库 API 集成测试 (导入 COS 链路 + 删除 ref_count 联动)
+# @Desc: 知识库 API 集成测试 (导入 COS 链路 + 删除 ref_count 联动 + 手工新增 QA 双写/短锁并发)
 
 import hashlib
 import json
@@ -16,7 +16,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.core.redis import RedisClient
+import app.core.redis as redis_module
+from app.core.redis import RedisClient, get_redis_client
 from app.models.file_record import FileRecord
 from app.models.knowledge import Knowledge
 from app.repositories.file_record_repository import FileRecordRepository
@@ -378,3 +379,236 @@ class TestKnowledgeAPI:
         assert await KnowledgeRepository(db_session).get_active_by_id(knowledge.id) is None
         # 归零清理被调用一次 (异常被吞, 留 scheduler 兜底)
         mock_cleanup.assert_awaited_once()
+
+
+# ── 手工新增 QA (POST /knowledge/create) ──────────────
+
+
+def _mock_qdrant() -> MagicMock:
+    """upsert 已 mock 的 Qdrant 客户端"""
+    qc = MagicMock()
+    qc.upsert = AsyncMock()
+    return qc
+
+
+@pytest.mark.usefixtures("db_session")
+class TestKnowledgeCreateAPI:
+    """POST /knowledge/create: 手工新增 QA 同步双写 (spec「手工新增 QA 条目」)"""
+
+    async def test_create_success_dual_write(self, auth_client: AsyncClient, db_session):
+        """成功: 业务 code=0 + 溯源占位值 + PG 行落库 + qdrant payload 不含问答原文"""
+        qc = _mock_qdrant()
+        embed_mock = AsyncMock(return_value=[[0.1, 0.2]])
+        original_text = "如何开发票\n进入订单详情点击开票"
+
+        with (
+            patch(
+                "app.services.knowledge_service.get_redis_client",
+                AsyncMock(return_value=_make_lock_client()),
+            ),
+            patch("app.services.knowledge_service.embed_texts", embed_mock),
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post(
+                "/knowledge/create",
+                json={
+                    "question": "如何开发票",
+                    "answer": "进入订单详情点击开票",
+                    "knowledge_base_id": "kb-001",
+                },
+            )
+
+        # 域内约定: 业务 code 表达成败, 不锁 HTTP 状态码
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["code"] == 0
+        item = body["data"]
+        assert item["id"] > 0
+        assert item["original_text"] == original_text
+        assert item["file_name"] == "手工录入"
+        assert item["file_type"] == "qa"
+        assert item["upload_source"] == 2
+        assert item["status"] == 1
+        # PG 行: 溯源占位值 + 初始值 (设计 D5)
+        row = (await db_session.execute(select(Knowledge).where(Knowledge.id == item["id"]))).scalars().one()
+        assert row.file_record_id is None
+        assert row.line_number == 0
+        assert row.recall_count == 0
+        assert row.hotness == 0
+        assert row.uploader == "testuser"
+        assert row.content_md5 == hashlib.md5(original_text.encode("utf-8")).hexdigest()
+        assert row.content_size == len(original_text)
+        # qdrant: point id == PG 主键, payload 恰 6 字段且不含问答原文
+        qc.upsert.assert_awaited_once()
+        point = qc.upsert.call_args.kwargs["points"][0]
+        assert point.id == row.id
+        assert point.payload["knowledge_id"] == row.id
+        assert point.payload["file_name"] == "手工录入"
+        assert "question" not in point.payload
+        assert "answer" not in point.payload
+        assert "original_text" not in point.payload
+        embed_mock.assert_awaited_once_with([original_text])
+
+    async def test_create_duplicate_content_rejected(self, auth_client: AsyncClient, db_session):
+        """与既有条目 (文件导入产物) 同指纹: 业务错误「内容重复」, 无新写入不 embed"""
+        md5 = hashlib.md5(b"Q1\nA1").hexdigest()
+        await _create_knowledge(db_session, file_record_id=None, file_md5=md5)
+        embed_mock = AsyncMock(return_value=[[0.1]])
+        qc = _mock_qdrant()
+
+        with (
+            patch(
+                "app.services.knowledge_service.get_redis_client",
+                AsyncMock(return_value=_make_lock_client()),
+            ),
+            patch("app.services.knowledge_service.embed_texts", embed_mock),
+            patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+        ):
+            resp = await auth_client.post(
+                "/knowledge/create",
+                json={"question": "Q1", "answer": "A1", "knowledge_base_id": "kb-001"},
+            )
+
+        body = resp.json()
+        assert body.get("code", 0) != 0, f"期望业务 code 非 0: {body}"
+        assert "内容重复" in body.get("msg", "")
+        embed_mock.assert_not_awaited()
+        qc.upsert.assert_not_awaited()
+        rows = (await db_session.execute(select(Knowledge).where(Knowledge.content_md5 == md5))).scalars().all()
+        assert len(rows) == 1
+
+    async def test_create_without_auth(self, db_client: AsyncClient):
+        """未认证用户无法新增"""
+        resp = await db_client.post(
+            "/knowledge/create",
+            json={"question": "问", "answer": "答", "knowledge_base_id": "kb-001"},
+        )
+        assert resp.status_code in (401, 403)
+
+    async def test_create_overlong_rejected(self, auth_client: AsyncClient):
+        """question 超过 500 字符: 业务错误含「超长」"""
+        resp = await auth_client.post(
+            "/knowledge/create",
+            json={"question": "问" * 501, "answer": "答", "knowledge_base_id": "kb-001"},
+        )
+        body = resp.json()
+        assert body.get("code", 0) != 0, f"期望业务 code 非 0: {body}"
+        assert "超长" in body.get("msg", "")
+
+    async def test_create_blank_rejected(self, auth_client: AsyncClient):
+        """question 纯空格: 业务错误含「不能为空」"""
+        resp = await auth_client.post(
+            "/knowledge/create",
+            json={"question": "   ", "answer": "答", "knowledge_base_id": "kb-001"},
+        )
+        body = resp.json()
+        assert body.get("code", 0) != 0, f"期望业务 code 非 0: {body}"
+        assert "不能为空" in body.get("msg", "")
+
+
+class TestKnowledgeCreateConcurrency:
+    """POST /knowledge/create 短锁真实 Redis 行为 (lock:qa_md5:*, Redis 不可达自动 skip)"""
+
+    @pytest.fixture(autouse=True)
+    def _cleanup_redis_instances(self):
+        """用例前后清理 RedisClient 单例注册表 (连接池绑定事件循环, 轮换后复用旧池会报错)"""
+        RedisClient._instances.clear()
+        redis_module._instances.clear()
+        yield
+        RedisClient._instances.clear()
+        redis_module._instances.clear()
+
+    async def _probe_redis(self) -> bool:
+        """探测真实 Redis 是否可达, 不可达时跳过"""
+        try:
+            client = await get_redis_client(0)
+            conn = await client.get_conn()
+            await conn.ping()
+            return True
+        except Exception:
+            return False
+
+    async def test_create_blocked_by_externally_held_lock(self, auth_client: AsyncClient, db_session):
+        """锁被他方真实持有: 业务错误「处理中」, 不 embed 不写 PG"""
+        if not await self._probe_redis():
+            pytest.skip("Redis 不可用, 跳过真实锁测试")
+        client = await get_redis_client(0)
+        conn = await client.get_conn()
+        question = f"并发锁问题-{uuid.uuid4().hex}"
+        original_text = f"{question}\n并发锁回答"
+        md5 = hashlib.md5(original_text.encode("utf-8")).hexdigest()
+        lock_key = f"lock:qa_md5:{md5}"
+        # 真实抢占锁 (模拟另一并发请求持锁)
+        assert await conn.set(lock_key, "held-by-test", nx=True, ex=60) is True
+        try:
+            embed_mock = AsyncMock(return_value=[[0.1]])
+            qc = _mock_qdrant()
+            with (
+                patch("app.services.knowledge_service.embed_texts", embed_mock),
+                patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=qc)),
+            ):
+                resp = await auth_client.post(
+                    "/knowledge/create",
+                    json={"question": question, "answer": "并发锁回答", "knowledge_base_id": "kb-001"},
+                )
+            body = resp.json()
+            assert body.get("code", 0) != 0, f"期望业务 code 非 0: {body}"
+            assert "处理中" in body.get("msg", "")
+            embed_mock.assert_not_awaited()
+            rows = (await db_session.execute(select(Knowledge).where(Knowledge.content_md5 == md5))).scalars().all()
+            assert rows == []
+        finally:
+            await conn.delete(lock_key)
+
+    async def test_serial_same_content_second_rejected(self, auth_client: AsyncClient, db_session):
+        """串行双插: 第一次成功, 第二次同内容得「内容重复」, 库中恰一条"""
+        if not await self._probe_redis():
+            pytest.skip("Redis 不可用, 跳过真实锁测试")
+        client = await get_redis_client(0)
+        conn = await client.get_conn()
+        question = f"串行双插-{uuid.uuid4().hex}"
+        original_text = f"{question}\n标准答案"
+        md5 = hashlib.md5(original_text.encode("utf-8")).hexdigest()
+        lock_key = f"lock:qa_md5:{md5}"
+        body = {"question": question, "answer": "标准答案", "knowledge_base_id": "kb-001"}
+        try:
+            with (
+                patch("app.services.knowledge_service.embed_texts", AsyncMock(return_value=[[0.1]])),
+                patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=_mock_qdrant())),
+            ):
+                first = await auth_client.post("/knowledge/create", json=body)
+                second = await auth_client.post("/knowledge/create", json=body)
+
+            assert first.json()["code"] == 0
+            second_body = second.json()
+            assert second_body.get("code", 0) != 0, f"期望业务 code 非 0: {second_body}"
+            assert "内容重复" in second_body.get("msg", "")
+            rows = (await db_session.execute(select(Knowledge).where(Knowledge.content_md5 == md5))).scalars().all()
+            assert len(rows) == 1
+        finally:
+            await conn.delete(lock_key)
+
+    async def test_lock_released_after_success(self, auth_client: AsyncClient, db_session):
+        """成功后锁已释放 (lock key 不存在), 不阻塞后续同内容请求"""
+        if not await self._probe_redis():
+            pytest.skip("Redis 不可用, 跳过真实锁测试")
+        client = await get_redis_client(0)
+        conn = await client.get_conn()
+        question = f"锁释放-{uuid.uuid4().hex}"
+        original_text = f"{question}\n锁释放回答"
+        md5 = hashlib.md5(original_text.encode("utf-8")).hexdigest()
+        lock_key = f"lock:qa_md5:{md5}"
+        try:
+            with (
+                patch("app.services.knowledge_service.embed_texts", AsyncMock(return_value=[[0.1]])),
+                patch("app.services.knowledge_service.get_qdrant_client", AsyncMock(return_value=_mock_qdrant())),
+            ):
+                resp = await auth_client.post(
+                    "/knowledge/create",
+                    json={"question": question, "answer": "锁释放回答", "knowledge_base_id": "kb-001"},
+                )
+
+            assert resp.json()["code"] == 0
+            assert await client.exists(lock_key) is False
+        finally:
+            await conn.delete(lock_key)
